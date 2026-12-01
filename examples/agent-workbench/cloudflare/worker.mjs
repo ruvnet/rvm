@@ -1,5 +1,5 @@
 import assets from "./assets.json";
-import { embedParent } from "../embed-origin.mjs";
+import { embedParent, bridgeParentsJson } from "../embed-origin.mjs";
 const isolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
@@ -32,6 +32,19 @@ export default {
         status: 405,
         headers: { Allow: "GET, HEAD", ...isolation },
       });
+    if (url.pathname === "/bridge-parents.json")
+      return new Response(
+        request.method === "HEAD"
+          ? null
+          : bridgeParentsJson(env.EMBED_ORIGIN, env.BRIDGE_PARENT),
+        {
+          headers: {
+            ...isolation,
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+          },
+        },
+      );
     const path =
       url.pathname === "/"
         ? "/index.html"

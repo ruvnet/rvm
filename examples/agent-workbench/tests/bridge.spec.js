@@ -1,7 +1,10 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   startHarness,
+  startNestedHarness,
   PARENT_ORIGIN,
   ROGUE_ORIGIN,
   CHILD_ORIGIN,
@@ -9,6 +12,9 @@ import {
 import {
   parseCommand,
   parentOriginOf,
+  parseParents,
+  pinnedParentOf,
+  loadParents,
   acceptsEvent,
   createRateLimiter,
 } from "../public/bridge-protocol.js";
@@ -626,4 +632,147 @@ test("HTML pages are framable only by the configured parent, in any URL spelling
       "frame-ancestors 'self' " + PARENT_ORIGIN,
     );
   }
+});
+
+test.describe("the bridge pins its direct parent", () => {
+  test("parents are parsed strictly and pinned against the direct parent", async () => {
+    const pro = "https://pro.cognitum.one";
+    expect(parseParents({ v: 1, parents: [pro] })).toEqual([pro]);
+    for (const bad of [
+      null,
+      "x",
+      {},
+      { v: 2, parents: [pro] },
+      { v: 1, parents: pro },
+      { v: 1, parents: [pro, 5] },
+      { v: 1, parents: [pro, "*"] },
+      { v: 1, parents: [pro, "https://a.com/x"] },
+      { v: 1, parents: Array(5).fill(pro) },
+    ])
+      expect(parseParents(bad), JSON.stringify(bad)).toEqual([]);
+    const win = (origin, self = "https://guest.example") => ({
+      parent: {},
+      location: { ancestorOrigins: [origin], origin: self },
+    });
+    expect(pinnedParentOf(win(pro), [pro])).toBe(pro);
+    // A framer that is not named is refused, even if it is a listed ancestor
+    // elsewhere in the chain; no list means nobody.
+    expect(pinnedParentOf(win("https://cognitum.one"), [pro])).toBeNull();
+    expect(pinnedParentOf(win(pro), [])).toBeNull();
+    expect(pinnedParentOf(win("null"), [pro])).toBeNull();
+    expect(pinnedParentOf(win("https://guest.example"), [])).toBe(
+      "https://guest.example",
+    );
+  });
+  test("an unreachable or malformed list fails closed", async () => {
+    const reply =
+      (body, ok = true) =>
+      async () => ({
+        ok,
+        json: async () => body,
+      });
+    expect(
+      await loadParents(reply({ v: 1, parents: ["https://a.com"] })),
+    ).toEqual(["https://a.com"]);
+    expect(
+      await loadParents(reply({ v: 1, parents: ["https://a.com"] }, false)),
+    ).toEqual([]);
+    expect(await loadParents(reply("{"))).toEqual([]);
+    expect(
+      await loadParents(async () => {
+        throw new TypeError("offline");
+      }),
+    ).toEqual([]);
+  });
+});
+
+test.describe("nested embed: only the direct parent drives the guest", () => {
+  test.skip(!!process.env.E2E_BASE_URL, "local only");
+  const NESTED_PORT = Number(process.env.E2E_PORT || 4173) + 3;
+  const NESTED_ORIGIN = "http://127.0.0.1:" + NESTED_PORT;
+  let server, harness;
+  test.beforeAll(async () => {
+    // A second workbench whose EMBED_ORIGIN lists both pages: B is first (the
+    // direct parent), A is only a chain ancestor.
+    server = spawn(process.execPath, ["server.mjs"], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      env: {
+        ...process.env,
+        PORT: String(NESTED_PORT),
+        EMBED_ORIGIN: PARENT_ORIGIN + " " + ROGUE_ORIGIN,
+        BRIDGE_PARENT: "",
+      },
+      stdio: "ignore",
+    });
+    for (let i = 0; i < 100; i++) {
+      try {
+        await fetch(NESTED_ORIGIN + "/bridge-parents.json");
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    harness = await startNestedHarness(NESTED_ORIGIN);
+  });
+  test.afterAll(async () => {
+    server?.kill();
+    await harness?.close();
+  });
+
+  test("the server lists every ancestor but delivers only the first as bridge parent", async ({
+    request,
+  }) => {
+    const bridge = await request.get(NESTED_ORIGIN + "/bridge");
+    expect(bridge.headers()["content-security-policy"]).toBe(
+      "frame-ancestors 'self' " + PARENT_ORIGIN + " " + ROGUE_ORIGIN,
+    );
+    const parents = await request.get(NESTED_ORIGIN + "/bridge-parents.json");
+    expect(parents.headers()["cache-control"]).toBe("no-store");
+    expect(await parents.json()).toEqual({ v: 1, parents: [PARENT_ORIGIN] });
+  });
+
+  test("A frames B frames guest: B, the direct parent, gets the handshake", async ({
+    browser,
+  }) => {
+    const page = await (await browser.newContext()).newPage();
+    try {
+      await page.goto(ROGUE_ORIGIN + "/nested");
+      const inner = () =>
+        page.frames().find((f) => f.url().startsWith(PARENT_ORIGIN));
+      await expect.poll(() => !!inner()).toBe(true);
+      await expect
+        .poll(
+          () =>
+            inner()
+              .evaluate(() => window.events.find((e) => e.type === "hello"))
+              .catch(() => null),
+          { timeout: 30000 },
+        )
+        .toMatchObject({ v: 1, type: "hello" });
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  test("a listed ancestor framing the guest directly gets no handshake", async ({
+    browser,
+  }) => {
+    const page = await (await browser.newContext()).newPage();
+    try {
+      await page.goto(ROGUE_ORIGIN + "/direct");
+      // The guest really is framed by A (a negative needs a positive control).
+      await expect
+        .poll(() =>
+          page.frames().some((f) => f.url() === NESTED_ORIGIN + "/bridge"),
+        )
+        .toBe(true);
+      await page.waitForTimeout(3000);
+      await page.evaluate(() => window.probe());
+      await page.waitForTimeout(2500);
+      const got = await page.evaluate(() => window.got);
+      expect(got).toEqual([]);
+    } finally {
+      await page.context().close();
+    }
+  });
 });

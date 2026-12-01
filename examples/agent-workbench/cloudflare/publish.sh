@@ -19,5 +19,6 @@ node --input-type=module -e 'import fs from "node:fs";for(const [key,file] of Ob
   while IFS=$'\t' read -r key file; do
     aws --endpoint-url "$endpoint" s3 cp "$file" "s3://rvm-agent-workbench/$key" --only-show-errors
   done
-# EMBED_ORIGIN (https origin of the one parent allowed to frame / and /bridge) is optional.
-npx --yes wrangler@4.169.1 deploy --config cloudflare/wrangler.jsonc ${EMBED_ORIGIN:+--var "EMBED_ORIGIN:$EMBED_ORIGIN"}
+# EMBED_ORIGIN (space/comma list of origins allowed to frame / and /bridge) is optional.
+# The FIRST entry is the only origin the bridge talks to unless BRIDGE_PARENT is set.
+npx --yes wrangler@4.169.1 deploy --config cloudflare/wrangler.jsonc ${EMBED_ORIGIN:+--var "EMBED_ORIGIN:$EMBED_ORIGIN"} ${BRIDGE_PARENT:+--var "BRIDGE_PARENT:$BRIDGE_PARENT"}

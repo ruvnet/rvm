@@ -55,6 +55,39 @@ window.attack = () => {
 };
 </script>`;
 
+// A page on the second allowed origin: /nested frames the first origin, which
+// frames the guest (A frames B frames guest); /direct frames the guest itself.
+const nestedPage = (child, parent) => `<!doctype html><title>A</title>
+<iframe id="f" allow="cross-origin-isolated" style="width:800px;height:400px"></iframe>
+<script>
+window.got = [];
+addEventListener("message", (e) => window.got.push(e.data));
+const f = document.getElementById("f");
+f.src = location.pathname === "/direct" ? ${JSON.stringify(child)} + "/bridge" : ${JSON.stringify(parent)} + "/";
+window.probe = () => {
+  for (const m of [{ type: "ping" }, { type: "boot", cols: 80, rows: 24 }])
+    f.contentWindow.postMessage({ v: 1, ...m }, "*");
+};
+</script>`;
+
+export function startNestedHarness(child) {
+  const listen = (port, html) =>
+    new Promise((resolve) => {
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, isolation);
+        res.end(html(_req.url));
+      });
+      server.listen(port, "127.0.0.1", () => resolve(server));
+    });
+  return Promise.all([
+    listen(PARENT_PORT, () => parentPage(child)),
+    listen(ROGUE_PORT, () => nestedPage(child, PARENT_ORIGIN)),
+  ]).then((servers) => ({
+    close: () =>
+      Promise.all(servers.map((s) => new Promise((r) => s.close(r)))),
+  }));
+}
+
 export function startHarness(child = CHILD_ORIGIN) {
   const serve = (port, html) =>
     new Promise((resolve) => {

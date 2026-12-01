@@ -19,6 +19,40 @@ export function parentOriginOf(win) {
   return origin;
 }
 
+// The origins this deployment lets drive the bridge, from its own
+// /bridge-parents.json. Anything unreachable or malformed means nobody.
+const ORIGIN_RE = /^https?:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*(:\d+)?$/;
+export function parseParents(body) {
+  const list = body && typeof body === "object" ? body.parents : null;
+  if (body?.v !== 1 || !Array.isArray(list) || list.length > 4) return [];
+  return list.every((o) => typeof o === "string" && ORIGIN_RE.test(o))
+    ? list
+    : [];
+}
+
+// The direct parent, but only when this deployment names it. A same-origin
+// parent is always allowed: it could read this page anyway.
+export function pinnedParentOf(win, parents) {
+  const origin = parentOriginOf(win);
+  if (!origin) return null;
+  return origin === win.location.origin || parents.includes(origin)
+    ? origin
+    : null;
+}
+
+export async function loadParents(fetcher = fetch) {
+  try {
+    const res = await fetcher("/bridge-parents.json", {
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    });
+    return res.ok ? parseParents(await res.json()) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function acceptsEvent(event, win, origin) {
   return !!origin && event.source === win.parent && event.origin === origin;
 }

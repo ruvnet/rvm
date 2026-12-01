@@ -1,7 +1,7 @@
 import { serveGuestPackages } from "./guest-package-server.mjs";
 import express from "express";
 import { fileURLToPath } from "node:url";
-import { embedParent } from "./embed-origin.mjs";
+import { embedParent, bridgeParentsJson } from "./embed-origin.mjs";
 
 const app = express();
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -31,6 +31,14 @@ app.use((_req, res, next) => {
   };
   next();
 });
+// Who may talk to the bridge: the direct parent only (see embed-origin.mjs).
+const parents = bridgeParentsJson(
+  process.env.EMBED_ORIGIN,
+  process.env.BRIDGE_PARENT,
+);
+app.get("/bridge-parents.json", (_req, res) =>
+  res.set("Cache-Control", "no-store").type("application/json").send(parents),
+);
 app.get("/bridge", (_req, res) => res.sendFile(here("./public/bridge.html")));
 app.use(
   "/images",
