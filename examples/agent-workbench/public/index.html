@@ -7,6 +7,9 @@
     <link rel="stylesheet" href="/terminal/css/xterm.css" />
     <link rel="stylesheet" href="/style.css?workspace=2" />
     <link rel="stylesheet" href="/commands.css" />
+    <link rel="stylesheet" href="/pages.css" />
+    <link rel="stylesheet" href="/terminal-workspace.css" />
+    <link rel="stylesheet" href="/memory-activity.css" />
   </head>
   <body>
     <a class="skip" href="#overview">Skip to workspace</a>
@@ -78,7 +81,7 @@
             <path d="M15 13v2" />
             <path d="M9 13v2" /></svg
           >Agents</a
-        ><a href="#console"
+        ><a href="#terminal"
           ><svg
             class="icon"
             aria-hidden="true"
@@ -676,6 +679,51 @@
             </div>
           </div>
         </div>
+        <section
+          id="page-agents"
+          class="workspace-page"
+          aria-label="Agents"
+          hidden
+        >
+          <div class="page-primary"></div>
+          <div id="agents-extra" class="page-extra"></div>
+        </section>
+        <section
+          id="page-terminal"
+          class="workspace-page"
+          aria-label="Terminal"
+          hidden
+        >
+          <div class="page-primary"></div>
+          <div id="console-extra" class="page-extra"></div>
+        </section>
+        <section
+          id="page-memory"
+          class="workspace-page"
+          aria-label="Memory"
+          hidden
+        >
+          <div class="page-primary"></div>
+          <div id="memory-extra" class="page-extra"></div>
+        </section>
+        <section
+          id="page-activity"
+          class="workspace-page"
+          aria-label="Activity"
+          hidden
+        >
+          <div class="page-primary"></div>
+          <div id="activity-extra" class="page-extra"></div>
+        </section>
+        <section
+          id="page-network"
+          class="workspace-page"
+          aria-label="Network"
+          hidden
+        >
+          <div class="page-primary"></div>
+          <div id="network-extra" class="page-extra"></div>
+        </section>
         <section
           id="editor"
           role="tabpanel"

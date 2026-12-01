@@ -1,3 +1,4 @@
+import { guestPackages } from "../public/guest-packages.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createReadStream } from "node:fs";
@@ -58,6 +59,9 @@ for (const [route, [digest]] of Object.entries(assets)) {
   ) {
     uploads["objects/" + digest] = files[digest];
   }
+}
+for (const pkg of Object.values(guestPackages)) {
+  assets["/guest-packages/" + pkg.name] = [pkg.sha256, pkg.bytes, pkg.source];
 }
 await add("/embed.html", path.join(import.meta.dirname, "embed.html"));
 if (uiOnly) {
