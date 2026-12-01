@@ -4,6 +4,8 @@ A local browser UI boots Debian ARM64 using Unkernel in a Web Worker. The termin
 
 ![Codex running in the RVM browser workbench](workbench.png)
 
+[Launch on Cloudflare](https://rvm-agent-workbench.ruv.workers.dev/) · [Embedded workspace](https://rvm-agent-workbench.ruv.workers.dev/embed) · [Delivery and benchmarks](cloudflare/README.md)
+
 ## Run
 
 On Linux install Node 24+, npm 11+, GNU tar and erofs-utils. Allow about 8 GiB of free working space for packages, staging and images.

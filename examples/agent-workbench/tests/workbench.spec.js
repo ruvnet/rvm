@@ -26,13 +26,11 @@ test("Debian PTY, binary RVF round trip, Ruflo discovery and actual tool call", 
     [ptr, size],
   ])
     api.rvf_free(p, n);
-  await page
-    .locator("#file")
-    .setInputFiles({
-      name: "fixture.rvf",
-      mimeType: "application/octet-stream",
-      buffer: fixture,
-    });
+  await page.locator("#file").setInputFiles({
+    name: "fixture.rvf",
+    mimeType: "application/octet-stream",
+    buffer: fixture,
+  });
   await expect(page.locator("#notice")).toHaveText("1 vector in ~/memory.rvf");
   await page.click("#checkpoint");
   await expect(page.locator("#notice")).toHaveText(
@@ -109,4 +107,48 @@ test("Claude calls Ruflo and writes its response through the guest terminal", as
     "Verified Claude → Ruflo → agents.json",
     { timeout: 220000 },
   );
+});
+
+test("Cloudflare embed boots with isolation and supports immutable range reads", async ({
+  page,
+  request,
+}) => {
+  test.skip(
+    !process.env.E2E_BASE_URL,
+    "The embed uses the Cloudflare delivery manifest.",
+  );
+  await page.goto("/embed");
+  const frame = page.frameLocator('iframe[title="RVM Linux agent workspace"]');
+  await frame.getByRole("button", { name: "Boot workspace" }).click();
+  await expect(frame.locator("#state")).toHaveText("Ready", {
+    timeout: 120000,
+  });
+  expect(await frame.locator("body").evaluate(() => crossOriginIsolated)).toBe(
+    true,
+  );
+  const release = await frame
+    .locator('meta[name="rvm-release"]')
+    .getAttribute("content");
+  // Browser fetch uses the same transport as the embedded application.
+  const ranges = await page.evaluate(async (release) => {
+    const { disks } = await (await fetch(release)).json();
+    const url = disks.tools.url + "?direct=1";
+    const r = await fetch(url, { headers: { Range: "bytes=100-199" } });
+    const invalid = await fetch(url, {
+      headers: { Range: "bytes=" + disks.tools.size + "-" },
+    });
+    return [
+      r.status,
+      r.headers.get("Content-Range"),
+      (await r.arrayBuffer()).byteLength,
+      invalid.status,
+      disks.tools.size,
+    ];
+  }, release);
+  expect(ranges.slice(0, 4)).toEqual([
+    206,
+    "bytes 100-199/" + ranges[4],
+    100,
+    416,
+  ]);
 });

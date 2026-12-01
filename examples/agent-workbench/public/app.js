@@ -6,6 +6,7 @@ import {
 import { createKernel, checkSupport } from "/kernel/web.mjs";
 import { Terminal } from "/terminal/lib/xterm.mjs";
 import { FitAddon } from "/fit/addon-fit.mjs";
+import { disksForBoot } from "./edge.js";
 import loadRvf from "/rvf/rvf_wasm.mjs";
 
 const el = (id) => document.getElementById(id);
@@ -134,14 +135,15 @@ el("boot").onclick = () =>
     el("state").textContent = "Booting";
     terminal.reset();
     try {
+      const images = await disksForBoot();
       vm = await createKernel({
         worker: true,
         memoryMiB: 1024,
-        distro: "/images/debian.erofs",
+        distro: images.debian,
         disks: [
           {
             kind: "http",
-            url: new URL("/images/tools.erofs", location.href).href,
+            url: new URL(images.tools, location.href).href,
             readOnly: true,
             prefetch: false,
           },

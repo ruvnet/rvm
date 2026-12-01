@@ -24,3 +24,5 @@ jobs:
       - run: npm run prepare:guest
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - run: bash cloudflare/profile.sh
+      - run: npx --yes wrangler@4.169.1 deploy --dry-run --config cloudflare/wrangler.jsonc
