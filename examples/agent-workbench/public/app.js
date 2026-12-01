@@ -1,0 +1,132 @@
+import { createKernel, checkSupport } from '/kernel/web.mjs';
+import { Terminal } from '/terminal/lib/xterm.mjs';
+import { FitAddon } from '/fit/addon-fit.mjs';
+import loadRvf from '/rvf/rvf_wasm.mjs';
+
+const el = id => document.getElementById(id);
+const terminal = new Terminal({ cursorBlink: true, theme: { background: '#09100c' } });
+const fit = new FitAddon();
+terminal.loadAddon(fit);
+terminal.open(el('terminal'));
+let vm, pty, locked = false, epoch = 0;
+const env = { PATH: '/opt/rvm/bin:/usr/local/bin:/usr/bin:/bin', TERM: 'xterm-256color' };
+new ResizeObserver(() => { fit.fit(); pty?.resize(terminal.cols, terminal.rows); }).observe(el('terminal'));
+terminal.onData(s => pty?.write(s));
+function controls() {
+  el('boot').disabled = !!vm || locked;
+  el('stop').disabled = !vm;
+  el('proxy').disabled = !!vm || locked;
+  for (const id of ['launch','probe','file','save','agent']) el(id).disabled = !pty || locked;
+}
+async function action(fn) {
+  if (locked) return;
+  const generation = epoch;
+  locked = true; controls(); el('notice').textContent = '';
+  try { await fn(); }
+  catch (e) { if (generation === epoch) el('notice').textContent = e.message; }
+  finally { if (generation === epoch) { locked = false; controls(); } }
+}
+async function run(file, args, options = {}) {
+  const result = await vm.exec(file, args, { env, ...options });
+  if (result.exitCode !== 0) throw Error(String(result.stderr || result.stdout || (file + ' exited with ' + (result.signal ? 'signal ' + result.signal : 'status ' + result.exitCode))).slice(-1000));
+  return result.stdout;
+}
+async function stop() {
+  ++epoch;
+  const previous = vm;
+  vm = pty = undefined;
+  locked = true; controls();
+  try { await previous?.stop(); }
+  finally { locked = false; el('state').textContent = 'Stopped'; controls(); }
+}
+async function connect(file, args) {
+  const session = await vm.spawn(file, args, { env, cols: terminal.cols, rows: terminal.rows });
+  const prev = pty;
+  pty = session;
+  prev?.close();
+  session.output.pipeTo(new WritableStream({ write(bytes) { if (pty === session) terminal.write(bytes); } })).catch(() => {});
+  session.ended.then(async result => {
+    if (pty !== session) return;
+    pty = undefined; controls();
+    if (file !== '/bin/sh' && vm) {
+      const status = result.type === 'exit' ? 'status ' + result.code : result.type;
+      el('notice').textContent = file.split('/').pop() + ' ended (' + status + '). Shell restored.';
+      try { await connect('/bin/sh', ['-i']); } catch (e) { el('notice').textContent = e.message; }
+    }
+    controls();
+  }).catch(() => {});
+  terminal.focus();
+}
+el('boot').onclick = () => action(async () => {
+  const netUrl = el('proxy').value.trim();
+  if (netUrl && new URL(netUrl).protocol !== 'wss:') throw Error('Use a secure wss:// endpoint.');
+  const support = await checkSupport();
+  if (!support.ok) throw Error(support.problems.join(' '));
+  el('state').textContent = 'Booting';
+  terminal.reset();
+  try {
+    vm = await createKernel({ worker: true, memoryMiB: 1024, distro: '/images/debian.erofs',
+      disks: [{ kind: 'http', url: new URL('/images/tools.erofs', location.href).href, readOnly: true, prefetch: false }],
+      ...(netUrl && { net: { kind: 'net', backend: { kind: 'wisp', servers: netUrl } } }),
+    });
+    await run('/bin/sh', ['-ec','mkdir -p /opt/rvm && mount -t erofs -o ro /dev/wdb /opt/rvm'], { user: 'root' });
+    await connect('/bin/sh', ['-i']);
+    el('state').textContent = 'Ready';
+  } catch (e) {
+    if (vm) await vm.stop();
+    vm = pty = undefined;
+    el('state').textContent = 'Stopped';
+    throw e;
+  }
+});
+el('stop').onclick = stop;
+el('probe').onclick = () => action(async () => {
+  el('notice').textContent = 'Calling Ruflo agent_list…';
+  const receipt = await run('/opt/rvm/bin/node', ['/opt/rvm/probe.mjs']);
+  terminal.writeln(receipt.trim());
+  el('notice').textContent = 'Ruflo tool call verified';
+});
+el('launch').onclick = () => action(async () => {
+  const agent = el('agent').value;
+  el('notice').textContent = 'Connecting ' + agent + ' to Ruflo…';
+  // Use a fresh guest home per boot. Register only once across interactive restarts.
+  const lookup = await vm.exec('/opt/rvm/bin/' + agent, ['mcp','get','ruflo'], { env });
+  if (lookup.exitCode !== 0) await run('/opt/rvm/bin/' + agent, ['mcp','add','ruflo','--','/opt/rvm/bin/ruflo','mcp','start']);
+  await connect('/opt/rvm/bin/' + agent, []);
+  el('notice').textContent = agent + ' terminal connected';
+});
+const limit = 16 * 1024 * 1024;
+async function inspect(bytes) {
+  if (!bytes.length || bytes.length > limit) throw Error('Choose an RVF store between 1 byte and 16 MiB.');
+  const api = await loadRvf();
+  const ptr = api.rvf_alloc(bytes.length);
+  if (!ptr) throw Error('RVF allocation failed');
+  let handle;
+  try {
+    new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes);
+    handle = api.rvf_store_open(ptr, bytes.length);
+    if (handle <= 0) throw Error('Invalid RVF vector store');
+    return api.rvf_store_count(handle);
+  } finally {
+    if (handle > 0) api.rvf_store_close(handle);
+    api.rvf_free(ptr, bytes.length);
+  }
+}
+el('file').onchange = () => action(async () => {
+  const file = el('file').files[0];
+  el('file').value = '';
+  if (!file) return;
+  if (file.size > limit) throw Error('The RVF limit is 16 MiB.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const count = await inspect(bytes);
+  await run('/bin/sh', ['-ec','umask 077; cat > memory.rvf.tmp && mv memory.rvf.tmp memory.rvf'], { input: bytes });
+  el('notice').textContent = count + (count === 1 ? ' vector' : ' vectors') + ' in ~/memory.rvf';
+});
+el('save').onclick = () => action(async () => {
+  const bytes = await run('/bin/cat', ['memory.rvf'], { encoding: 'buffer', maxBuffer: limit });
+  await inspect(bytes);
+  const url = URL.createObjectURL(new Blob([bytes]));
+  const a = document.createElement('a'); a.href = url; a.download = 'memory.rvf'; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+});
+controls();

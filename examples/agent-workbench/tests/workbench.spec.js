@@ -1,0 +1,45 @@
+import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import loadRvf from '@ruvector/rvf-wasm';
+test('Debian PTY, binary RVF round trip, Ruflo discovery and actual tool call', async ({ page }) => {
+  page.on('pageerror', e => console.error(e));
+  await page.goto('/');
+  await page.getByRole('button', { name:'Boot workspace' }).click();
+  await expect(page.locator('#state')).toHaveText('Ready', { timeout: 90000 });
+  const api = await loadRvf();
+  const store = api.rvf_store_create(2, 0);
+  const vec = api.rvf_alloc(8), id = api.rvf_alloc(8);
+  new Float32Array(api.memory.buffer, vec, 2).set([1, 0]);
+  new DataView(api.memory.buffer).setBigUint64(id, 1n, true);
+  api.rvf_store_ingest(store, vec, id, 1);
+  const size = Math.abs(api.rvf_store_export(store, 0, 0));
+  const ptr = api.rvf_alloc(size);
+  api.rvf_store_export(store, ptr, size);
+  const fixture = Buffer.from(new Uint8Array(api.memory.buffer, ptr, size));
+  api.rvf_store_close(store);
+  for (const [p, n] of [[vec,8],[id,8],[ptr,size]]) api.rvf_free(p,n);
+  await page.locator('#file').setInputFiles({ name:'fixture.rvf', mimeType:'application/octet-stream', buffer:fixture });
+  await expect(page.locator('#notice')).toHaveText('1 vector in ~/memory.rvf');
+  const downloading = page.waitForEvent('download');
+  await page.getByText('Export guest RVF').click();
+  const download = await downloading;
+  expect(await readFile(await download.path())).toEqual(fixture);
+  await page.getByText('Test Ruflo MCP').click();
+  await expect(page.locator('#notice')).not.toHaveText('Calling Ruflo agent_list…', { timeout: 240000 });
+  await expect(page.locator('#notice')).toHaveText('Ruflo tool call verified');
+  await page.getByRole('button', { name: 'Stop', exact:true }).click();
+  await expect(page.locator('#state')).toHaveText('Stopped');
+});
+
+for (const [agent, label] of [['codex', 'OpenAI Codex'], ['claude', 'Claude Code']]) {
+  test(label + ' registers Ruflo and opens an interactive guest terminal', async ({ page }) => {
+    await page.goto('/');
+    await page.click('#boot');
+    await expect(page.locator('#state')).toHaveText('Ready', { timeout: 90000 });
+    await page.selectOption('#agent', agent);
+    await page.click('#launch');
+    await expect(page.locator('#notice')).toHaveText(agent + ' terminal connected', { timeout: 90000 });
+    await page.click('#stop');
+    await expect(page.locator('#state')).toHaveText('Stopped');
+  });
+}

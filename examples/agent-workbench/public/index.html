@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RVM · Agent workbench</title><link rel="stylesheet" href="/terminal/css/xterm.css"><link rel="stylesheet" href="/style.css"></head>
+<body><header><strong>RVM</strong><span>Agent workbench</span><output id="state" role="status">Stopped</output></header>
+<main><aside><h1>Linux workspace</h1><p>Debian ARM64 in your browser</p>
+<label for="proxy">Wisp network endpoint</label><input id="proxy" type="url" placeholder="Offline when empty" autocomplete="off">
+<button id="boot">Boot workspace</button><button id="stop" disabled>Stop</button>
+<hr><label for="agent">Coding agent</label><select id="agent"><option value="codex">OpenAI Codex</option><option value="claude">Claude Code</option></select>
+<button id="launch" disabled>Launch agent</button><button id="probe" disabled>Test Ruflo MCP</button>
+<hr><label for="file">RVF memory</label><input id="file" type="file" accept=".rvf" disabled><button id="save" disabled>Export guest RVF</button>
+<output id="notice" role="status"></output></aside>
+<section><h2>Guest terminal</h2><div id="terminal"></div></section></main><script type="module" src="/app.js"></script></body></html>
