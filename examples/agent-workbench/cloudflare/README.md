@@ -68,7 +68,7 @@ The live `/embed` page includes a working same origin iframe. A parent on anothe
 ></iframe>
 ```
 
-The headless `/bridge` page (see the parent README) is framed the same way and needs the same `EMBED_ORIGIN`. `EMBED_ORIGIN` must be an `https://` origin (or `http://localhost` / `http://127.0.0.1` for development); path, query and fragment are dropped. An unset, unparsable or other value is ignored: the Worker then sends `frame-ancestors 'self'` and no other origin can frame either page. Publish with `EMBED_ORIGIN=https://pro.cognitum.one bash cloudflare/publish.sh`; the variable is passed to `wrangler deploy` as `--var`, so a later deploy without it removes framing again.
+The headless `/bridge` page (see the parent README) is framed the same way and needs the same `EMBED_ORIGIN`. `EMBED_ORIGIN` is one origin or a space- or comma-separated list of at most four, because CSP `frame-ancestors` is checked against every ancestor, not just the direct parent (a pro page framed by `https://cognitum.one` needs both). Each must be an `https://` origin (or `http://localhost` / `http://127.0.0.1` for development), with no userinfo; path, query and fragment are dropped and duplicates collapse. One invalid entry, or more than four, drops the whole value: the Worker then sends `frame-ancestors 'self'` and no other origin can frame either page. Publish with `EMBED_ORIGIN=https://pro.cognitum.one bash cloudflare/publish.sh`; the variable is passed to `wrangler deploy` as `--var`, so a later deploy without it removes framing again.
 
 ## Repeated Ruflo requests
 
