@@ -547,9 +547,10 @@
   overflow-wrap: anywhere;
 }
 #page-swarm dialog {
-  color: inherit;
-  background: var(--panel, #17202b);
-  border: 1px solid #596478;
+  color: var(--sw-ink);
+  background: var(--card);
+  border: 1px solid var(--sw-line);
+  box-shadow: 0 16px 64px #182c2440;
   border-radius: 0.75rem;
   padding: 1.25rem;
   max-width: min(36rem, 90vw);
@@ -568,4 +569,21 @@
 #swarm-desk-job summary {
   cursor: pointer;
   margin-bottom: 0.5rem;
+}
+
+#swarm-desk-inspector[open] { overflow-y: auto; overscroll-behavior: contain; border-radius: 16px 0 0 16px; padding: 0 20px 20px; }
+.sw-desk-inspector-head { position: sticky; top: 0; background: var(--card); padding: 16px 0 10px; }
+.peer-actions { display: flex; justify-content: flex-end; margin-top: 18px; }
+#swarm-desk-peer-terminal { background: var(--sw-green); color: white; }
+.swarm-lab select { min-width: 0; max-width: 100%; }
+@media (max-width: 780px) {
+  #swarm-desk-inspector[open] {
+    inset: auto 0 0; width: 100%; max-width: none; height: auto;
+    max-height: 85dvh; border-radius: 18px 18px 0 0;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+  .sw-desk-inspector dl { grid-template-columns: 1fr; gap: 3px; }
+  .sw-desk-inspector dd { margin-bottom: 8px; font-size: 14px; }
+  .swarm-dashboard dialog button, .swarm-lab select, .swarm-lab button { min-height: 44px; }
+  .peer-actions button { width: 100%; justify-content: center; }
 }

@@ -1383,3 +1383,18 @@ section {
   color: #d3d7c8;
   opacity: 0.6;
 }
+
+.shell > header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  box-shadow: 0 2px 8px #24332b0d;
+}
+html { scroll-padding-top: 64px; }
+#workspace-jump { display: none; }
+@media (max-width: 780px) {
+  .shell > header { height: 56px; gap: 8px; }
+  .shell > header:has(#workspace-jump:not([hidden])) .crumb { display: none; }
+  #workspace-jump:not([hidden]) { display: block; min-width: 0; max-width: 45%; height: 44px; font-weight: 600; }
+  .header-actions > * { min-height: 44px; }
+}
