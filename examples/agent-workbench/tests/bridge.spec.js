@@ -18,14 +18,10 @@ test.describe("rvm.guest.v1 message validation", () => {
     const ok = (m) => expect(parseCommand(m)).not.toBeNull();
     const bad = (m) => expect(parseCommand(m)).toBeNull();
     ok({ v: 1, type: "boot", cols: 80, rows: 24 });
-    ok({ v: 1, type: "boot", cols: 80, rows: 24, net: "wss://x" });
-    expect(
-      parseCommand({ v: 1, type: "boot", cols: 80, rows: 24, net: "x" }),
-    ).toEqual({
-      type: "boot",
-      cols: 80,
-      rows: 24,
-    });
+    // net is opt-in and carries a session token only, never a URL. Anything
+    // else under net ignores the whole message (see wisp/bridge-net.test.mjs).
+    bad({ v: 1, type: "boot", cols: 80, rows: 24, net: "wss://x" });
+    bad({ v: 1, type: "boot", cols: 80, rows: 24, net: { url: "wss://x" } });
     for (const a of ["shell", "claude", "codex", "copilot", "ruflo"])
       ok({ v: 1, type: "launch", agent: a });
     ok({ v: 1, type: "input", data: "x".repeat(65536) });
@@ -93,8 +89,11 @@ test.describe("rvm.guest.v1 message validation", () => {
       new URL("../public/bridge.js", import.meta.url),
       "utf8",
     );
-    expect(bridge).toContain('netUrl: ""');
-    expect(bridge).not.toMatch(/wisp|wss:/i);
+    // The guest URL comes only from wispUrl(token) over the WISP_HOST constant:
+    // no URL literal and no value taken from the parent or the page URL.
+    expect(bridge).toContain('netUrl = cmd.net ? wispUrl(cmd.net.token) : ""');
+    expect(bridge).not.toMatch(/wss?:\/\//i);
+    expect(bridge).not.toMatch(/searchParams\.get\(["'](?:net|wisp)/i);
     expect(bridge).not.toMatch(/\beval\(|innerHTML|new Function/);
   });
   test("ack is validated", () => {
@@ -168,7 +167,13 @@ test.describe("bridge in a cross-origin parent", () => {
       .poll(async () => (await events()).find((e) => e.type === "hello"), {
         timeout: 30000,
       })
-      .toMatchObject({ v: 1, type: "hello", isolated: true, supported: true });
+      .toMatchObject({
+        v: 1,
+        type: "hello",
+        isolated: true,
+        supported: true,
+        net: "off", // WISP_HOST is unset in the repo: the guest is offline
+      });
     await sent({ type: "ping" });
     await expect
       .poll(
@@ -308,10 +313,17 @@ test.describe("bridge in a cross-origin parent", () => {
       type: "boot",
       cols: 80,
       rows: 24,
-      net: "wss://ignored.example",
+      // Well-formed token, but this build has no WISP_HOST: it must boot
+      // offline and say so. A parent can never turn the network on by itself.
+      net: { token: "v1.1800000000." + "0".repeat(32) + "." + "A".repeat(43) },
     });
     await state("booting");
     await state("ready", "shell");
+    const evs = await events();
+    expect(
+      evs.find((e) => e.state === "booting")?.detail,
+    ).toMatch(/net unavailable/);
+    expect(evs.filter((e) => e.type === "state").map((e) => e.net)).not.toContain("on");
     await mark();
     await sent({ type: "input", data: "echo bridge-ok\n" });
     await seen(/bridge-ok/);

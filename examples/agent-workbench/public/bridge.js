@@ -1,5 +1,6 @@
 // Headless guest terminal driven over postMessage (contract rvm.guest.v1).
-// It talks to its direct parent only, at that parent's exact origin, offline.
+// It talks to its direct parent only, at that parent's exact origin. The guest is
+// offline unless boot carries a valid session token and WISP_HOST is configured.
 import {
   checkSupport,
   createGuest,
@@ -9,6 +10,7 @@ import {
   env,
 } from "./guest-boot.js";
 import { disksForBoot } from "./edge.js";
+import { WISP_HOST, wispUrl } from "./net-config.js";
 import {
   parentOriginOf,
   acceptsEvent,
@@ -46,18 +48,21 @@ let vm,
   busy = false,
   inflight = 0,
   ackMode = false,
+  bootNet = false, // the current/last boot was given a network
   waiters = [],
   respawns = [],
   epoch = 0,
   size = { cols: 80, rows: 24 };
 
+// "on" only while a guest that was booted with a network exists or is booting.
+const netNow = () => ((vm || state === "booting") && bootNet ? "on" : "off");
 function send(message, transfer) {
   if (!parentOrigin) return;
   window.parent.postMessage({ v: 1, ...message }, parentOrigin, transfer);
 }
 function setState(next, extra = {}) {
   state = next;
-  send({ type: "state", state, ...extra });
+  send({ type: "state", state, net: netNow(), ...extra });
 }
 
 const supportPromise = checkSupport().catch((e) => ({
@@ -76,7 +81,14 @@ async function hello() {
           0,
           500,
         );
-  send({ type: "hello", isolated, supported, ...(reason && { reason }) });
+  // net: whether this build can give a guest a network at all (host configured).
+  send({
+    type: "hello",
+    isolated,
+    supported,
+    net: WISP_HOST ? "on" : "off",
+    ...(reason && { reason }),
+  });
 }
 
 // Coalesce small PTY chunks into one transferred ArrayBuffer.
@@ -231,7 +243,13 @@ async function boot(cmd) {
   inflight = 0;
   ackMode = false;
   let guest;
-  setState("booting");
+  // The parent gave a token, never a URL; the URL is built from WISP_HOST.
+  const netUrl = cmd.net ? wispUrl(cmd.net.token) : "";
+  bootNet = !!netUrl;
+  setState(
+    "booting",
+    cmd.net && !netUrl ? { detail: "net unavailable on this build; booting offline" } : {},
+  );
   const timeout = setTimeout(() => {
     if (!alive()) return;
     ++epoch;
@@ -252,8 +270,8 @@ async function boot(cmd) {
       throw Error("Guest shared memory and Web Workers require isolation.");
     const images = await disksForBoot();
     if (!alive()) return;
-    // Offline always: no network backend is ever configured on this page.
-    guest = await createGuest({ images, netUrl: "", memoryMiB: GUEST_MIB });
+    // Offline unless boot carried a valid token and WISP_HOST is configured.
+    guest = await createGuest({ images, netUrl, memoryMiB: GUEST_MIB });
     if (!alive()) return void (await guest.stop());
     await mountTools(guest);
     if (!alive()) return void (await guest.stop());
@@ -333,6 +351,7 @@ const busyNotice = (cmd) =>
   send({
     type: "state",
     state,
+    net: netNow(),
     ...(state === "ready" && { agent }),
     detail: "ignored " + cmd + " while " + state,
   });

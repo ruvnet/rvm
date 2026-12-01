@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { TOKEN_RE } from "../public/net-config.js";
+import {
+  MAX_OPENS_PER_TOKEN,
+  MAX_TTL_SECONDS,
+  authorizeMint,
+  createNonceBook,
+  createRateLimiter,
+  gateUpgrade,
+  safeEqual,
+  signToken,
+  verifyToken,
+} from "./gate.mjs";
+import { createHandler } from "./handler.mjs";
+
+const SECRET = "s".repeat(40);
+const WB = "https://workbench.example.com";
+const EMBED = "https://pro.example.com";
+
+test("tokens round-trip, match the shared format, and expire", async () => {
+  const { token, exp, nonce } = await signToken(SECRET, { now: 1_800_000_000_000, ttlSeconds: 60 });
+  assert.match(token, TOKEN_RE);
+  assert.equal(exp, 1_800_000_060);
+  assert.deepEqual(await verifyToken(SECRET, token, 1_800_000_030_000), { ok: true, nonce, exp });
+  assert.equal((await verifyToken(SECRET, token, 1_800_000_060_000)).reason, "expired");
+});
+
+test("tokens: tampering, wrong secret, garbage and short secrets are rejected", async () => {
+  const { token } = await signToken(SECRET, { now: 1_800_000_000_000 });
+  const [v, exp, nonce, sig] = token.split(".");
+  const now = 1_800_000_001_000;
+  assert.equal((await verifyToken("t".repeat(40), token, now)).reason, "bad-signature");
+  assert.equal((await verifyToken(SECRET, [v, Number(exp) + 100, nonce, sig].join("."), now)).reason, "bad-signature");
+  assert.equal((await verifyToken(SECRET, [v, exp, "0".repeat(32), sig].join("."), now)).reason, "bad-signature");
+  // every alternative spelling of the last char (non-canonical or wrong) fails
+  for (const c of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+    if (c !== sig.at(-1))
+      assert.equal((await verifyToken(SECRET, [v, exp, nonce, sig.slice(0, -1) + c].join("."), now)).ok, false, c);
+  for (const bad of ["", "v1", "v1.1.2.3", token + "x", " " + token, null, undefined, 5, {}])
+    assert.equal((await verifyToken(SECRET, bad, now)).reason, "malformed", String(bad));
+  assert.equal((await verifyToken("short", token, now)).reason, "no-secret");
+  await assert.rejects(() => signToken("short"));
+});
+
+test("token lifetime is capped", async () => {
+  const { exp } = await signToken(SECRET, { now: 0, ttlSeconds: 10 ** 9 });
+  assert.equal(exp, MAX_TTL_SECONDS);
+});
+
+test("safeEqual compares by value", async () => {
+  assert.equal(await safeEqual("abc", "abc"), true);
+  assert.equal(await safeEqual("abc", "abd"), false);
+  assert.equal(await safeEqual("abc", "abcd"), false);
+});
+
+test("rate limiter is a rolling window per key and bounded in memory", () => {
+  let t = 0;
+  const hit = createRateLimiter({ limit: 2, windowMs: 1000, now: () => t, maxKeys: 3 });
+  assert.deepEqual([hit("a"), hit("a"), hit("a"), hit("b")], [true, true, false, true]);
+  t = 1001;
+  assert.equal(hit("a"), true);
+  for (const k of ["c", "d", "e", "f"]) hit(k); // evicts the oldest keys
+  assert.equal(hit("b"), true);
+});
+
+test("a token opens at most MAX_OPENS_PER_TOKEN websockets", () => {
+  const claim = createNonceBook({ now: () => 0 });
+  const results = Array.from({ length: MAX_OPENS_PER_TOKEN + 1 }, () => claim("n1", 100));
+  assert.deepEqual(results, [...Array(MAX_OPENS_PER_TOKEN).fill(true), false]);
+  assert.equal(claim("n2", 100), true);
+});
+
+function upgradeCtx(extra = {}) {
+  const claim = createNonceBook();
+  return {
+    workbenchOrigin: WB,
+    secret: SECRET,
+    rate: () => true,
+    claim,
+    ...extra,
+  };
+}
+
+test("websocket upgrade: origin, token, rate and replay gating", async () => {
+  const { token } = await signToken(SECRET);
+  const ok = { origin: WB, token, ip: "1.1.1.1" };
+  const ctx = upgradeCtx();
+  assert.equal((await gateUpgrade(ok, ctx)).ok, true);
+  // wrong, missing, null and lookalike origins
+  for (const origin of [undefined, null, "null", EMBED, "https://evil.example.com", WB + ".evil.com", WB + "/", "http://workbench.example.com", WB.toUpperCase()])
+    assert.deepEqual(
+      (await gateUpgrade({ ...ok, origin }, upgradeCtx())).status,
+      403,
+      String(origin),
+    );
+  // missing / garbage / foreign-secret / expired token
+  assert.equal((await gateUpgrade({ ...ok, token: undefined }, upgradeCtx())).status, 401);
+  assert.equal((await gateUpgrade({ ...ok, token: "nope" }, upgradeCtx())).status, 401);
+  const foreign = (await signToken("x".repeat(40))).token;
+  assert.equal((await gateUpgrade({ ...ok, token: foreign }, upgradeCtx())).status, 401);
+  const old = (await signToken(SECRET, { now: Date.now() - 7_200_000, ttlSeconds: 60 })).token;
+  assert.equal((await gateUpgrade({ ...ok, token: old }, upgradeCtx())).reason, "token-expired");
+  // per-IP rate limit
+  assert.equal((await gateUpgrade(ok, upgradeCtx({ rate: () => false }))).status, 429);
+  // replay beyond the open budget
+  const shared = upgradeCtx();
+  const outcomes = [];
+  for (let i = 0; i < MAX_OPENS_PER_TOKEN + 1; i++) outcomes.push((await gateUpgrade(ok, shared)).ok);
+  assert.deepEqual(outcomes, [...Array(MAX_OPENS_PER_TOKEN).fill(true), false]);
+  // unconfigured service fails closed, before looking at anything else
+  assert.equal((await gateUpgrade(ok, upgradeCtx({ secret: undefined }))).status, 503);
+  assert.equal((await gateUpgrade(ok, upgradeCtx({ workbenchOrigin: "" }))).status, 403);
+});
+
+test("mint authorization: bearer by default, browser origin only when enabled", async () => {
+  const base = { mintSecret: "m".repeat(32), embedOrigin: EMBED, allowBrowserMint: false, rate: () => true };
+  const bearer = { authorization: "Bearer " + "m".repeat(32), origin: undefined, ip: "1.1.1.1" };
+  assert.deepEqual(await authorizeMint(bearer, base), { ok: true, via: "bearer" });
+  assert.equal((await authorizeMint({ ...bearer, authorization: "Bearer " + "x".repeat(32) }, base)).status, 401);
+  assert.equal((await authorizeMint({ ...bearer, authorization: "m".repeat(32) }, base)).status, 401);
+  assert.equal((await authorizeMint({ ...bearer, authorization: undefined }, base)).status, 401);
+  // the embed origin alone is not enough while browser minting is off
+  const browser = { authorization: undefined, origin: EMBED, ip: "1.1.1.1" };
+  assert.equal((await authorizeMint(browser, base)).status, 401);
+  assert.deepEqual(await authorizeMint(browser, { ...base, allowBrowserMint: true }), { ok: true, via: "browser-origin" });
+  assert.equal((await authorizeMint({ ...browser, origin: "https://evil.example.com" }, { ...base, allowBrowserMint: true })).status, 401);
+  assert.equal((await authorizeMint(bearer, { ...base, rate: () => false })).status, 429);
+  assert.equal((await authorizeMint(bearer, { ...base, mintSecret: undefined })).status, 503);
+});
+
+function handlerRig(env = {}) {
+  const nonces = createNonceBook();
+  const deps = {
+    rate: async () => true,
+    claim: async (n, e) => nonces(n, e),
+    upgrade: () => ({
+      response: new Response(null, { status: 200, headers: { "x-upgraded": "1" } }),
+      socket: { addEventListener() {}, send() {}, close() {}, bufferedAmount: 0 },
+    }),
+    connect: async () => {
+      throw new Error("not used");
+    },
+  };
+  const e = {
+    WORKBENCH_ORIGIN: WB,
+    EMBED_ORIGIN: EMBED,
+    WISP_TOKEN_SECRET: SECRET,
+    WISP_MINT_SECRET: "m".repeat(32),
+    ...env,
+  };
+  const h = createHandler(deps);
+  return { fetch: (path, init) => h.fetch(new Request("https://wisp.example.com" + path, init), e) };
+}
+
+test("handler: POST /token with the bearer secret mints a token that opens the websocket", async () => {
+  const { fetch } = handlerRig();
+  const res = await fetch("/token", { method: "POST", headers: { Authorization: "Bearer " + "m".repeat(32) } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.headers.get("access-control-allow-origin"), null);
+  const { token } = await res.json();
+  assert.match(token, TOKEN_RE);
+  const ws = (origin, t) =>
+    fetch("/wisp?t=" + t, { headers: { Upgrade: "websocket", ...(origin && { Origin: origin }) } });
+  assert.equal((await ws(WB, token)).headers.get("x-upgraded"), "1");
+  assert.equal((await ws(EMBED, token)).status, 403);
+  assert.equal((await ws(undefined, token)).status, 403);
+  assert.equal((await ws(WB, "bad")).status, 401);
+});
+
+test("handler: token endpoint refuses everything else; wisp refuses non-upgrades; unknown paths 404", async () => {
+  const { fetch } = handlerRig();
+  assert.equal((await fetch("/token", { method: "POST" })).status, 401);
+  assert.equal((await fetch("/token", { method: "POST", headers: { Origin: EMBED } })).status, 401);
+  assert.equal((await fetch("/token", { method: "GET" })).status, 405);
+  assert.equal((await fetch("/wisp")).status, 426);
+  assert.equal((await fetch("/wisp", { method: "POST", headers: { Upgrade: "websocket" } })).status, 426);
+  assert.equal((await fetch("/anything")).status, 404);
+  assert.equal((await fetch("/healthz")).status, 200);
+});
+
+test("handler: browser mint needs ALLOW_BROWSER_MINT=1 and then answers CORS only for the embed origin", async () => {
+  const off = handlerRig();
+  assert.equal((await off.fetch("/token", { method: "POST", headers: { Origin: EMBED } })).status, 401);
+  const on = handlerRig({ ALLOW_BROWSER_MINT: "1" });
+  const res = await on.fetch("/token", { method: "POST", headers: { Origin: EMBED } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("access-control-allow-origin"), EMBED);
+  const evil = await on.fetch("/token", { method: "POST", headers: { Origin: "https://evil.example.com" } });
+  assert.equal(evil.status, 401);
+  assert.equal(evil.headers.get("access-control-allow-origin"), null);
+  const pre = await on.fetch("/token", { method: "OPTIONS", headers: { Origin: EMBED } });
+  assert.equal(pre.status, 204);
+});
+
+test("handler: unconfigured service fails closed and never echoes a secret", async () => {
+  const bare = handlerRig({ WORKBENCH_ORIGIN: "", EMBED_ORIGIN: "", WISP_TOKEN_SECRET: undefined, WISP_MINT_SECRET: undefined });
+  const mint = await bare.fetch("/token", { method: "POST", headers: { Authorization: "Bearer " + "m".repeat(32) } });
+  assert.equal(mint.status, 503);
+  const up = await bare.fetch("/wisp?t=x", { headers: { Upgrade: "websocket", Origin: WB } });
+  assert.equal(up.status, 503);
+  for (const res of [mint, up]) assert.doesNotMatch(await res.text(), /m{16}|s{16}/);
+});
