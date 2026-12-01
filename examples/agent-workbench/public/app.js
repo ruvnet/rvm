@@ -1,3 +1,4 @@
+import { openRuflo } from "./ruflo.js";
 import {
   readCheckpoint,
   saveCheckpoint,
@@ -18,6 +19,7 @@ const terminal = new Terminal({
 const fit = new FitAddon();
 terminal.loadAddon(fit);
 terminal.open(el("terminal"));
+let ruflo;
 let vm,
   pty,
   locked = false,
@@ -75,6 +77,8 @@ async function run(file, args, options = {}) {
 async function stop() {
   ++epoch;
   const previous = vm;
+  ruflo?.close();
+  ruflo = undefined;
   vm = pty = undefined;
   locked = true;
   controls();
@@ -179,8 +183,24 @@ el("stop").onclick = stop;
 el("probe").onclick = () =>
   action(async () => {
     el("notice").textContent = "Calling Ruflo agent_list…";
-    const receipt = await run("/opt/rvm/bin/node", ["/opt/rvm/probe.mjs"]);
-    terminal.writeln(receipt.trim());
+    const guest = vm;
+    let session = ruflo;
+    try {
+      if (!session || session.ended) session = await openRuflo(guest, env);
+      if (guest !== vm) {
+        await session.close();
+        return;
+      }
+      ruflo = session;
+      const receipt = await session.list();
+      if (guest !== vm) return;
+      terminal.writeln(JSON.stringify(receipt));
+      el("probe").dataset.requestId = String(receipt.requestId);
+    } catch (error) {
+      await session?.close();
+      if (ruflo === session) ruflo = undefined;
+      throw error;
+    }
     el("notice").textContent = "Ruflo tool call verified";
   });
 el("launch").onclick = () =>

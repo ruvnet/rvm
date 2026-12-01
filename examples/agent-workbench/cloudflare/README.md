@@ -57,3 +57,15 @@ The live `/embed` page includes a working same origin iframe. A parent on anothe
   style="width:100%;height:85vh;border:0"
 ></iframe>
 ```
+
+## Repeated Ruflo requests
+
+The browser opens a guest stdio session on the first probe. It discovers tools once and issues a new agent_list request for each click. Stop ends the session. This optimization affects the workbench probe; the interactive coding clients manage their own MCP connections.
+
+Run the session benchmark against the deployed URL to collect the first call and ten subsequent requests per guest. It measures from button dispatch through verified response in the browser, with increasing JSON-RPC request IDs.
+
+```sh
+RUNS=3 CALLS=11 node cloudflare/bench-session.mjs https://rvm-agent-workbench.ruv.workers.dev/
+```
+
+[Hosted before and after samples](session-benchmark.json)
