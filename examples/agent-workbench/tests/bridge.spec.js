@@ -221,10 +221,17 @@ test.describe("bridge in a cross-origin parent", () => {
     await sent({ type: "launch", agent: "claude" });
     await state("ready", "claude");
     await seen(/claude/i, 240000);
+    // Codex unpacks hundreds of MB into the guest; Copilot must still start.
+    await sent({ type: "launch", agent: "codex" });
+    await state("ready", "codex");
+    await seen(/codex/i, 240000);
+    await mark();
     await sent({ type: "launch", agent: "copilot" });
     await state("ready", "copilot");
-    await mark();
-    await seen(/\S/, 240000);
+    await seen(/Copilot v\d+\.\d+\.\d+ uses AI/, 240000);
+    expect(await page.evaluate(() => window.text)).not.toMatch(
+      /ENOSPC|no space/i,
+    );
     await sent({ type: "launch", agent: "shell" });
     await expect
       .poll(async () => {
@@ -258,6 +265,27 @@ test.describe("bridge in a cross-origin parent", () => {
     await mark();
     await sent({ type: "input", data: "echo restored-shell\n" });
     await seen(/restored-shell/);
+  });
+
+  test("a guest shell that exits is reported and respawned", async () => {
+    const exits = async () =>
+      (await events()).filter((e) => e.type === "exit" && e.agent === "shell");
+    await mark();
+    await sent({ type: "input", data: "exit\n" });
+    await expect
+      .poll(async () => (await exits()).length, { timeout: 60000 })
+      .toBe(1);
+    await expect
+      .poll(
+        async () => (await events()).filter((e) => e.type === "state").at(-1),
+        {
+          timeout: 60000,
+        },
+      )
+      .toMatchObject({ state: "ready", agent: "shell" });
+    await mark();
+    await sent({ type: "input", data: "echo respawned-shell\n" });
+    await seen(/respawned-shell/);
   });
 
   test("stop ends the guest and allows a fresh boot", async () => {

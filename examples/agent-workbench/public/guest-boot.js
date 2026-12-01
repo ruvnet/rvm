@@ -29,10 +29,10 @@ export async function runIn(vm, file, args, options = {}) {
 }
 
 // netUrl is a wss:// Wisp endpoint, or empty for an offline guest.
-export function createGuest({ images, netUrl }) {
+export function createGuest({ images, netUrl, memoryMiB = 1024 }) {
   return createKernel({
     worker: true,
-    memoryMiB: 1024,
+    memoryMiB,
     distro: images.debian,
     disks: [
       {

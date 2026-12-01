@@ -16,6 +16,8 @@ import {
   createRateLimiter,
 } from "./bridge-protocol.js";
 
+// Codex and Copilot unpack roughly 700 MB into the guest tmpfs (half of RAM).
+const GUEST_MIB = 2048;
 const parentOrigin = parentOriginOf(window);
 const allowInput = createRateLimiter();
 let vm,
@@ -23,6 +25,7 @@ let vm,
   state = "idle",
   agent = "shell",
   busy = false,
+  respawns = [],
   epoch = 0,
   size = { cols: 80, rows: 24 };
 
@@ -97,20 +100,28 @@ async function connect(file, args) {
       if (pty !== session) return;
       pty = undefined;
       flush();
-      if (file !== "/bin/sh" && vm) {
-        const status =
-          result.type === "exit" ? "status " + result.code : result.type;
-        send({ type: "exit", agent, status });
-        const guest = vm;
-        try {
-          await connect("/bin/sh", ["-i"]);
-          if (guest === vm) {
-            agent = "shell";
-            setState("ready", { agent });
-          }
-        } catch (e) {
-          setState("error", { detail: String(e.message).slice(0, 300) });
+      const guest = vm;
+      if (!guest) return;
+      const status =
+        result.type === "exit" ? "status " + result.code : result.type;
+      send({
+        type: "exit",
+        agent: file === "/bin/sh" ? "shell" : file.split("/").pop(),
+        status,
+      });
+      // A shell that dies at once, repeatedly, is not respawned forever.
+      const now = performance.now();
+      respawns = respawns.filter((t) => now - t < 10000).concat(now);
+      try {
+        if (respawns.length > 5) throw Error("The guest shell keeps exiting.");
+        await connect("/bin/sh", ["-i"]);
+        if (guest === vm) {
+          agent = "shell";
+          setState("ready", { agent });
         }
+      } catch (e) {
+        if (guest === vm)
+          setState("error", { detail: String(e.message).slice(0, 300) });
       }
     })
     .catch(() => {});
@@ -119,6 +130,7 @@ async function connect(file, args) {
 async function boot(cmd) {
   size = { cols: cmd.cols, rows: cmd.rows };
   const generation = ++epoch;
+  respawns = [];
   setState("booting");
   try {
     const support = await supportPromise;
@@ -127,7 +139,11 @@ async function boot(cmd) {
       throw Error("Guest shared memory and Web Workers require isolation.");
     const images = await disksForBoot();
     // Offline always: no network backend is ever configured on this page.
-    const guest = await createGuest({ images, netUrl: "" });
+    const guest = await createGuest({
+      images,
+      netUrl: "",
+      memoryMiB: GUEST_MIB,
+    });
     if (generation !== epoch) return void (await guest.stop());
     vm = guest;
     await mountTools(vm);
