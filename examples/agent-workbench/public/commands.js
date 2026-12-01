@@ -16,9 +16,16 @@ export function initCommands() {
     ["Open runnable example", "Editor", "open-example", "editor"],
     ["Review changes", "Editor", "tab-changes"],
     ["Compose agent task", "Agent", "instruction", "editor"],
-    ["Open guest terminal", "Runtime", "console", "operations"],
-    ["Test Ruflo MCP", "Agent", "probe", "operations"],
-    ["Configure networking", "Runtime", "proxy", "operations"],
+    ["New terminal tab", "Terminal", "new-terminal", "terminal"],
+    ["Choose a terminal tool", "Terminal", "terminal-tool", "terminal"],
+    ["Open WireGuard peer terminals", "Network", "wg-create", "terminal"],
+    ["Verify WireGuard tunnel", "Network", "wg-verify", "terminal"],
+    ["Open guest terminal", "Runtime", "console", "terminal"],
+    ["Test Ruflo MCP", "Agent", "probe", "agents"],
+    ["Configure networking", "Runtime", "network", "network"],
+    ["Open vector memory", "Workspace", "memory", "memory"],
+    ["Open session activity", "Workspace", "activity", "activity"],
+    ["Open agents", "Workspace", "agents", "agents"],
   ];
   function render() {
     list.replaceChildren();
@@ -41,7 +48,11 @@ export function initCommands() {
       button.append(label, group);
       button.onclick = () => {
         dialog.close();
-        if (view) byId("tab-" + view).click();
+        if (view)
+          (
+            byId("tab-" + view) ||
+            document.querySelector('nav a[href="#' + view + '"]')
+          ).click();
         if (target.matches("button")) target.click();
         else {
           target.scrollIntoView({ block: "center" });

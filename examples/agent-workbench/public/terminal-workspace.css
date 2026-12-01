@@ -1,0 +1,77 @@
+.session-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  color: #e4e8ef;
+  background: #242735;
+  border-bottom: 1px solid #3c404f;
+}
+#session-tabs {
+  display: flex;
+  flex: 1 1 150px;
+  gap: 3px;
+  overflow-x: auto;
+  min-width: 0;
+}
+.session-bar button {
+  min-height: 32px;
+  white-space: nowrap;
+  padding: 5px 9px;
+  border: 1px solid #535766;
+  background: transparent;
+  color: #edf0f5;
+  font-size: 12px;
+}
+.session-bar [aria-selected="true"] {
+  border-color: #ffcb85;
+  color: #ffdfae;
+  background: #403731;
+}
+.session-bar button:disabled {
+  color: #acafba;
+  background: transparent;
+  border-color: #414452;
+}
+#terminal-tools {
+  padding: 10px 14px;
+  background: var(--background);
+  color: var(--foreground);
+  border-bottom: 1px solid var(--border);
+}
+#tool-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+#tool-form select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 6px;
+}
+#terminal-tool-status,
+#terminal-tool-hint {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+}
+#wg-status,
+#wg-receipt {
+  overflow-wrap: anywhere;
+}
+#page-terminal #console-extra .actions {
+  justify-content: flex-start;
+}
+#page-terminal #terminal-search-form input {
+  width: 100%;
+}
+@media (max-width: 600px) {
+  #session-tabs {
+    flex-basis: 100%;
+  }
+  #tool-form select {
+    flex: 1 1 12em;
+  }
+}

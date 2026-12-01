@@ -48,10 +48,9 @@ test("A guest CLI connection produces a contextual task receipt", async ({
     "connected",
     { timeout: 90000 },
   );
-  await expect(page.locator("#tab-operations")).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(
+    page.getByRole("heading", { name: "Terminal", exact: true }),
+  ).toBeVisible();
   await page.click("#tab-editor");
   await expect(page.locator("#task-handoff")).toContainText("Codex terminal");
   await expect(page.locator("#task-handoff")).toContainText("notes.md");
@@ -74,10 +73,9 @@ test("Workspace deep links survive reload, native section links and history trav
   );
   await page.click('nav a[href="#memory"]');
   await expect(page).toHaveURL(/#memory$/);
-  await expect(page.locator("#tab-operations")).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(
+    page.getByRole("heading", { name: "Memory", exact: true }),
+  ).toBeVisible();
   await expect(page.locator(".crumb b")).toHaveText("Memory");
   await page.goBack();
   await expect(page.locator("#tab-changes")).toHaveAttribute(

@@ -234,8 +234,7 @@ test("Editor sends a selected snippet to a guest coding client", async ({
     "claude terminal connected",
     { timeout: 90000 },
   );
-  await expect(page.locator("#tab-operations")).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(
+    page.getByRole("heading", { name: "Terminal", exact: true }),
+  ).toBeVisible();
 });
