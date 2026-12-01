@@ -38,6 +38,11 @@ export const DEFAULT_LIMITS = Object.freeze({
   // everything sent drains at this assumed rate, and upstream reads pause above
   // highWater. It bounds throughput, so memory growth is bounded too.
   assumedDrainBps: 1024 * 1024,
+  // Where there is no send buffer to read, nothing says a client ever reads, so
+  // an isolate-wide pool counts every byte sent on a live session as possibly
+  // still queued, and returns it only when that session ends. A pool is a
+  // { bytes, max } object shared by all sessions of the isolate; none = off.
+  pool: null,
   streamBuffer: 64, // client->server packets a stream may have unwritten
   maxPacket: 65536, // payload bytes per DATA packet
   highWater: 1024 * 1024, // ws.bufferedAmount that pauses upstream reads
@@ -90,6 +95,7 @@ export function createWispSession({
   let connects = [];
   let ended = false;
   let paused = false;
+  let poolBytes = 0; // this session's share of L.pool
   let modelled = 0; // modelled unsent bytes when ws.bufferedAmount is unavailable
   let modelAt = startedAt;
   const hasBuffer = () => typeof ws.bufferedAmount === "number";
@@ -112,6 +118,8 @@ export function createWispSession({
       s.conn?.close();
     }
     streams.clear();
+    if (L.pool) L.pool.bytes -= poolBytes;
+    poolBytes = 0;
     try {
       ws.close(code, reason);
     } catch {
@@ -193,7 +201,15 @@ export function createWispSession({
             const part = chunk.subarray(at, at + L.maxPacket);
             count(part.length);
             send(packet(T.DATA, id, part));
-            if (!hasBuffer()) (buffered(), (modelled += part.length));
+            if (!hasBuffer()) {
+              buffered();
+              modelled += part.length;
+              if (L.pool) {
+                L.pool.bytes += part.length;
+                poolBytes += part.length;
+                if (L.pool.bytes > L.pool.max) return end(1013, "isolate budget");
+              }
+            }
           }
           if (!paused && buffered() > L.highWater) {
             paused = true;

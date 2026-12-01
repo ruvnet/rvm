@@ -93,15 +93,20 @@ export function ipKey(ip) {
 // Sliding-window limiter. hit(key) is true when the call is within the limit.
 // At capacity it FAILS CLOSED for new keys (after dropping expired windows)
 // rather than evicting old keys, so churn cannot reset anyone's limit.
-export function createRateLimiter({ limit, windowMs, now = () => Date.now(), maxKeys = 10000 }) {
+// overflow: instead of refusing new keys at capacity, they share one bucket
+// (for endpoints reachable without credentials, so a flood cannot lock out others).
+export function createRateLimiter({ limit, windowMs, now = () => Date.now(), maxKeys = 10000, overflow = false }) {
   const seen = new Map();
   return (key) => {
     const t = now();
-    let stamps = (seen.get(key) ?? []).filter((x) => t - x < windowMs);
     if (!seen.has(key) && seen.size >= maxKeys) {
       for (const [k, v] of seen) if (!v.some((x) => t - x < windowMs)) seen.delete(k);
-      if (seen.size >= maxKeys) return false;
+      if (seen.size >= maxKeys) {
+        if (!overflow) return false;
+        key = "\0overflow";
+      }
     }
+    const stamps = (seen.get(key) ?? []).filter((x) => t - x < windowMs);
     if (stamps.length >= limit) {
       seen.set(key, stamps);
       return false;
@@ -171,6 +176,11 @@ export async function gateUpgrade({ origin, token, ip }, ctx) {
   if (!ctx.secret) return { ok: false, status: 503, reason: "not-configured" };
   if (!originMatches(origin, ctx.workbenchOrigin))
     return { ok: false, status: 403, reason: "origin" };
+  // Stateless checks first (origin, then signature and expiry): only a holder of
+  // a validly signed token can create a limiter key or a lease, so unauthenticated
+  // clients cannot fill the limiter or the session book and lock others out.
+  const v = await verifyToken(ctx.secret, token, ctx.now?.() ?? Date.now());
+  if (!v.ok) return { ok: false, status: 401, reason: "token-" + v.reason };
   const key = ipKey(ip);
   if (!(await ctx.rate("ws:" + key))) return { ok: false, status: 429, reason: "rate" };
   const sessionId = await ctx.acquire(key);
@@ -179,8 +189,6 @@ export async function gateUpgrade({ origin, token, ip }, ctx) {
     await ctx.release(sessionId);
     return { ok: false, status, reason };
   };
-  const v = await verifyToken(ctx.secret, token, ctx.now?.() ?? Date.now());
-  if (!v.ok) return fail(401, "token-" + v.reason);
   if (!(await ctx.claim(v.nonce, v.exp))) return fail(401, "token-spent");
   return { ok: true, nonce: v.nonce, sessionId };
 }

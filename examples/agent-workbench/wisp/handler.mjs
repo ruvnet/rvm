@@ -7,7 +7,9 @@ import { createWispSession } from "./wisp.mjs";
 
 export const RATE = Object.freeze({
   upgrade: { limit: 20, windowMs: 60000 }, // WebSocket opens per IP per minute
-  mint: { limit: 10, windowMs: 60000 }, // token mints per IP per minute
+  // failed or browser-path mints per IP per minute; unknown keys share an overflow
+  // bucket at capacity so a flood cannot lock everyone out
+  mint: { limit: 10, windowMs: 60000, overflow: true },
 });
 
 const baseHeaders = {

@@ -63,9 +63,9 @@ export function createNodeConnector({
 // X-Forwarded-For entry, the one the nearest trusted proxy appended).
 export function createNodeServer({ env = process.env, connect = createNodeConnector(), limits, now = () => Date.now() } = {}) {
   const rates = new Map();
-  const rate = async (key, { limit, windowMs }) => {
+  const rate = async (key, { limit, windowMs, overflow }) => {
     const id = limit + ":" + windowMs;
-    if (!rates.has(id)) rates.set(id, createRateLimiter({ limit, windowMs, now }));
+    if (!rates.has(id)) rates.set(id, createRateLimiter({ limit, windowMs, now, overflow }));
     return rates.get(id)(key);
   };
   const claim = createNonceBook({ now });

@@ -10,6 +10,10 @@ import { MAX_OPENS_PER_TOKEN, REUSE_WINDOW_MS, createRateLimiter, createSessionB
 // and live-session leases are in memory: an eviction resets them (leases also
 // expire on their own), which loosens limits briefly but never opens the
 // allowlist.
+// Shared by every session in this isolate (see wisp.mjs, limits.pool). 48 MiB of
+// possibly-queued data plus a 128 MiB isolate leaves room for everything else.
+const pool = { bytes: 0, max: 48 * 1024 * 1024 };
+
 export class EgressGate extends DurableObject {
   limiters = new Map();
   sessions = createSessionBook({ perKey: 3, global: 100 });
@@ -18,9 +22,9 @@ export class EgressGate extends DurableObject {
     this.sql = ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL, n INTEGER NOT NULL, first INTEGER NOT NULL)");
   }
-  rate(key, { limit, windowMs }) {
+  rate(key, { limit, windowMs, overflow }) {
     const id = limit + ":" + windowMs;
-    if (!this.limiters.has(id)) this.limiters.set(id, createRateLimiter({ limit, windowMs }));
+    if (!this.limiters.has(id)) this.limiters.set(id, createRateLimiter({ limit, windowMs, overflow }));
     return this.limiters.get(id)(key);
   }
   claim(nonce, exp) {
@@ -98,9 +102,9 @@ export default {
         ctx.waitUntil(done.catch(() => {}));
         return done;
       },
-      // Worker WebSockets give no send buffer, so a smaller byte budget than the
-      // Node default bounds what a slow client can make the isolate hold.
-      limits: { maxTotalBytes: 64 * 1024 * 1024 },
+      // Worker WebSockets give no send buffer, so a client that never reads could
+      // make the isolate queue everything: per-session and isolate-wide budgets.
+      limits: { maxTotalBytes: 16 * 1024 * 1024, pool },
       upgrade,
       connect,
     }).fetch(request, env, ctx);

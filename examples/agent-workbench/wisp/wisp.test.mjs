@@ -339,3 +339,31 @@ test("where ws.bufferedAmount is missing (Workers) unsent bytes are modelled and
   r.session.tick();
   assert.equal(r.conns[0].resumed, 1);
 });
+
+test("isolate pool: bytes sent on live sessions are counted until the session ends; over budget ends the session", async () => {
+  const pool = { bytes: 0, max: 1000 };
+  const a = rig({ pool }, { noBuffer: true });
+  const b = rig({ pool }, { noBuffer: true });
+  for (const r of [a, b]) {
+    r.session.onMessage(connectPacket(1, "api.anthropic.com"));
+    await settle();
+  }
+  a.conns[0].handlers.onData(new Uint8Array(400));
+  b.conns[0].handlers.onData(new Uint8Array(400));
+  assert.equal(pool.bytes, 800);
+  // time passing does not forgive the pool: a client may simply never read
+  a.advance(60000);
+  a.session.tick();
+  assert.equal(pool.bytes, 800);
+  b.conns[0].handlers.onData(new Uint8Array(400)); // 1200 > 1000
+  assert.deepEqual(b.closes, [[1013, "isolate budget"]]);
+  assert.equal(pool.bytes, 400, "the ended session returned its share");
+  a.session.onClose();
+  assert.equal(pool.bytes, 0);
+  // sessions with a real send buffer (Node) never touch the pool
+  const n = rig({ pool });
+  n.session.onMessage(connectPacket(1, "api.anthropic.com"));
+  await settle();
+  n.conns[0].handlers.onData(new Uint8Array(5000));
+  assert.equal(pool.bytes, 0);
+});

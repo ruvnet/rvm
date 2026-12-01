@@ -363,3 +363,30 @@ test("handler: the lease is held for the life of the socket, capped per client, 
   for (const l of listeners) l.error?.();
   assert.equal(r.sessions.size(), 0);
 });
+
+test("N1: unauthenticated upgrades cannot fill the limiter or the lease book and lock everyone out", async () => {
+  const rate = createRateLimiter({ limit: 20, windowMs: 60000, maxKeys: 10000 });
+  const sessions = createSessionBook({ perKey: 3, global: 50 });
+  const ctx = upgradeCtx({ rate: async (k) => rate(k), acquire: (k) => sessions.acquire(k), release: (id) => sessions.release(id), sessions });
+  const real = (await signToken(SECRET)).token;
+  const [v, exp, nonce, sig] = real.split(".");
+  const forged = [v, exp, nonce, "A".repeat(43)].join("."); // well formed, wrong signature
+  for (let i = 0; i < 10001; i++) {
+    const ip = "10." + ((i >> 8) & 255) + "." + (i & 255) + ".1";
+    const r = await gateUpgrade({ origin: WB, token: i % 2 ? forged : "junk", ip: i % 3 ? ip : "2001:db8:" + i.toString(16) + "::1" }, ctx);
+    assert.equal(r.ok, false);
+  }
+  assert.equal(sessions.size(), 0, "no lease was taken by an unauthenticated client");
+  const fresh = await gateUpgrade({ origin: WB, token: (await signToken(SECRET)).token, ip: "203.0.113.77" }, ctx);
+  assert.equal(fresh.ok, true);
+});
+
+test("N1: an overflow limiter shares one bucket at capacity instead of refusing every new key", () => {
+  let t = 0;
+  const hit = createRateLimiter({ limit: 2, windowMs: 1000, now: () => t, maxKeys: 2, overflow: true });
+  assert.deepEqual([hit("a"), hit("b")], [true, true]);
+  assert.deepEqual([hit("x"), hit("y"), hit("z")], [true, true, false], "new keys share the overflow bucket");
+  assert.equal(hit("a"), true, "existing keys keep their own budget");
+  t = 1500;
+  assert.equal(hit("q"), true);
+});
