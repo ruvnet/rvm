@@ -55,6 +55,11 @@ test("Debian PTY, binary RVF round trip, Ruflo discovery and actual tool call", 
   await expect(probe).toHaveAttribute("data-request-id", "3");
   await probe.click();
   await expect(probe).toHaveAttribute("data-request-id", "4");
+  await expect(page.locator("#calls")).toHaveText("2");
+  await expect(page.locator("#latency")).toHaveText(/^\d+(?:\.\d+)? (?:ms|s)$/);
+  await expect(page.locator("#events")).toContainText(
+    "Ruflo tool call verified",
+  );
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(page.locator("#state")).toHaveText("Stopped");
 });

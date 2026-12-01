@@ -1,3 +1,4 @@
+import { recordCall, setTerminal } from "./dashboard.js";
 import { openRuflo } from "./ruflo.js";
 import {
   readCheckpoint,
@@ -14,7 +15,7 @@ const el = (id) => document.getElementById(id);
 const terminal = new Terminal({
   cursorBlink: true,
   screenReaderMode: true,
-  theme: { background: "#09100c" },
+  theme: { background: "#141724" },
 });
 const fit = new FitAddon();
 terminal.loadAddon(fit);
@@ -127,6 +128,7 @@ async function connect(file, args) {
       controls();
     })
     .catch(() => {});
+  setTerminal(file.split("/").pop());
   terminal.focus();
 }
 el("boot").onclick = () =>
@@ -183,6 +185,7 @@ el("stop").onclick = stop;
 el("probe").onclick = () =>
   action(async () => {
     el("notice").textContent = "Calling Ruflo agent_list…";
+    const started = performance.now();
     const guest = vm;
     let session = ruflo;
     try {
@@ -194,6 +197,7 @@ el("probe").onclick = () =>
       ruflo = session;
       const receipt = await session.list();
       if (guest !== vm) return;
+      recordCall(performance.now() - started);
       terminal.writeln(JSON.stringify(receipt));
       el("probe").dataset.requestId = String(receipt.requestId);
     } catch (error) {
