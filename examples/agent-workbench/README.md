@@ -18,7 +18,11 @@ The Streamable HTTP endpoint exposes two tools with no arguments. `open_linux_wo
 
 ### Unkernel swarm
 
-Ask **RVM Linux for Web** to create an Unkernel swarm, or select **Start swarm** on the Terminal page. The current Debian guest becomes the leader. Two new Unkernel instances each boot one CPU and 256 MiB of guest RAM with a private writable filesystem. The three kernels can read the same immutable Debian and tools images. Total configured guest RAM is 1.5 GiB with the default leader. Browser memory overhead is additional.
+Open the [Swarm tab](https://rvm-agent-workbench.ruv.workers.dev/#swarm) and select **Start swarm**, or ask **RVM Linux for Web** to create one in ChatGPT. The tab opens with a planned topology. Starting it boots the leader if needed and provisions two Unkernel workers. Each worker has one CPU, 256 MiB of guest RAM, and a private writable filesystem. All three kernels can read the same immutable Debian and tools images. Total configured guest RAM is 1.5 GiB with the default leader, plus browser overhead.
+
+Select **Run search** to see each shard leave the leader and return from its worker. The coordinator emits these events while the job runs. **Replay flow** plays the recorded dispatches, replies and reduction at a fixed pace. The completed job supplies the measured WireGuard byte counts. Select a kernel to inspect its identity and open its terminal. **Verification** shows the ranked results and downloadable receipt, and **Events** lists the session milestones. Swarm and Terminal control the same running guests.
+
+![The Swarm tab after a verified 512 vector search, showing both WireGuard links, the top five matches and three MetaHarness receipts.](swarm-workbench.webp)
 
 | Role | WireGuard address | Work |
 | --- | --- | --- |
@@ -35,6 +39,7 @@ To verify isolation, run `cat /proc/sys/kernel/random/boot_id` in each swarm ter
 | Page | What you can do |
 | --- | --- |
 | [Agents](https://rvm-agent-workbench.ruv.workers.dev/#agents) | Select Codex or Claude Code. **Inspect client** reads the installed version and executable path from Debian. Launch the client with Ruflo registered over stdio. |
+| [Swarm](https://rvm-agent-workbench.ruv.workers.dev/#swarm) | Start and stop the swarm, follow shard dispatch and return, select a kernel, and inspect its verified search results. |
 | [Terminal](https://rvm-agent-workbench.ruv.workers.dev/#terminal) | Open up to eight concurrent guest shells, coding clients, and tool sessions. Each tab has its own input, scrollback, search, and transcript export. |
 | [Memory](https://rvm-agent-workbench.ruv.workers.dev/#memory) | Import, export, checkpoint and restore RVF stores. **Inspect stores** compares the guest file and the browser checkpoint by vector count, byte length and SHA256 digest. |
 | [Activity](https://rvm-agent-workbench.ruv.workers.dev/#activity) | Filter this tab’s recent events by text or source. **Export visible events** downloads only the matching records as JSON, newest first. The tab retains up to 40 events. |

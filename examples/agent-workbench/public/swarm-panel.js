@@ -4,7 +4,7 @@ export function initSwarmPanel({ sessions, guest, ready }) {
   panel.id = "swarm-panel";
   panel.className = "card";
   panel.setAttribute("aria-labelledby", "swarm-heading");
-  panel.innerHTML = `<div class="card-head"><h2 id="swarm-heading">Unkernel swarm</h2></div>
+  panel.innerHTML = `<div class="card-head"><h2 id="swarm-heading">Unkernel swarm</h2><a href="#swarm">Open swarm management</a></div>
     <div class="pad swarm-body">
       <p>Start a leader and two worker kernels. The workers search separate vector shards over WireGuard, and MetaHarness records the result.</p>
       <div class="actions"><button type="button" id="swarm-start">Start swarm</button>
@@ -32,30 +32,87 @@ export function initSwarmPanel({ sessions, guest, ready }) {
   const seed = byId("seed"),
     rows = byId("rows");
   let active;
-
-  function controls() {
-    startButton.disabled = !!active || state.textContent !== "Ready";
-    stopButton.disabled = !active || active.phase === "stopping";
-    const editable = !active || active.phase === "ready";
-    seed.disabled = rows.disabled = !editable;
-    runButton.disabled = active?.phase !== "ready";
+  let model = {
+    phase: "idle",
+    stage: "idle",
+    status: "",
+    nodes: [],
+    job: null,
+    topology: "",
+    elapsedMs: null,
+    events: [],
+    seed: 42,
+    rowsPerShard: 256,
+  };
+  const subscribers = new Set();
+  function snapshot() {
+    const workspaceReady = state.textContent === "Ready" && !!guest();
+    return {
+      ...model,
+      workspaceReady,
+      canStart: workspaceReady && !active,
+      canStop: !!active && !active.stopping,
+      canRun:
+        workspaceReady &&
+        !!active?.ready &&
+        !active.stopping &&
+        model.phase !== "running",
+    };
   }
-  function status(message) {
-    byId("status").textContent = message;
+  function publish(changes, entry) {
+    const previous = model;
+    model = { ...model, ...changes };
+    if (entry) {
+      model.events = [
+        ...model.events.slice(-63),
+        {
+          timestamp: Date.now(),
+          phase: model.phase,
+          stage: model.stage,
+          ...entry,
+        },
+      ];
+    }
+    const view = snapshot();
+    startButton.disabled = !view.canStart;
+    stopButton.disabled = !view.canStop;
+    runButton.disabled = !view.canRun;
+    seed.disabled = rows.disabled = !!active && !view.canRun;
+    if (previous.seed !== model.seed) seed.value = String(model.seed);
+    if (previous.rowsPerShard !== model.rowsPerShard)
+      rows.value = String(model.rowsPerShard);
+    if (previous.status !== model.status)
+      byId("status").textContent = model.status;
+    if (previous.nodes !== model.nodes) {
+      if (model.nodes.length) showNodes(model);
+      else {
+        byId("roster").hidden = true;
+        byId("nodes").replaceChildren();
+      }
+    }
+    if (previous.job !== model.job) {
+      resetReceipt();
+      if (model.job) showReceipt(model.job, model.elapsedMs);
+    }
+    for (const notify of subscribers) {
+      try {
+        notify(view);
+      } catch (error) {
+        reportError(error);
+      }
+    }
+  }
+  function transition(phase, stage, message, changes = {}, role) {
+    publish(
+      { ...changes, phase, stage, status: message },
+      { message, ...(role && { role }) },
+    );
   }
   function resetReceipt() {
     byId("result").hidden = true;
     byId("json").textContent = "";
     byId("matches").replaceChildren();
     byId("traffic").replaceChildren();
-  }
-  function disconnected(ctx, message) {
-    if (active !== ctx) return;
-    active = undefined;
-    byId("roster").hidden = true;
-    byId("nodes").replaceChildren();
-    status(message);
-    controls();
   }
   function showNodes({ nodes, topology }) {
     const list = byId("nodes");
@@ -101,131 +158,179 @@ export function initSwarmPanel({ sessions, guest, ready }) {
     }
     byId("json").textContent = JSON.stringify(receipt, null, 2);
     result.hidden = false;
-    return verified;
   }
 
-  function stopActive(message = "Swarm stopped.") {
+  const clearJob = { job: null, elapsedMs: null };
+  function stopActive(message = "Swarm stopped.", finalPhase = "idle") {
     const ctx = active;
     if (!ctx) return Promise.resolve();
     if (ctx.stopping) return ctx.stopping;
-    ctx.phase = "stopping";
-    controls();
-    status("Stopping the swarm…");
+    ctx.ready = false;
     ctx.stopping = Promise.resolve().then(async () => {
       try {
         await ctx.runtime?.stop();
-        disconnected(ctx, message);
+        if (active !== ctx) return;
+        active = undefined;
+        transition(finalPhase, finalPhase, message, {
+          nodes: [],
+          topology: "",
+          ...clearJob,
+        });
       } catch (error) {
         if (active === ctx) {
-          ctx.phase = "cleanup";
           ctx.stopping = null;
-          status(
+          transition(
+            "error",
+            "cleanup",
             "Cleanup failed. Choose Stop swarm to retry. " + error.message,
           );
-          controls();
         }
         throw error;
       }
     });
+    transition("stopping", "stopping", "Stopping the swarm…", clearJob);
     return ctx.stopping;
   }
   async function startSwarm() {
     if (active || !ready())
       throw Error("A ready workspace with no active swarm is required.");
-    const ctx = { vm: guest(), phase: "starting" };
+    const ctx = { vm: guest(), ready: false };
     active = ctx;
-    resetReceipt();
-    controls();
-    status("Starting worker kernels…");
+    transition("starting", "boot", "Starting worker kernels…", {
+      ...clearJob,
+      nodes: [],
+    });
     try {
       const { createSwarmRuntime } = await import("./swarm-runtime.js");
-      if (active !== ctx || ctx.phase !== "starting")
+      if (active !== ctx || ctx.stopping)
         throw Error("Swarm start was interrupted.");
       ctx.runtime = createSwarmRuntime({
         guest,
         sessions,
-        onClosed: () => {
-          // An explicit stop already owns the final status or failure message.
-          if (ctx.phase !== "stopping") disconnected(ctx, "Swarm stopped.");
-        },
+        onPeerClosed: () =>
+          stopActive("Swarm stopped after a role terminal closed."),
       });
-      const roster = await ctx.runtime.start((message) => {
-        if (active === ctx && ctx.phase === "starting") status(message);
+      const roster = await ctx.runtime.start((message, stage) => {
+        if (active === ctx && !ctx.stopping)
+          transition("starting", stage, message);
       });
-      if (active !== ctx || ctx.phase !== "starting")
+      if (active !== ctx || ctx.stopping)
         throw Error("Swarm start was interrupted.");
-      showNodes(roster);
-      ctx.phase = "ready";
-      status("Swarm ready. Choose Run search.");
-      controls();
-      return ctx;
+      ctx.ready = true;
+      transition("ready", "ready", "Swarm ready. Choose Run search.", roster);
+      return roster;
     } catch (error) {
-      if (active === ctx && ctx.phase === "starting") {
-        await stopActive("Could not start swarm. " + error.message).catch(
-          () => {},
-        );
-      } else if (!active && guest() === ctx.vm && !ctx.stopping) {
-        status("Could not start swarm. " + error.message);
-      }
+      if (active === ctx && !ctx.stopping)
+        await stopActive(
+          "Could not start swarm. " + error.message,
+          "error",
+        ).catch(() => {});
       throw error;
     }
   }
-  async function runSearch(ctx, job) {
-    if (active !== ctx || ctx?.phase !== "ready")
-      throw Error("The swarm is unavailable.");
-    ctx.phase = "running";
-    resetReceipt();
-    controls();
-    status("Searching both shards and verifying receipts…");
+  function parameters({ seed, rowsPerShard }) {
+    return (
+      Number.isSafeInteger(seed) &&
+      seed >= 0 &&
+      seed <= 2147483647 &&
+      Number.isSafeInteger(rowsPerShard) &&
+      rowsPerShard >= 16 &&
+      rowsPerShard <= 4096
+    );
+  }
+  function setParameters({
+    seed = model.seed,
+    rowsPerShard = model.rowsPerShard,
+  }) {
+    if (!parameters({ seed, rowsPerShard })) return false;
+    if (seed !== model.seed || rowsPerShard !== model.rowsPerShard)
+      publish({ seed, rowsPerShard });
+    return true;
+  }
+  async function runSearch({
+    seed = model.seed,
+    rowsPerShard = model.rowsPerShard,
+  } = {}) {
+    const ctx = active;
+    if (!snapshot().canRun) throw Error("The swarm is unavailable.");
+    const spec = { seed, rowsPerShard, k: 5 };
+    if (!parameters(spec)) throw Error("Invalid swarm search parameters.");
     const begin = performance.now();
+    transition(
+      "running",
+      "baseline",
+      "Reading WireGuard counters before dispatch.",
+      {
+        seed,
+        rowsPerShard,
+        ...clearJob,
+      },
+    );
     try {
-      const receipt = await ctx.runtime.run(job);
-      if (active !== ctx || ctx.phase !== "running")
+      const receipt = await ctx.runtime.run(spec, (message, stage, role) => {
+        if (active === ctx && !ctx.stopping)
+          transition("running", stage, message, {}, role);
+      });
+      if (active !== ctx || ctx.stopping)
         throw Error("Swarm search was interrupted.");
-      const verified = showReceipt(receipt, performance.now() - begin);
-      if (!verified)
-        throw Error("Inspect the receipt for the verification failure.");
-      status("Oracle and receipt chain verified.");
+      if (receipt.verified !== true || receipt.harness?.receiptsValid !== true)
+        throw Error("MetaHarness could not verify the search.");
+      transition("verified", "verified", "Oracle and receipt chain verified.", {
+        job: receipt,
+        elapsedMs: performance.now() - begin,
+      });
       return receipt;
     } catch (error) {
-      if (active === ctx && ctx.phase === "running")
-        status("Search failed. " + error.message);
+      if (active === ctx && !ctx.stopping)
+        transition(
+          "error",
+          "error",
+          "Search failed. " + error.message,
+          clearJob,
+        );
       throw error;
-    } finally {
-      if (active === ctx && ctx.phase === "running") {
-        ctx.phase = "ready";
-        controls();
-      }
     }
   }
+  seed.onchange = () => setParameters({ seed: seed.valueAsNumber });
+  rows.onchange = () => setParameters({ rowsPerShard: rows.valueAsNumber });
   startButton.onclick = () => startSwarm().catch(() => {});
   byId("form").onsubmit = (event) => {
     event.preventDefault();
     if (!event.currentTarget.reportValidity()) return;
-    void runSearch(active, {
+    void runSearch({
       seed: seed.valueAsNumber,
       rowsPerShard: rows.valueAsNumber,
-      k: 5,
     }).catch(() => {});
   };
   stopButton.onclick = () => stopActive().catch(() => {});
-  new MutationObserver(() => {
-    if (state.textContent !== "Ready") {
-      resetReceipt();
-      if (active && active.vm !== guest()) void stopActive().catch(() => {});
-      if (!active) status("Boot the workspace to start a swarm.");
-    } else if (!active) status("Ready to start a swarm.");
-    controls();
-  }).observe(state, { childList: true });
-  status("Boot the workspace to start a swarm.");
-  controls();
+  function refreshWorkspace() {
+    if (active && active.vm !== guest()) {
+      void stopActive().catch(() => {});
+    } else if (!active) {
+      const status =
+        state.textContent === "Ready"
+          ? "Ready to start a swarm."
+          : "Boot the workspace to start a swarm.";
+      publish({ phase: "idle", stage: "idle", status, ...clearJob });
+    } else {
+      publish({});
+    }
+  }
+  new MutationObserver(refreshWorkspace).observe(state, { childList: true });
+  refreshWorkspace();
   return {
     stop: stopActive,
+    start: startSwarm,
+    run: runSearch,
+    setParameters,
+    subscribe(listener) {
+      subscribers.add(listener);
+      listener(snapshot());
+      return () => subscribers.delete(listener);
+    },
     async startAndVerify() {
-      const ctx = await startSwarm();
-      seed.value = "42";
-      rows.value = "256";
-      return runSearch(ctx, { seed: 42, rowsPerShard: 256, k: 5 });
+      await startSwarm();
+      return runSearch({ seed: 42, rowsPerShard: 256 });
     },
   };
 }

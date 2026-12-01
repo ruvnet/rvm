@@ -228,6 +228,10 @@ export function createTerminalSessions({ guest, env, ready, changed, notice }) {
     open,
     close,
     sync,
+    activate(id) {
+      const tab = tabs.get(id);
+      if (tab) select(tab);
+    },
     available: () => MAX_TABS - tabs.size,
     get activeId() {
       return active?.id;

@@ -90,7 +90,7 @@ test("swarm launch has a separate resource, a fixed intent and no command input"
   assert.deepEqual(swarm.outputSchema.properties.intent.enum, ["swarm"]);
   const launch = await result(await call("tools/call", { name: swarm.name }));
   assert.deepEqual(launch.structuredContent, {
-    workspaceUrl: new URL("/?intent=swarm#terminal", endpoint).href,
+    workspaceUrl: new URL("/?intent=swarm#swarm", endpoint).href,
     distribution: "Debian",
     architecture: "arm64",
     intent: "swarm",
@@ -101,8 +101,13 @@ test("swarm launch has a separate resource, a fixed intent and no command input"
   } = await result(await call("resources/read", { uri }));
   assert.match(component.text, /<h1>Unkernel swarm<\/h1>/);
   assert.ok(
-    component.text.includes('"/chatgpt/workspace?intent=swarm#terminal"'),
+    component.text.includes('"/chatgpt/workspace?intent=swarm#swarm"'),
   );
+  const old = "ui://rvm/unkernel-swarm-v1.html";
+  assert.notEqual(uri, old);
+  const cached = await result(await call("resources/read", { uri: old }));
+  assert.equal(cached.contents[0].uri, old);
+  assert.equal(cached.contents[0].text, component.text);
   for (const name of [terminal.name, swarm.name]) {
     const reply = await call("tools/call", {
       name,

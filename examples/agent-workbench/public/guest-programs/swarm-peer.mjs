@@ -179,7 +179,7 @@ function sendShard(worker, spec) {
   });
 }
 
-async function run(spec) {
+async function run(spec, progress) {
   const { runShardHarness } = await import("./swarm-harness.mjs");
   const id = jobId(spec);
   const score = scorer(spec.seed);
@@ -202,7 +202,13 @@ async function run(spec) {
   const evidence = await runShardHarness({
     runId: id,
     shards,
-    executeShard: (shard) => sendShard(shard, spec),
+    async executeShard(shard) {
+      const response = sendShard(shard, spec);
+      progress("dispatch", shard.role);
+      const output = await response;
+      progress("receive", shard.role);
+      return output;
+    },
     verifyShard: (shard, output) =>
       output?.role === shard.role &&
       output.address === shard.address &&
@@ -215,11 +221,13 @@ async function run(spec) {
       output.jobId === id &&
       output.rows === spec.rowsPerShard &&
       exact(output.top, references[shard.index]),
-    reduce: (outputs) =>
-      outputs
+    reduce(outputs) {
+      progress("reduce");
+      return outputs
         .flatMap((worker) => worker.top)
         .sort(order)
-        .slice(0, spec.k),
+        .slice(0, spec.k);
+    },
     verifyResult: (result, outputs) =>
       new Set(outputs.map((w) => w.bootId)).size === workers.length &&
       exact(result, ranked.slice(0, spec.k)),
@@ -256,12 +264,17 @@ try {
     if (!worker) throw Error("Unknown worker role.");
     serve(worker);
   } else if (
-    action === "run" &&
+    (action === "run" || action === "run-flow") &&
     args.length === 3 &&
     args.every((arg) => /^\d+$/.test(arg))
   ) {
     const [seed, rowsPerShard, k] = args.map(Number);
-    console.log(JSON.stringify(await run(checkJob({ seed, rowsPerShard, k }))));
+    const progress = (stage, role) => {
+      if (action === "run-flow") console.log(JSON.stringify({ stage, role }));
+    };
+    console.log(
+      JSON.stringify(await run(checkJob({ seed, rowsPerShard, k }), progress)),
+    );
   } else
     throw Error(
       "Expected serve <worker-role> or run <seed> <rowsPerShard> <k>.",

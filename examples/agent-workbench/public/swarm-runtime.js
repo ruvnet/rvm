@@ -81,12 +81,93 @@ async function provision(vm, dir, sources, signal) {
   }
 }
 
-export function createSwarmRuntime({ guest, sessions, onClosed = () => {} }) {
+// Progress and the final job share one ordered, bounded guest stdout stream.
+async function readLines(stream, visit) {
+  let rest = "";
+  let size = 0;
+  function accept(chunk) {
+    size += chunk.length;
+    if (size > 256 * 1024)
+      throw Error("Swarm process output exceeded 256 KiB.");
+    const lines = (rest + chunk).split("\n");
+    rest = lines.pop();
+    for (const line of lines) if (line.trim()) visit(line);
+  }
+  await stream
+    .pipeThrough(new TextDecoderStream())
+    .pipeTo(new WritableStream({ write: accept }));
+  if (rest.trim()) visit(rest);
+}
+
+async function runLeader(node, args, signal, onStatus) {
+  const proc = await node.vm.spawn("/usr/sbin/ip", args, {
+    pty: false,
+    user: "root",
+    env: guestEnv,
+    signal,
+  });
+  const abort = () => {
+    proc.kill("KILL");
+    void proc.close().catch(() => {});
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) abort();
+  let job,
+    diagnostic = "";
+  try {
+    const [, , , end] = await Promise.all([
+      readLines(proc.stdout, (line) => {
+        const record = JSON.parse(line);
+        if (record.stage === "dispatch" || record.stage === "receive") {
+          if (!["worker-1", "worker-2"].includes(record.role))
+            throw Error("Unknown swarm worker in progress event.");
+          const action =
+            record.stage === "dispatch"
+              ? "Dispatched search to "
+              : "Received shard result from ";
+          onStatus(action + record.role + ".", record.stage, record.role);
+        } else if (record.stage === "reduce") {
+          onStatus(
+            "Both shards verified. Merging their top results.",
+            "reduce",
+            "leader",
+          );
+        } else if (!job && record.jobId) {
+          job = record;
+        } else throw Error("Unexpected swarm process output.");
+      }),
+      readLines(proc.stderr, (line) => {
+        diagnostic = line.slice(-750);
+      }),
+      proc.stdin.close(),
+      proc.ended,
+    ]);
+    signal.throwIfAborted();
+    if (end.type !== "exit" || end.code !== 0 || !job)
+      throw Error(
+        diagnostic || "The coordinator exited without a complete result.",
+      );
+    return job;
+  } finally {
+    signal.removeEventListener("abort", abort);
+    // If a bounded reader rejects malformed output, terminate the guest job
+    // before releasing its pipe. A completed process ignores this signal.
+    proc.kill("KILL");
+    await proc.close().catch(() => {});
+  }
+}
+
+export function createSwarmRuntime({
+  guest,
+  sessions,
+  onClosed = () => {},
+  onPeerClosed,
+}) {
   let active;
 
   async function setup(ctx, onStatus) {
     const { signal } = ctx.control;
-    onStatus("Booting two independent Debian workers…");
+    onStatus("Booting two independent Debian workers…", "boot");
     const images = await disksForBoot();
     const sources = await together(
       programs.map(async (name) => {
@@ -130,15 +211,24 @@ export function createSwarmRuntime({ guest, sessions, onClosed = () => {} }) {
         );
       }),
     );
-    onStatus("Installing verified WireGuard tools in the three kernels…");
+    onStatus(
+      "Installing verified WireGuard tools in the three kernels…",
+      "provision",
+    );
     await together(all.map((vm) => provision(vm, ctx.dir, sources, signal)));
     signal.throwIfAborted();
-    ctx.mesh = await openKernelMesh(all, { signal, onStatus });
+    ctx.mesh = await openKernelMesh(all, {
+      signal,
+      onStatus: (message) => onStatus(message, "wireguard"),
+    });
     const nodes = ctx.mesh.nodes;
     if (nodes.length !== 3 || new Set(nodes.map((n) => n.bootId)).size !== 3)
       throw Error("Three distinct guest boot IDs are required.");
     const [leader, ...workers] = nodes;
-    onStatus("Checking worker identities across the encrypted tunnels…");
+    onStatus(
+      "Checking worker identities across the encrypted tunnels…",
+      "identity",
+    );
     await together(
       workers.map(async (node) => {
         const process = await node.vm.spawn(
@@ -199,7 +289,8 @@ export function createSwarmRuntime({ guest, sessions, onClosed = () => {} }) {
           label: labels[node.role],
           spawnOptions: { user: "root", env: guestEnv, cwd: "/home/user" },
           onClose: () => {
-            if (!ctx.control.signal.aborted) void stop().catch(() => {});
+            if (!ctx.control.signal.aborted)
+              void (onPeerClosed ?? stop)().catch(() => {});
           },
         },
       );
@@ -207,18 +298,19 @@ export function createSwarmRuntime({ guest, sessions, onClosed = () => {} }) {
     }
     signal.throwIfAborted();
     return {
-      nodes: nodes.map(({ role, ip, publicKey, bootId }) => ({
+      nodes: nodes.map(({ role, ip, publicKey, bootId }, i) => ({
         role,
         ip,
         publicKey,
         bootId,
+        terminalId: ctx.tabs[i],
       })),
       topology: "Three independent Debian kernels",
       workerMemoryMiB,
     };
   }
 
-  async function execute(ctx, { seed, rowsPerShard, k }) {
+  async function execute(ctx, { seed, rowsPerShard, k }, onStatus) {
     if (
       ![seed, rowsPerShard, k].every(Number.isSafeInteger) ||
       seed < 0 ||
@@ -231,21 +323,25 @@ export function createSwarmRuntime({ guest, sessions, onClosed = () => {} }) {
       throw Error("Invalid swarm search parameters.");
     const [leader] = ctx.mesh.nodes;
     const before = await ctx.mesh.stats();
-    const response = await exec(
-      leader.vm,
-      "/usr/sbin/ip",
+    const job = await runLeader(
+      leader,
       inside(
         leader,
         nodeBin,
         ctx.dir + "/swarm-peer.mjs",
-        "run",
+        "run-flow",
         String(seed),
         String(rowsPerShard),
         String(k),
       ),
-      { signal: ctx.control.signal, env: guestEnv },
+      ctx.control.signal,
+      onStatus,
     );
-    const job = JSON.parse(response);
+    onStatus(
+      "Checking the receipt chain and each kernel’s WireGuard counters.",
+      "verify",
+      "leader",
+    );
     const after = await ctx.mesh.stats();
     const network = after.map((node) => {
       const previous = before.find((row) => row.bootId === node.bootId);
@@ -338,11 +434,11 @@ export function createSwarmRuntime({ guest, sessions, onClosed = () => {} }) {
         throw error;
       }
     },
-    async run(spec) {
+    async run(spec, onStatus = () => {}) {
       const ctx = active;
       if (!ctx?.mesh || ctx.closing || ctx.run)
         throw Error("Wait for a ready swarm.");
-      ctx.run = execute(ctx, spec);
+      ctx.run = execute(ctx, spec, onStatus);
       try {
         return await ctx.run;
       } finally {

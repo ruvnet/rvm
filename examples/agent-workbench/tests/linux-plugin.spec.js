@@ -229,6 +229,16 @@ for (const mode of ["messages", "shared", "legacy", "swarm", "swarm-desktop"]) {
             }),
           );
         }, result.structuredContent);
+      } else if (swarm) {
+        // A previous conversation can replay a result recorded on the old
+        // Terminal launch URL. The current widget opens its fixed Swarm tab.
+        await notifyWidget(page, widget, {
+          ...result,
+          structuredContent: {
+            ...result.structuredContent,
+            workspaceUrl: workbench + "/?intent=swarm#terminal",
+          },
+        });
       } else {
         await notifyWidget(page, widget, result);
       }
@@ -246,35 +256,61 @@ for (const mode of ["messages", "shared", "legacy", "swarm", "swarm-desktop"]) {
       if (swarm) {
         await expect(frame).toHaveAttribute(
           "src",
-          workbench + "/chatgpt/workspace?intent=swarm#terminal",
+          workbench + "/chatgpt/workspace?intent=swarm#swarm",
         );
-        await expect(guest.locator("#swarm-heading")).toBeInViewport();
-        await notifyWidget(page, widget, result);
-        await expect(guest.locator("#swarm-result")).toHaveAttribute(
-          "data-verified",
+        const desk = guest.locator("#page-swarm");
+        const flow = desk.locator(".swf-map");
+        await expect(guest.locator("#tab-swarm")).toHaveAttribute(
+          "aria-selected",
           "true",
-          { timeout: 180_000 },
         );
+        await expect(
+          flow.getByRole("heading", { name: "Kernel topology" }),
+        ).toBeInViewport();
+        await notifyWidget(page, widget, result);
+        await expect(flow).toHaveAttribute("data-phase", "verified", {
+          timeout: 180_000,
+        });
         await expect(widget.locator("#status")).toContainText("Swarm verified");
-        await expect(guest.locator("#swarm-verdict")).toBeInViewport({
+        const elapsedMs = Date.now() - start;
+        const state = flow.locator(".swf-state");
+        await expect(state).toHaveText("Verified");
+        await expect(state).toBeInViewport({
           ratio: 1,
         });
-        const verdict = await guest.locator("#swarm-verdict").boundingBox();
+        const verdict = await state.boundingBox();
         const viewport = page.viewportSize();
         expect(verdict.y).toBeGreaterThanOrEqual(0);
         expect(verdict.y + verdict.height).toBeLessThanOrEqual(viewport.height);
-        await expect(guest.locator("#swarm-nodes li")).toHaveCount(3);
-        await expect(guest.locator("#swarm-matches li")).toHaveCount(5);
+        await expect(
+          flow.locator('[data-flow-role][data-online="true"]'),
+        ).toHaveCount(3);
+        expect(
+          await guest
+            .locator("html")
+            .evaluate((el) => el.scrollWidth <= el.clientWidth),
+        ).toBe(true);
+        await testInfo.attach("verified-swarm-flow", {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+        await desk
+          .getByRole("tab", { name: "Verification", exact: true })
+          .click();
+        await expect(
+          desk.getByRole("heading", { name: "Search verified" }),
+        ).toBeVisible();
         const receipt = JSON.parse(
-          await guest.locator("#swarm-json").textContent(),
+          await desk.locator("#swarm-desk-json").textContent(),
         );
         expect(receipt.rows).toBe(512);
         expect(receipt.verified).toBe(true);
         expect(receipt.harness.receiptsValid).toBe(true);
+        expect(receipt.top).toHaveLength(5);
         expect(framesRequested).toBe(1);
         await testInfo.attach("inline-swarm-receipt", {
           body: JSON.stringify({
-            elapsedMs: Date.now() - start,
+            elapsedMs,
             transport,
             viewport,
             verdict,

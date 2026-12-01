@@ -3,7 +3,8 @@ import renderLinuxWidget from "./linux-widget.mjs";
 const origin = "https://rvm-agent-workbench.ruv.workers.dev";
 const previousUri = "ui://rvm/linux-workspace-v1.html";
 const uri = "ui://rvm/linux-workspace-v2.html";
-const swarmUri = "ui://rvm/unkernel-swarm-v1.html";
+const previousSwarmUri = "ui://rvm/unkernel-swarm-v1.html";
+const swarmUri = "ui://rvm/unkernel-swarm-v2.html";
 const html = renderLinuxWidget();
 const swarmHtml = renderLinuxWidget(true);
 const mimeType = "text/html;profile=mcp-app";
@@ -15,7 +16,7 @@ const workspace = {
 };
 const swarmWorkspace = {
   ...workspace,
-  workspaceUrl: origin + "/?intent=swarm#terminal",
+  workspaceUrl: origin + "/?intent=swarm#swarm",
   intent: "swarm",
 };
 const modern = "2026-07-28";
@@ -24,7 +25,7 @@ const supportedVersions = [modern, ...legacy];
 const serverInfo = {
   name: "rvm-embedded-linux",
   title: "RVM Embedded Linux",
-  version: "1.2.0",
+  version: "1.3.0",
 };
 const capabilities = { tools: {}, resources: {} };
 const schemes = [{ type: "noauth" }];
@@ -68,7 +69,7 @@ const swarmTool = {
   name: "open_unkernel_swarm",
   title: "Start an inline Unkernel swarm",
   description:
-    "Start three local Linux guests when the user asks to create or open an Unkernel swarm with WireGuard and MetaHarness. The embedded workspace boots a leader and two workers, then runs one bounded vector search. The browser displays the verification receipt.",
+    "Open the interactive Swarm tab when the user asks to create or manage an Unkernel swarm with WireGuard and MetaHarness. The tab boots a leader and two workers, runs a bounded vector search, and shows its flow, peer identities and verification receipts.",
   outputSchema: {
     ...tool.outputSchema,
     required: Object.keys(swarmWorkspace),
@@ -118,7 +119,7 @@ const metadata = {
 const swarmMetadata = {
   ...metadata,
   "openai/widgetDescription":
-    "The local swarm displays each guest and the MetaHarness search receipt.",
+    "The Swarm tab shows the WireGuard topology, search progress and MetaHarness receipts.",
 };
 const isObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -320,7 +321,7 @@ export async function handleLinuxMcp(request) {
     case "resources/templates/list":
       return success({ resourceTemplates: [] });
     case "resources/read": {
-      const swarm = params.uri === swarmUri;
+      const swarm = params.uri === swarmUri || params.uri === previousSwarmUri;
       // ChatGPT can retain an older tool descriptor until the plugin is refreshed.
       if (!swarm && params.uri !== uri && params.uri !== previousUri)
         return error(id, -32002, "Resource not found");

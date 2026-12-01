@@ -1,9 +1,9 @@
 // Static MCP App resource. Linux runs on the workbench origin in its own frame.
 export default function renderLinuxWidget(swarm = false) {
   const title = swarm ? "Unkernel swarm" : "Linux terminal";
-  const standalone = swarm ? "/?intent=swarm#terminal" : "/#terminal";
+  const standalone = swarm ? "/?intent=swarm#swarm" : "/#terminal";
   const framePath = swarm
-    ? "/chatgpt/workspace?intent=swarm#terminal"
+    ? "/chatgpt/workspace?intent=swarm#swarm"
     : "/chatgpt/workspace#terminal";
   return `<!doctype html>
 <html lang="en">
@@ -33,7 +33,7 @@ export default function renderLinuxWidget(swarm = false) {
 <body>
 <main>
   <header><span class="icon" aria-hidden="true">&gt;_</span><div><h1>${title}</h1><div class="platform">${swarm ? "Three ARM64 guests · WireGuard · MetaHarness" : "Debian · ARM64 · RVM"}</div></div></header>
-  <div class="intro"><p id="status" role="status">${swarm ? "Start three Linux guests in your browser and verify one distributed vector search." : "Start a Linux shell in this conversation. The guest runs in your browser."}</p>
+  <div class="intro"><p id="status" role="status">${swarm ? "Manage three Linux guests and follow a search over WireGuard." : "Start a Linux shell in this conversation. The guest runs in your browser."}</p>
     <div class="actions">
       <button type="button" id="open-inline">${swarm ? "Start swarm" : "Open terminal"}</button>
       <button type="button" id="end-session" hidden>Close workspace</button>
@@ -62,7 +62,11 @@ export default function renderLinuxWidget(swarm = false) {
     if (launchRequested && !autoLaunchUsed && !tornDown && inView && !document.hidden) start(false);
   }
   function acceptOutput(output) {
-    if (parent === window || tornDown || output?.workspaceUrl !== external.href ||
+    if (parent === window || tornDown || !output) return;
+    // Previously saved swarm results point to Terminal. They may open the same
+    // fixed swarm action. Never navigate the frame to a URL from a tool result.
+    const previousSwarmLink = swarm && output.workspaceUrl === appOrigin + "/?intent=swarm#terminal";
+    if ((output.workspaceUrl !== external.href && !previousSwarmLink) ||
         output.distribution !== "Debian" || output.architecture !== "arm64" ||
         output.intent !== (swarm ? "swarm" : undefined)) return;
     launchRequested = true;
@@ -93,7 +97,7 @@ export default function renderLinuxWidget(swarm = false) {
     if (frame && event.source === frame.contentWindow && event.origin === appOrigin &&
         message.type === "rvm:swarm-state" && swarm) {
       if (message.state === "Starting") status.textContent = "Leader ready. Starting two workers and verifying a search…";
-      if (message.state === "Verified") status.textContent = "Swarm verified. Inspect the search receipt below.";
+      if (message.state === "Verified") status.textContent = "Swarm verified. Inspect the flow and search receipts below.";
       if (message.state === "Failed") status.textContent = "Swarm verification did not finish. See the swarm status below.";
       return;
     }
