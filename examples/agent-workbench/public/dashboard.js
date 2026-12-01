@@ -4,7 +4,7 @@ let calls = 0;
 const state = byId("state");
 const notice = byId("notice");
 const agent = byId("agent");
-function log(message) {
+export function recordWorkspaceEvent(source, message) {
   const events = byId("events");
   events.querySelector(".empty")?.remove();
   const row = document.createElement("li"),
@@ -16,7 +16,14 @@ function log(message) {
     minute: "2-digit",
     second: "2-digit",
   });
-  row.append(time, document.createTextNode(message));
+  row.dataset.source = source;
+  const category = document.createElement("small");
+  category.className = "event-source";
+  category.textContent = source;
+  const content = document.createElement("span");
+  content.className = "event-message";
+  content.textContent = message;
+  row.append(time, category, content);
   events.prepend(row);
   if (events.children.length > 40) events.lastChild.remove();
   const count = events.children.length;
@@ -28,10 +35,10 @@ new MutationObserver(() => {
   state.closest(".runtime").dataset.state = status;
   byId("terminal-empty").hidden = status === "Ready";
   if (status === "Stopped") setTerminal("Disconnected");
-  log("Runtime " + status.toLowerCase());
+  recordWorkspaceEvent("Runtime", "Runtime " + status.toLowerCase());
 }).observe(state, { childList: true });
 new MutationObserver(() => {
-  if (notice.textContent) log(notice.textContent);
+  if (notice.textContent) recordWorkspaceEvent("Workspace", notice.textContent);
 }).observe(notice, { childList: true });
 for (const tile of document.querySelectorAll("[data-client]")) {
   tile.onclick = () => {
@@ -56,14 +63,6 @@ new MutationObserver(syncClients).observe(agent, {
   attributeFilter: ["disabled"],
 });
 syncClients();
-for (const link of document.querySelectorAll("nav a"))
-  link.addEventListener("click", () => {
-    document
-      .querySelector("nav [aria-current]")
-      ?.removeAttribute("aria-current");
-    link.setAttribute("aria-current", "location");
-    document.querySelector(".crumb b").textContent = link.textContent.trim();
-  });
 export function setTerminal(name) {
   byId("terminal-name").textContent = name;
 }

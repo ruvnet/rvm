@@ -1,3 +1,6 @@
+import { initAgentTerminalPages } from "./agent-terminal-pages.js";
+import { initMemoryActivityPages } from "./memory-activity-pages.js";
+import { initNetworkPage } from "./network-page.js";
 import { createRuntimeHealth } from "./runtime-health.js";
 import { initEditor } from "./editor.js";
 import { recordCall, setTerminal } from "./dashboard.js";
@@ -258,7 +261,12 @@ async function launchAgent(agent, args = []) {
   await connect("/opt/rvm/bin/" + agent, args);
   el("notice").textContent = agent + " terminal connected";
 }
-el("launch").onclick = () => action(() => launchAgent(el("agent").value));
+el("launch").onclick = () =>
+  action(async () => {
+    await launchAgent(el("agent").value);
+    if (location.hash === "#agents")
+      document.querySelector('nav a[href="#terminal"]').click();
+  });
 initEditor({
   run,
   launchAgent,
@@ -332,4 +340,8 @@ el("save").onclick = () =>
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   });
+const pageServices = { run, ready: () => !!pty && !locked };
+initAgentTerminalPages({ ...pageServices, terminal });
+initMemoryActivityPages({ ...pageServices, inspect });
+initNetworkPage(pageServices);
 controls();

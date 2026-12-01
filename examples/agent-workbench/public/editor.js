@@ -1,3 +1,4 @@
+import { initWorkspacePages } from "./workspace-pages.js";
 import { initRunner } from "./runner.js";
 const el = (id) => document.getElementById(id);
 const namePattern = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,95}$/;
@@ -156,45 +157,10 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
       }
     }
   }
-  const navLinks = [...document.querySelectorAll("nav a[href^='#']")];
-  function showLocation() {
-    const hash = location.hash;
-    const id =
-      hash === "#editor" || hash === "#changes" ? hash.slice(1) : "operations";
-    const link =
-      id === "operations"
-        ? navLinks.find((a) => a.hash === hash) || navLinks[0]
-        : undefined;
-    for (const a of navLinks) {
-      if (a === link) a.setAttribute("aria-current", "location");
-      else a.removeAttribute("aria-current");
-    }
+  const { navigate, showLocation } = initWorkspacePages((id) => {
     view = id;
-    for (const t of tabs) {
-      const on = t.getAttribute("aria-controls") === id;
-      t.setAttribute("aria-selected", String(on));
-      t.tabIndex = on ? 0 : -1;
-      el(t.getAttribute("aria-controls")).hidden = !on;
-    }
-    el("editor-status").hidden = id === "operations";
+    el("editor-status").hidden = id !== "editor" && id !== "changes";
     if (id === "changes") changes();
-    if (id !== "operations")
-      document.querySelector(".crumb b").textContent =
-        id === "editor" ? "Code editor" : "Changes";
-    else
-      document.querySelector(".crumb b").textContent =
-        document.querySelector("nav [aria-current]")?.textContent.trim() ||
-        "Overview";
-  }
-  function navigate(id) {
-    const hash = id === "operations" ? "#overview" : "#" + id;
-    if (location.hash !== hash) history.pushState(null, "", hash);
-    showLocation();
-  }
-  window.addEventListener("hashchange", () => {
-    showLocation();
-    const destination = navLinks.find((link) => link.hash === location.hash);
-    if (destination) el(location.hash.slice(1))?.scrollIntoView();
   });
   tabs.forEach((t, i) => {
     t.onclick = () => navigate(t.getAttribute("aria-controls"));
@@ -411,8 +377,7 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
           return;
         }
         report("connected", "Sent to the " + label + " terminal · " + context);
-        navigate("console");
-        el("console").scrollIntoView({ block: "center" });
+        navigate("terminal");
       } catch (e) {
         report(
           current() ? "failed" : "interrupted",

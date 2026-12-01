@@ -19,7 +19,13 @@
 
 > Part of the [RuVector](https://github.com/ruvnet/RuVector) ecosystem. Uses [RuVix](ruvector/crates/ruvix/) kernel primitives and [RVF](ruvector/crates/rvf/) package format. Designed for [Cognitum](https://cognitum.one) Seed, Appliance, and future chip targets.
 
-[Run the browser agent workbench](examples/agent-workbench/) for an ARM64 Linux terminal, Ruflo MCP and RVF file exchange.
+### Browser agent workbench
+
+Boot Debian ARM64 in a browser tab. Inspect and launch Codex or Claude Code from **Agents**, search the live **Terminal**, compare RVF stores in **Memory**, export filtered **Activity**, and inspect guest interfaces and routes in **Network**.
+
+[![The Unkernel guest, browser storage and optional Wisp relay](examples/agent-workbench/workbench.svg)](https://rvm-agent-workbench.ruv.workers.dev/)
+
+[Launch the workbench](https://rvm-agent-workbench.ruv.workers.dev/) · [Page guide and local setup](examples/agent-workbench/README.md)
 
 <!-- readme-motion: trailer -->
 <a href="docs/visual-walkthrough.md"><img src="docs/assets/visuals/trailer.svg" alt="RVM in motion: four animated architecture and workflow chapters. Open the complete walkthrough." width="100%"></a>
