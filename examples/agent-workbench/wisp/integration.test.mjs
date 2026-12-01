@@ -189,3 +189,33 @@ test("token endpoint on the real server needs the bearer secret", async () => {
   assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${port}/etc/passwd`)).status, 404);
 });
+
+test("hostile HTTP requests do not take the server down", async () => {
+  const raw = (head) =>
+    new Promise((resolve) => {
+      const s = net.connect(port, "127.0.0.1", () => s.write(head));
+      let out = "";
+      s.on("data", (d) => (out += d)).on("close", () => resolve(out)).on("error", () => resolve(out));
+      setTimeout(() => (s.destroy(), resolve(out)), 500);
+    });
+  for (const head of [
+    "GET /healthz HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n",
+    "GET http://[::1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    "POST /token HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer \u0000\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+    "GET //\\evil/ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+  ])
+    await raw(head);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
+});
+
+test("the token endpoint answers 503 when the token secret is missing", async () => {
+  const bare = createNodeServer({ env: { ...env, WISP_TOKEN_SECRET: undefined } });
+  await new Promise((r) => bare.listen(0, "127.0.0.1", r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${bare.address().port}/token`, { method: "POST", headers: { Authorization: "Bearer " + MINT_SECRET } });
+    assert.equal(res.status, 503);
+  } finally {
+    bare.close();
+    bare.closeAllConnections?.();
+  }
+});

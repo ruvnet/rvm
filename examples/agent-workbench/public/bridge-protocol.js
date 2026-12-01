@@ -42,14 +42,15 @@ export function parseCommand(data) {
       if (!s) return null;
       if (data.net === undefined) return { type: "boot", ...s };
       // Opt-in network: the parent supplies a session token only, never a URL.
-      // A malformed net value ignores the whole message, like a bad size.
+      // Anything under net that is not exactly {token: <well-formed token>} is
+      // dropped and the guest boots offline (state.net says "off").
       const net = data.net;
       const plain =
         net && typeof net === "object" && !Array.isArray(net) &&
         Object.getPrototypeOf(net) === Object.prototype;
       return plain && typeof net.token === "string" && TOKEN_RE.test(net.token)
         ? { type: "boot", ...s, net: { token: net.token } }
-        : null;
+        : { type: "boot", ...s };
     }
     case "resize": {
       const s = size(data);

@@ -89,6 +89,15 @@ export function createNodeServer({ env = process.env, connect = createNodeConnec
   const handler = createHandler(deps);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 70000 });
   const server = http.createServer(async (req, res) => {
+    try {
+      await serve(req, res);
+    } catch {
+      // Never let one request become an unhandled rejection that ends the process.
+      if (!res.headersSent) res.writeHead(400, { "Cache-Control": "no-store" });
+      res.end();
+    }
+  });
+  async function serve(req, res) {
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers))
       if (k !== "cf-connecting-ip") headers.set(k, Array.isArray(v) ? v.join(", ") : v);
@@ -98,7 +107,8 @@ export function createNodeServer({ env = process.env, connect = createNodeConnec
       chunks.push(c);
       if (chunks.length > 16) return res.writeHead(413).end();
     }
-    const request = new Request("http://" + (req.headers.host ?? "localhost") + req.url, {
+    // A fixed base: the Host header is attacker-controlled and unused.
+    const request = new Request(new URL(req.url, "http://wisp.local"), {
       method: req.method,
       headers,
       body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks),
@@ -106,7 +116,7 @@ export function createNodeServer({ env = process.env, connect = createNodeConnec
     const out = await handler.fetch(request, env);
     res.writeHead(out.status, Object.fromEntries(out.headers));
     res.end(Buffer.from(await out.arrayBuffer()));
-  });
+  }
   server.on("upgrade", async (req, socket, head) => {
     const refuse = (status, reason) => {
       socket.end("HTTP/1.1 " + status + " " + reason + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");

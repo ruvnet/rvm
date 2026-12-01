@@ -32,9 +32,12 @@ export function attachSession(socket, { connect, limits, now, onLog, setTimer = 
     clearTimer(timer);
     session.onClose();
   };
+  // Workers default to Blob frames; ask for ArrayBuffer (found on workerd: a
+  // Blob became an empty packet and every session died with 1002).
+  socket.binaryType = "arraybuffer";
   socket.addEventListener("message", (e) => {
-    // Wisp is binary only; a text frame is a protocol violation.
-    if (typeof e.data === "string") return socket.close(1003, "binary only");
+    // Wisp is binary only; anything but an ArrayBuffer is a protocol violation.
+    if (!(e.data instanceof ArrayBuffer)) return socket.close(1003, "binary only");
     session.onMessage(new Uint8Array(e.data));
   });
   socket.addEventListener("close", done);
@@ -84,10 +87,16 @@ export function createHandler(deps) {
         );
         if (!verdict.ok) return text(verdict.status, verdict.reason, cors);
         const ttl = Number(env.TOKEN_TTL_SECONDS) || DEFAULT_TTL_SECONDS;
-        const { token, exp } = await signToken(env.WISP_TOKEN_SECRET, {
-          now: deps.now?.(),
-          ttlSeconds: ttl,
-        });
+        let signed;
+        try {
+          signed = await signToken(env.WISP_TOKEN_SECRET, {
+            now: deps.now?.(),
+            ttlSeconds: ttl,
+          });
+        } catch {
+          return text(503, "not-configured", cors); // missing or short token secret
+        }
+        const { token, exp } = signed;
         return new Response(JSON.stringify({ token, exp }), {
           status: 200,
           headers: { ...baseHeaders, ...cors, "Content-Type": "application/json" },

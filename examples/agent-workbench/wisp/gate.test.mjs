@@ -12,7 +12,7 @@ import {
   signToken,
   verifyToken,
 } from "./gate.mjs";
-import { createHandler } from "./handler.mjs";
+import { attachSession, createHandler } from "./handler.mjs";
 
 const SECRET = "s".repeat(40);
 const WB = "https://workbench.example.com";
@@ -125,7 +125,11 @@ test("mint authorization: bearer by default, browser origin only when enabled", 
   assert.equal((await authorizeMint(browser, base)).status, 401);
   assert.deepEqual(await authorizeMint(browser, { ...base, allowBrowserMint: true }), { ok: true, via: "browser-origin" });
   assert.equal((await authorizeMint({ ...browser, origin: "https://evil.example.com" }, { ...base, allowBrowserMint: true })).status, 401);
-  assert.equal((await authorizeMint(bearer, { ...base, rate: () => false })).status, 429);
+  // The trusted backend is never throttled; wrong secrets and the browser path are.
+  assert.equal((await authorizeMint(bearer, { ...base, rate: () => false })).via, "bearer");
+  const wrong = { ...bearer, authorization: "Bearer " + "x".repeat(32) };
+  assert.equal((await authorizeMint(wrong, { ...base, rate: () => false })).status, 429);
+  assert.equal((await authorizeMint(browser, { ...base, allowBrowserMint: true, rate: () => false })).status, 429);
   assert.equal((await authorizeMint(bearer, { ...base, mintSecret: undefined })).status, 503);
 });
 
@@ -194,6 +198,14 @@ test("handler: browser mint needs ALLOW_BROWSER_MINT=1 and then answers CORS onl
   assert.equal(pre.status, 204);
 });
 
+test("handler: a mint secret without a usable token secret is 503, not a crash", async () => {
+  for (const WISP_TOKEN_SECRET of [undefined, "short"]) {
+    const r = handlerRig({ WISP_TOKEN_SECRET });
+    const res = await r.fetch("/token", { method: "POST", headers: { Authorization: "Bearer " + "m".repeat(32) } });
+    assert.equal(res.status, 503);
+  }
+});
+
 test("handler: unconfigured service fails closed and never echoes a secret", async () => {
   const bare = handlerRig({ WORKBENCH_ORIGIN: "", EMBED_ORIGIN: "", WISP_TOKEN_SECRET: undefined, WISP_MINT_SECRET: undefined });
   const mint = await bare.fetch("/token", { method: "POST", headers: { Authorization: "Bearer " + "m".repeat(32) } });
@@ -201,4 +213,20 @@ test("handler: unconfigured service fails closed and never echoes a secret", asy
   const up = await bare.fetch("/wisp?t=x", { headers: { Upgrade: "websocket", Origin: WB } });
   assert.equal(up.status, 503);
   for (const res of [mint, up]) assert.doesNotMatch(await res.text(), /m{16}|s{16}/);
+});
+
+test("attachSession asks for ArrayBuffer frames and refuses anything else (Blob frames were a workerd bug)", () => {
+  const listeners = {};
+  const closes = [];
+  const socket = {
+    bufferedAmount: 0,
+    send() {},
+    close: (c, r) => closes.push([c, r]),
+    addEventListener: (type, fn) => (listeners[type] = fn),
+  };
+  attachSession(socket, { connect: async () => ({}), setTimer: () => 0, clearTimer() {} });
+  assert.equal(socket.binaryType, "arraybuffer");
+  listeners.message({ data: new Blob([new Uint8Array(9)]) });
+  listeners.message({ data: "text" });
+  assert.deepEqual(closes, [[1003, "binary only"], [1003, "binary only"]]);
 });

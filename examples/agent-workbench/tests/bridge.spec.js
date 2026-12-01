@@ -18,10 +18,16 @@ test.describe("rvm.guest.v1 message validation", () => {
     const ok = (m) => expect(parseCommand(m)).not.toBeNull();
     const bad = (m) => expect(parseCommand(m)).toBeNull();
     ok({ v: 1, type: "boot", cols: 80, rows: 24 });
-    // net is opt-in and carries a session token only, never a URL. Anything
-    // else under net ignores the whole message (see wisp/bridge-net.test.mjs).
-    bad({ v: 1, type: "boot", cols: 80, rows: 24, net: "wss://x" });
-    bad({ v: 1, type: "boot", cols: 80, rows: 24, net: { url: "wss://x" } });
+    ok({ v: 1, type: "boot", cols: 80, rows: 24, net: "wss://x" });
+    // net is opt-in and carries a session token only, never a URL: anything
+    // else is dropped and the boot proceeds offline (wisp/bridge-net.test.mjs).
+    expect(
+      parseCommand({ v: 1, type: "boot", cols: 80, rows: 24, net: "x" }),
+    ).toEqual({
+      type: "boot",
+      cols: 80,
+      rows: 24,
+    });
     for (const a of ["shell", "claude", "codex", "copilot", "ruflo"])
       ok({ v: 1, type: "launch", agent: a });
     ok({ v: 1, type: "input", data: "x".repeat(65536) });

@@ -19,7 +19,7 @@ test("boot accepts only a well-formed token under net, and keeps nothing else", 
   assert.deepEqual(parseCommand({ ...boot, net: { token, url: "wss://evil.example/", host: "evil" } }).net, { token });
 });
 
-test("boot with any other net value is ignored whole, never partially applied", () => {
+test("any other net value is dropped: the boot proceeds offline, nothing partial is kept", () => {
   const bad = [
     null, true, 1, "", token, "wss://evil.example.com/wisp", ["x"], [token], {}, { token: "" },
     { token: token + "x" }, { token: token.slice(1) }, { token: " " + token }, { token: token + "\n" },
@@ -27,7 +27,8 @@ test("boot with any other net value is ignored whole, never partially applied", 
     { token: "v1.1.2.3" }, { token: token.replace("v1", "v2") },
     Object.create({ token }), Object.assign(Object.create(null), { token }),
   ];
-  for (const net of bad) assert.equal(parseCommand({ ...boot, net }), null, JSON.stringify(net));
+  for (const net of bad)
+    assert.deepEqual(parseCommand({ ...boot, net }), { type: "boot", cols: 80, rows: 24 }, JSON.stringify(net));
   // a bad size still wins over a good net
   assert.equal(parseCommand({ ...boot, cols: 10, net: { token } }), null);
 });

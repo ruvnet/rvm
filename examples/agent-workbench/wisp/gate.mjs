@@ -126,12 +126,17 @@ export async function gateUpgrade({ origin, token, ip }, ctx) {
 // backend, which mints after it has authenticated its own user. The browser
 // path (Origin == EMBED_ORIGIN, CORS) is OFF unless allowBrowserMint is set,
 // and proves nothing against a script that forges Origin: it only rate-limits.
+// The bearer path is trusted and unthrottled; failures and the browser path are
+// limited per IP.
 // ctx: { mintSecret, embedOrigin, allowBrowserMint, rate }
 export async function authorizeMint({ authorization, origin, ip }, ctx) {
   if (!ctx.mintSecret) return { ok: false, status: 503, reason: "not-configured" };
-  if (!(await ctx.rate("mint:" + ip))) return { ok: false, status: 429, reason: "rate" };
+  // A valid bearer is the pro backend minting for all its users from one IP, so
+  // it is not rate limited here. Everything else (wrong secret, browser path)
+  // counts against the per-IP budget, which bounds guessing the secret.
   const m = /^Bearer (\S{16,512})$/.exec(authorization ?? "");
   if (m && (await safeEqual(m[1], ctx.mintSecret))) return { ok: true, via: "bearer" };
+  if (!(await ctx.rate("mint:" + ip))) return { ok: false, status: 429, reason: "rate" };
   if (ctx.allowBrowserMint && originMatches(origin, ctx.embedOrigin))
     return { ok: true, via: "browser-origin" };
   return { ok: false, status: 401, reason: "unauthorized" };
