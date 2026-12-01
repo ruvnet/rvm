@@ -201,6 +201,16 @@ async function buildUI() {
       prefix + "/" + dir + "/",
     ]),
   );
+  // Start the main UI imports in parallel as soon as the document head arrives.
+  const preload = [
+    "/app.js",
+    "/editor.js",
+    "/dashboard.js",
+    "/kernel/web.mjs",
+    "/terminal/lib/xterm.mjs",
+  ]
+    .map((route) => '<link rel="modulepreload" href="' + prefix + route + '">')
+    .join("");
   const html = (await fs.readFile(path.join(root, "public/index.html"), "utf8"))
     .replace(
       /\b(src|href)="(\/[^"?#]*)(?:\?[^"]*)?"/g,
@@ -214,7 +224,9 @@ async function buildUI() {
         '">' +
         '<script type="importmap">' +
         JSON.stringify({ imports }) +
-        "</script></head>",
+        "</script>" +
+        preload +
+        "</head>",
     );
   const htmlFile = path.join(output, "index.html");
   await fs.writeFile(htmlFile, html);

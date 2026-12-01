@@ -56,6 +56,7 @@ export function initRunner({ getDocument, openExample, task, run }) {
     });
   };
   const tryExample = document.querySelector("#try-example");
+  tryExample.disabled = false;
   tryExample.onclick = async () => {
     tryExample.disabled = true;
     try {

@@ -61,6 +61,7 @@ export function initCommands() {
     dialog.showModal();
     filter.focus();
   }
+  trigger.disabled = false;
   trigger.onclick = open;
   filter.oninput = render;
   dialog.addEventListener("keydown", (e) => {

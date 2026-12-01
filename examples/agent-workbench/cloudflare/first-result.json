@@ -1,0 +1,63 @@
+{
+  "deployment": "4596337b-8348-44fb-9695-707face41ead",
+  "url": "https://rvm-agent-workbench.ruv.workers.dev/",
+  "method": "Seven fresh Chromium contexts on one host with the normal Cloudflare edge cache. Browser traffic used the test proxy. Each sample ran the built-in Node program and checked stdout for Linux arm64.",
+  "samples": [
+    {
+      "sample": 1,
+      "loadMs": 3965,
+      "clickToResultMs": 4136,
+      "boot": "Shell ready in 1.41 s",
+      "runner": "hello.mjs \u00b7 Exit 0 \u00b7 2.68 s",
+      "browser": "158.0.8127.0"
+    },
+    {
+      "sample": 2,
+      "loadMs": 3278,
+      "clickToResultMs": 3820,
+      "boot": "Shell ready in 1.29 s",
+      "runner": "hello.mjs \u00b7 Exit 0 \u00b7 2.47 s",
+      "browser": "158.0.8127.0"
+    },
+    {
+      "sample": 3,
+      "loadMs": 3235,
+      "clickToResultMs": 3781,
+      "boot": "Shell ready in 1.41 s",
+      "runner": "hello.mjs \u00b7 Exit 0 \u00b7 2.31 s",
+      "browser": "158.0.8127.0"
+    },
+    {
+      "sample": 4,
+      "loadMs": 3098,
+      "clickToResultMs": 3376,
+      "boot": "Shell ready in 1.18 s",
+      "runner": "hello.mjs \u00b7 Exit 0 \u00b7 2.13 s",
+      "browser": "158.0.8127.0"
+    },
+    {
+      "sample": 5,
+      "loadMs": 3386,
+      "clickToResultMs": 3377,
+      "boot": "Shell ready in 1.24 s",
+      "runner": "hello.mjs \u00b7 Exit 0 \u00b7 2.08 s",
+      "browser": "158.0.8127.0"
+    },
+    {
+      "sample": 6,
+      "loadMs": 3302,
+      "clickToResultMs": 3499,
+      "boot": "Shell ready in 1.19 s",
+      "runner": "hello.mjs \u00b7 Exit 0 \u00b7 2.24 s",
+      "browser": "158.0.8127.0"
+    },
+    {
+      "sample": 7,
+      "loadMs": 3051,
+      "clickToResultMs": 4100,
+      "boot": "Shell ready in 1.34 s",
+      "runner": "hello.mjs \u00b7 Exit 0 \u00b7 2.70 s",
+      "browser": "158.0.8127.0"
+    }
+  ]
+}

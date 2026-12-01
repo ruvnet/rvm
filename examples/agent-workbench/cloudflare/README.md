@@ -21,6 +21,14 @@ Three fresh Chromium runs per mode on the same deployed Worker produced the foll
 
 All five hosted checks passed, including the isolated iframe, RVF restore after reload, both client launches and a Claude tool call that wrote the verified Ruflo response to disk using a local provider fixture.
 
+## First guest result
+
+On the agent studio release, seven fresh Chromium contexts reached an actionable example button in a median 3.28 s from navigation. From activation, the median time to verified Node output was 3.78 s, including 1.29 s to attach the guest shell. The median navigation to output was 7.02 s. These timings include the test proxy and normal edge caching. [Raw samples and deployment](first-result.json).
+
+```sh
+RUNS=7 node cloudflare/bench-first-result.mjs https://rvm-agent-workbench.ruv.workers.dev/
+```
+
 ## Run the benchmark
 
 From the workbench directory, install the dependencies and Chromium as described in the parent README. Each run creates a fresh browser context and measures clicks through confirmed UI results. Worker Resource Timing counts network disk and pack transfers. Page assets, the kernel WASM download and model inference are excluded from disk byte counts.
@@ -42,6 +50,8 @@ npx playwright install chromium
 bash cloudflare/profile.sh
 npx --yes wrangler@4.169.1 deploy --dry-run --config cloudflare/wrangler.jsonc
 ```
+
+For a UI change with a previous build present, run `node cloudflare/build.mjs --ui-only` to reuse the guest images and disk packs. HTML pins browser modules and styles to one release. The Worker can resolve an older tab’s imports using that release’s retained R2 index.
 
 For publication, create the R2 bucket named in `wrangler.jsonc`. Set `CLOUDFLARE_ACCOUNT_ID`, a Workers deployment token in `CLOUDFLARE_API_TOKEN`, and the bucket scoped S3 access key in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Install the AWS CLI and run `bash cloudflare/publish.sh`. It uploads content addressed objects, using multipart transfers for large files, before deploying the manifest. Prior objects remain available for a Worker version rollback. User files and credentials are outside the published directory.
 
