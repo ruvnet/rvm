@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "rvm-linux": {
+      "type": "streamable-http",
+      "url": "https://rvm-agent-workbench.ruv.workers.dev/mcp"
+    }
+  }
+}

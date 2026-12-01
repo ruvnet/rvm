@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "rvm-embedded-linux",
+  "version": "0.1.0",
+  "description": "Open the RVM Debian ARM64 workbench and use its browser-hosted terminal.",
+  "author": { "name": "RuVector Contributors" },
+  "homepage": "https://github.com/ruvnet/rvm/tree/main/examples/agent-workbench",
+  "repository": "https://github.com/ruvnet/rvm",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "RVM Embedded Linux",
+        "shortDescription": "Open a Debian ARM64 terminal",
+        "longDescription": "Open a Debian ARM64 guest that runs in your browser. Use concurrent terminal tabs, Ruflo and a guest code editor. The workbench also opens in a separate tab when the chat host cannot run it inline.",
+        "developerName": "RuVector Contributors",
+        "category": "Developer Tools",
+        "capabilities": ["Interactive"],
+        "defaultPrompt": "Open my embedded Linux workspace.",
+        "logo": "./assets/workbench.svg",
+        "composerIcon": "./assets/workbench.svg"
+      }
+    }
+  }
+}

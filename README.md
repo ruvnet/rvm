@@ -21,6 +21,8 @@
 
 ### Browser agent workbench
 
+The [RVM Embedded Linux plugin](examples/agent-workbench/README.md#embedded-linux-in-chatgpt) brings the Debian terminal into ChatGPT through the workbench’s MCP endpoint.
+
 Boot Debian ARM64 in a browser tab. Launch Codex or Claude Code from **Agents**. **Terminal** supports up to eight concurrent sessions, including `npx ruflo@latest`, Ruflo AI Defense and ruv-fann. Open two WireGuard peer terminals to exchange traffic between network namespaces inside the guest. Compare RVF stores in **Memory**, export filtered **Activity**, and inspect guest interfaces and routes in **Network**.
 
 [![The Unkernel guest, browser storage and optional Wisp relay](examples/agent-workbench/workbench.svg)](https://rvm-agent-workbench.ruv.workers.dev/)

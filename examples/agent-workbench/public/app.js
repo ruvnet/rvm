@@ -115,10 +115,8 @@ el("boot").onclick = () =>
       }
       const support = await health.support;
       if (!support.ok) throw Error(support.problems.join(" "));
-      if (!globalThis.crossOriginIsolated || typeof Worker !== "function")
-        throw Error(
-          "Guest shared memory and Web Workers require an isolated browser context.",
-        );
+      if (typeof Worker !== "function")
+        throw Error("The guest needs Web Worker support in this browser.");
       el("state").textContent = "Booting";
       await sessions.reset();
       health.next();
@@ -141,6 +139,7 @@ el("boot").onclick = () =>
           net: { kind: "net", backend: { kind: "wisp", servers: netUrl } },
         }),
       });
+      health.transport(vm.transport);
       health.next();
       await run(
         "/bin/sh",
@@ -313,3 +312,13 @@ initNetworkPage(pageServices);
 initToolLauncher({ open: sessions.open, guestReady: ready, run });
 initWireguard({ sessions, guest: () => vm, ready, run });
 controls();
+// The widget creates this frame only after the user chooses Open terminal.
+if (location.pathname === "/chatgpt/workspace" && parent !== window) {
+  const reportState = () =>
+    parent.postMessage(
+      { type: "rvm:workspace-state", state: el("state").textContent },
+      "*",
+    );
+  new MutationObserver(reportState).observe(el("state"), { childList: true });
+  el("boot").click();
+}

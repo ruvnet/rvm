@@ -20,10 +20,15 @@ const manifest = {
 };
 const source = (
   await readFile(new URL("./worker.mjs", import.meta.url), "utf8")
-).replace(
-  'import assets from "./assets.json";',
-  "const assets=" + JSON.stringify(manifest) + ";",
-);
+)
+  .replace(
+    'import assets from "./assets.json";',
+    "const assets=" + JSON.stringify(manifest) + ";",
+  )
+  .replace(
+    /from "(\.\/[^"]+\.mjs)"/g,
+    (_, path) => "from " + JSON.stringify(new URL(path, import.meta.url).href),
+  );
 const { default: worker } = await import(
   "data:text/javascript;base64," + Buffer.from(source).toString("base64")
 );
@@ -83,6 +88,25 @@ test("root and embed stay isolated and the pinned accelerator can control root",
     Range: "bytes=1-4",
   });
   assert.equal(range.headers.get("Content-Range"), "bytes 1-4/21");
+});
+
+test("only the plugin frame permits ChatGPT ancestors", async () => {
+  const frame = await head("/chatgpt/workspace");
+  assert.equal(frame.status, 200);
+  assert.equal(frame.headers.get("etag"), '"page"');
+  assert.equal(
+    frame.headers.get("cross-origin-resource-policy"),
+    "cross-origin",
+  );
+  assert.match(
+    frame.headers.get("content-security-policy"),
+    /https:\/\/chatgpt\.com /,
+  );
+  assert.doesNotMatch(
+    (await head("/")).headers.get("content-security-policy"),
+    /chatgpt/,
+  );
+  assert.equal((await head("/mcp")).status, 405);
 });
 
 test("a guest package cache miss verifies the complete release before serving a range", async (t) => {

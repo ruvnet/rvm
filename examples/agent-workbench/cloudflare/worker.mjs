@@ -1,4 +1,6 @@
 import assets from "./assets.json";
+import { handleLinuxMcp } from "./embedded-linux.mjs";
+import { frameAncestors } from "./plugin-frame.mjs";
 const isolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
@@ -26,13 +28,16 @@ function parseRange(header, size) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/mcp" || url.pathname === "/mcp/")
+      return handleLinuxMcp(request);
+    const pluginFrame = url.pathname === "/chatgpt/workspace";
     if (!["GET", "HEAD"].includes(request.method))
       return new Response(null, {
         status: 405,
         headers: { Allow: "GET, HEAD", ...isolation },
       });
     const path =
-      url.pathname === "/"
+      url.pathname === "/" || pluginFrame
         ? "/index.html"
         : url.pathname === "/embed"
           ? "/embed.html"
@@ -67,12 +72,12 @@ export default {
     const tag = '"' + digest + '"',
       headers = new Headers(isolation);
     if (path.endsWith(".html")) {
-      const parent = env.EMBED_ORIGIN ? new URL(env.EMBED_ORIGIN).origin : "";
       headers.set(
         "Content-Security-Policy",
-        "frame-ancestors 'self'" + (parent ? " " + parent : ""),
+        frameAncestors(pluginFrame, env.EMBED_ORIGIN),
       );
-      if (parent) headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+      if (pluginFrame || env.EMBED_ORIGIN)
+        headers.set("Cross-Origin-Resource-Policy", "cross-origin");
     }
     if (route === "/acceleration.js")
       headers.set("Service-Worker-Allowed", "/");

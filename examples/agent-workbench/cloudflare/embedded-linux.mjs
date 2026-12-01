@@ -1,0 +1,301 @@
+import html from "./linux-widget.mjs";
+
+const origin = "https://rvm-agent-workbench.ruv.workers.dev";
+const uri = "ui://rvm/linux-workspace-v1.html";
+const mimeType = "text/html;profile=mcp-app";
+const workspaceUrl = origin + "/#terminal";
+const workspace = {
+  workspaceUrl,
+  distribution: "Debian",
+  architecture: "arm64",
+};
+const modern = "2026-07-28";
+const legacy = ["2025-11-25", "2025-06-18", "2025-03-26"];
+const supportedVersions = [modern, ...legacy];
+const serverInfo = {
+  name: "rvm-embedded-linux",
+  title: "RVM Embedded Linux",
+  version: "1.0.0",
+};
+const capabilities = { tools: {}, resources: {} };
+const schemes = [{ type: "noauth" }];
+const tool = {
+  name: "open_linux_workspace",
+  title: "Open Linux workspace",
+  description:
+    "Open an interactive Debian ARM64 workspace when the user asks to open, boot or use a Linux terminal in ChatGPT. The user boots and controls the guest in their browser.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  outputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: Object.keys(workspace),
+    properties: {
+      workspaceUrl: { type: "string", format: "uri" },
+      distribution: { type: "string" },
+      architecture: { type: "string" },
+    },
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: false,
+    idempotentHint: true,
+  },
+  securitySchemes: schemes,
+  _meta: {
+    securitySchemes: schemes,
+    ui: { resourceUri: uri, visibility: ["model"] },
+    "openai/outputTemplate": uri,
+    "openai/toolInvocation/invoking": "Opening Linux workspace",
+    "openai/toolInvocation/invoked": "Linux workspace ready to open",
+  },
+};
+const resource = {
+  uri,
+  name: "linux-workspace",
+  title: "Embedded Linux",
+  mimeType,
+};
+const metadata = {
+  ui: {
+    domain: origin,
+    prefersBorder: true,
+    csp: { connectDomains: [], resourceDomains: [], frameDomains: [origin] },
+  },
+  "openai/widgetDomain": origin,
+  "openai/widgetPrefersBorder": true,
+  "openai/widgetDescription":
+    "Boot a user-controlled Debian guest in a browser workspace, or open the isolated workspace in a new tab.",
+  "openai/widgetCSP": {
+    connect_domains: [],
+    resource_domains: [],
+    frame_domains: [origin],
+    redirect_domains: [origin],
+  },
+  "openai/ui": { availableDisplayModes: ["inline", "fullscreen"] },
+};
+const isObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const maxBody = 65536;
+
+async function readMessage(request) {
+  if (Number(request.headers.get("Content-Length")) > maxBody)
+    throw new RangeError();
+  if (!request.body) throw new SyntaxError();
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0,
+    text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBody) {
+        void reader.cancel().catch(() => {});
+        throw new RangeError();
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode());
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function matchesName(header, name) {
+  if (typeof name !== "string" || header === null) return false;
+  if (!(header.startsWith("=?base64?") && header.endsWith("?=")))
+    return header === name;
+  try {
+    const bytes = Uint8Array.from(atob(header.slice(9, -2)), (c) =>
+      c.charCodeAt(0),
+    );
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes) === name;
+  } catch {
+    return false;
+  }
+}
+
+export async function handleLinuxMcp(request) {
+  const caller = request.headers.get("Origin");
+  const headers = new Headers({
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    Vary: "Origin",
+  });
+  const error = (id, code, message, status = 200, data) =>
+    Response.json(
+      { jsonrpc: "2.0", id, error: { code, message, ...(data && { data }) } },
+      { status, headers },
+    );
+  if (caller !== null) {
+    const address = new URL(request.url);
+    const local =
+      ["127.0.0.1", "[::1]", "localhost"].includes(address.hostname) &&
+      caller === address.origin;
+    if (!local && ![origin, "https://chatgpt.com"].includes(caller))
+      return error(null, -32600, "Origin is not allowed", 403);
+    headers.set("Access-Control-Allow-Origin", caller);
+  }
+  if (request.method === "OPTIONS") {
+    headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+    headers.set(
+      "Access-Control-Allow-Headers",
+      "Accept, Content-Type, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+    );
+    headers.set("Access-Control-Max-Age", "600");
+    return new Response(null, { status: 204, headers });
+  }
+  if (request.method !== "POST") {
+    headers.set("Allow", "POST, OPTIONS");
+    return new Response(null, { status: 405, headers });
+  }
+  if (
+    request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !==
+    "application/json"
+  )
+    return error(null, -32600, "Expected application/json", 415);
+  const accept = request.headers.get("Accept");
+  if (
+    accept &&
+    !/(?:^|,)\s*(application\/json|application\/\*|\*\/\*)\s*(?:;|,|$)/i.test(
+      accept,
+    )
+  )
+    return error(null, -32600, "This endpoint returns application/json", 406);
+
+  let message;
+  try {
+    message = await readMessage(request);
+  } catch (e) {
+    return e instanceof RangeError
+      ? error(null, -32600, "Request exceeds 64 KiB", 413)
+      : error(null, -32700, "Invalid JSON", 400);
+  }
+  if (
+    !isObject(message) ||
+    message.jsonrpc !== "2.0" ||
+    typeof message.method !== "string" ||
+    (Object.hasOwn(message, "id") &&
+      typeof message.id !== "string" &&
+      !Number.isSafeInteger(message.id))
+  )
+    return error(null, -32600, "Invalid JSON-RPC request", 400);
+  const { id, method, params = {} } = message;
+  if (!isObject(params))
+    return error(id ?? null, -32602, "Expected an object for params", 400);
+  const version = request.headers.get("MCP-Protocol-Version");
+  const declared = params._meta?.["io.modelcontextprotocol/protocolVersion"];
+  if (declared !== undefined && declared !== version)
+    return error(
+      id ?? null,
+      -32020,
+      "Protocol version header must match request metadata",
+      400,
+    );
+  if (version && !supportedVersions.includes(version))
+    return error(id ?? null, -32022, "Unsupported protocol version", 400, {
+      supported: supportedVersions,
+      requested: version,
+    });
+  const isModern = version === modern;
+  if (
+    isModern &&
+    (declared !== modern ||
+      method !== request.headers.get("Mcp-Method") ||
+      (method === "tools/call" &&
+        !matchesName(request.headers.get("Mcp-Name"), params.name)) ||
+      (method === "resources/read" &&
+        !matchesName(request.headers.get("Mcp-Name"), params.uri)))
+  )
+    return error(
+      id ?? null,
+      -32020,
+      "Missing or mismatched MCP request headers",
+      400,
+    );
+  if (id === undefined) {
+    if (!method.startsWith("notifications/"))
+      return error(null, -32600, "Request ID required", 400);
+    return new Response(null, { status: 202, headers });
+  }
+  if (isModern) {
+    const client = params._meta["io.modelcontextprotocol/clientInfo"];
+    const features = params._meta["io.modelcontextprotocol/clientCapabilities"];
+    if (
+      typeof client?.name !== "string" ||
+      typeof client?.version !== "string" ||
+      !isObject(features)
+    )
+      return error(
+        id,
+        -32602,
+        "Expected client identity and capabilities",
+        400,
+      );
+  }
+  const success = (result) =>
+    Response.json(
+      {
+        jsonrpc: "2.0",
+        id,
+        result: isModern ? { resultType: "complete", ...result } : result,
+      },
+      { headers },
+    );
+  const unknown = () =>
+    error(id, -32601, "Method not found", isModern ? 404 : 200);
+  switch (method) {
+    case "initialize":
+      if (isModern) return unknown();
+      if (typeof params.protocolVersion !== "string")
+        return error(id, -32602, "protocolVersion is required");
+      return success({
+        protocolVersion: legacy.includes(params.protocolVersion)
+          ? params.protocolVersion
+          : legacy[0],
+        capabilities,
+        serverInfo,
+      });
+    case "server/discover":
+      if (!isModern) return unknown();
+      return success({
+        supportedVersions,
+        capabilities,
+        _meta: { "io.modelcontextprotocol/serverInfo": serverInfo },
+      });
+    case "ping":
+      return success({});
+    case "tools/list":
+      return success({ tools: [tool] });
+    case "resources/list":
+      return success({ resources: [resource] });
+    case "resources/templates/list":
+      return success({ resourceTemplates: [] });
+    case "resources/read":
+      if (params.uri !== uri) return error(id, -32002, "Resource not found");
+      return success({
+        contents: [{ uri, mimeType, text: html, _meta: metadata }],
+      });
+    case "tools/call": {
+      if (params.name !== tool.name) return error(id, -32602, "Unknown tool");
+      const args = params.arguments === undefined ? {} : params.arguments;
+      if (!isObject(args) || Object.keys(args).length)
+        return error(id, -32602, "open_linux_workspace accepts no arguments");
+      return success({
+        structuredContent: workspace,
+        content: [
+          {
+            type: "text",
+            text:
+              "Open the Linux workspace and choose Boot to start Debian. Standalone terminal: " +
+              workspaceUrl,
+          },
+        ],
+      });
+    }
+    default:
+      return unknown();
+  }
+}

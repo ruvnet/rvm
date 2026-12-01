@@ -2,7 +2,7 @@
 const phases = [
   [
     "Browser checks",
-    "Open the workspace in an isolated browser tab with WebAssembly JSPI and Web Worker support.",
+    "Open the workspace in a browser with WebAssembly JSPI and Web Worker support.",
   ],
   ["Resolve disks", "Check the network connection and retry the boot."],
   [
@@ -27,6 +27,7 @@ export function createRuntimeHealth(checkSupport) {
     <dl class="health-metrics">
       <div><dt>Cross origin isolation</dt><dd data-health="isolation"></dd></div>
       <div><dt>Web Worker API</dt><dd data-health="worker"></dd></div>
+      <div><dt>Worker transport</dt><dd data-health="transport">Awaiting boot</dd></div>
       <div><dt>WebAssembly JSPI</dt><dd data-health="jspi">Checking…</dd></div>
       <div><dt>Disk delivery</dt><dd data-health="delivery">Awaiting boot</dd></div>
     </dl><ol class="boot-stages" aria-label="Boot measurements" hidden></ol><p class="health-advice" role="status" hidden></p>`;
@@ -72,6 +73,7 @@ export function createRuntimeHealth(checkSupport) {
       advice.hidden = true;
       advice.textContent = "";
       metric("delivery").textContent = "Awaiting disks";
+      metric("transport").textContent = "Awaiting boot";
       timing.textContent = "Starting…";
     },
     next() {
@@ -95,6 +97,9 @@ export function createRuntimeHealth(checkSupport) {
     },
     delivery(mode) {
       metric("delivery").textContent = mode;
+    },
+    transport(mode) {
+      metric("transport").textContent = mode === "shared" ? "Shared memory" : "Messages";
     },
     ready() {
       const now = performance.now();
