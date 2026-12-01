@@ -12,13 +12,38 @@ The **RVM Linux for Web** plugin embeds this workbench directly in a conversatio
 
 To connect your own account on the web, open **ChatGPT → Plugins → + → Add custom MCP server**. Enter `https://rvm-agent-workbench.ruv.workers.dev/mcp`, select no authentication, and create and install the plugin. In a new Work chat, select it with `@`. An owner-private MCP-enabled ChatGPT Site can also provision a web app and its plugin. The [portable ZIP](chatgpt-plugin/) is a desktop distribution.
 
-The endpoint uses Streamable HTTP and exposes one tool, `open_linux_workspace`, with no arguments. Input and output in the terminal stay inside the browser workspace. The widget includes a link to the standalone terminal for hosts that cannot embed it. In a modeled chat host using the production guest, the median click-to-shell time across three fresh contexts was 2.04 seconds at 390 px using message transport, and 2.03 seconds on desktop using shared memory.
+The Streamable HTTP endpoint exposes two tools with no arguments. `open_linux_workspace` opens one Debian terminal. `open_unkernel_swarm` opens the three kernel swarm and runs a verified search. Input and output in the terminal stay inside the browser workspace. The widget includes a link to the standalone terminal for hosts that cannot embed it. In a modeled chat host using the production guest, the median click-to-shell time across three fresh contexts was 2.04 seconds at 390 px using message transport, and 2.03 seconds on desktop using shared memory.
 
 ## Workspace pages
+
+### Unkernel swarm
+
+Open the [Swarm tab](https://rvm-agent-workbench.ruv.workers.dev/#swarm) and select **Start swarm**, or ask **RVM Linux for Web** to create one in ChatGPT. The tab opens with a planned topology. Starting it boots the leader if needed and provisions two Unkernel workers. Each worker has one CPU, 256 MiB of guest RAM, and a private writable filesystem. All three kernels can read the same immutable Debian and tools images. Total configured guest RAM is 1.5 GiB with the default leader, plus browser overhead.
+
+Select **Run search** to see each shard leave the leader and return from its worker. The coordinator emits these events while the job runs. **Replay flow** plays the recorded dispatches, replies and reduction at a fixed pace. The completed job supplies the measured WireGuard byte counts. Select a kernel to inspect its identity and open its terminal. **Verification** shows the ranked results and downloadable receipt, and **Events** lists the session milestones. Swarm and Terminal control the same running guests.
+
+**Configure run** changes the seed and shard size. **Run laboratory** keeps the latest 20 verified receipts in this browser. Compare two runs to check their inputs, result hashes, durations and encrypted transfer counts. **Rerun selected** restores the recorded inputs.
+
+**Benchmark 3 runs** measures three sequential searches on the same swarm and reports each verified sample, the median and range. Worker boot and mesh setup are measured once per swarm. **Run failure drill** terminates the selected worker’s search process before dispatch. **Restart and rerun** rebuilds the mesh and verifies the saved search again.
+
+![The Swarm tab after a verified 512 vector search, showing both WireGuard links, the top five matches and three MetaHarness receipts.](swarm-workbench.webp)
+
+| Role | WireGuard address | Work |
+| --- | --- | --- |
+| Leader | `10.78.0.1` | Dispatch two search tasks, verify each shard, merge the winners and check the receipt chain |
+| Worker 1 | `10.78.0.2` | Rank the first shard |
+| Worker 2 | `10.78.0.3` | Rank the second shard |
+
+WireGuard encrypts traffic between the kernels. Browser pipes carry the encrypted UDP packets between fixed guest endpoints on the same device. The compute processes run as UID 1000. Each worker accepts a bounded vector search from the leader on its tunnel address. The swarm works without a Wisp relay, model account or provider calls.
+
+**Run search** ranks seeded 12-dimensional vectors. Choose 16 to 4,096 vectors per worker. The bundled `@metaharness/harness` verifies each worker’s best five matches against an exhaustive local reference, then checks the merged result. The run receipt includes three hash-linked records, both worker identities and measured WireGuard RX/TX deltas. This reference check intentionally repeats the computation to verify correctness.
+
+To verify isolation, run `cat /proc/sys/kernel/random/boot_id` in each swarm terminal. The three IDs should differ. **Stop swarm** removes the tunnels, closes the three role terminals and shuts down both worker kernels. Ordinary workspace terminals stay open.
 
 | Page | What you can do |
 | --- | --- |
 | [Agents](https://rvm-agent-workbench.ruv.workers.dev/#agents) | Select Codex or Claude Code. **Inspect client** reads the installed version and executable path from Debian. Launch the client with Ruflo registered over stdio. |
+| [Swarm](https://rvm-agent-workbench.ruv.workers.dev/#swarm) | Start and stop the swarm, follow shard dispatch and return, select a kernel, and inspect its verified search results. |
 | [Terminal](https://rvm-agent-workbench.ruv.workers.dev/#terminal) | Open up to eight concurrent guest shells, coding clients, and tool sessions. Each tab has its own input, scrollback, search, and transcript export. |
 | [Memory](https://rvm-agent-workbench.ruv.workers.dev/#memory) | Import, export, checkpoint and restore RVF stores. **Inspect stores** compares the guest file and the browser checkpoint by vector count, byte length and SHA256 digest. |
 | [Activity](https://rvm-agent-workbench.ruv.workers.dev/#activity) | Filter this tab’s recent events by text or source. **Export visible events** downloads only the matching records as JSON, newest first. The tab retains up to 40 events. |

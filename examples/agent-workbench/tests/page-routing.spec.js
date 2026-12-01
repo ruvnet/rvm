@@ -7,6 +7,7 @@ test("Sidebar pages keep the live shell while navigating, reloading and followin
   await expect(page.locator("#page-terminal")).toBeVisible();
   for (const [slug, title] of [
     ["agents", "Agents"],
+    ["swarm", "Swarm"],
     ["memory", "Memory"],
     ["activity", "Activity"],
     ["network", "Network"],
@@ -26,4 +27,13 @@ test("Sidebar pages keep the live shell while navigating, reloading and followin
   await expect(page.locator("#page-network")).toBeVisible();
   await page.click("#tab-operations");
   await expect(page.locator("#operations #console")).toBeVisible();
+  const tab = page.locator("#tab-swarm");
+  await page.locator("#tab-operations").press("ArrowRight");
+  await expect(tab).toBeFocused();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#page-swarm")).toBeVisible();
+  await tab.press("End");
+  await expect(page.locator("#tab-changes")).toBeFocused();
+  await page.locator("#tab-changes").press("ArrowRight");
+  await expect(page.locator("#tab-operations")).toBeFocused();
 });

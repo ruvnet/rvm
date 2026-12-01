@@ -7,6 +7,13 @@
 .workspace-page[hidden] {
   display: none;
 }
+#page-swarm {
+  display: block;
+}
+#page-swarm[hidden],
+main:has(#page-swarm:not([hidden])) .heading > .actions {
+  display: none;
+}
 .page-primary,
 .page-extra {
   display: grid;
@@ -78,5 +85,17 @@
   .workspace-page,
   #page-terminal {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 480px) {
+  .workspace-tabs {
+    gap: 3px;
+  }
+  .workspace-tabs button {
+    padding-inline: 8px;
+  }
+  .workspace-tabs .icon,
+  .workspace-tabs .tab-icon {
+    display: none;
   }
 }
