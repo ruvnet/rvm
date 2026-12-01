@@ -1,0 +1,23 @@
+{
+  "name": "rvm-agent-workbench",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "prepare:guest": "bash prepare.sh",
+    "start": "node server.mjs",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@ruvector/rvf-wasm": "0.1.13",
+    "@xterm/xterm": "6.0.0",
+    "@xterm/addon-fit": "0.11.0",
+    "unkernel": "0.3.0-261130-3ef745b",
+    "express": "5.2.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

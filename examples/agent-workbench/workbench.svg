@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="382" viewBox="0 0 920 382" role="img" aria-labelledby="title desc">
+  <title id="title">Where the RVM agent workbench runs</title>
+  <desc id="desc">Codex, Claude Code, Ruflo and the terminal share a Debian ARM64 guest inside a browser worker. The guest RVF store can be copied to a browser checkpoint. Activity records belong to the tab. A configured Wisp relay provides optional guest networking.</desc>
+  <defs>
+    <linearGradient id="backdrop" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#141e1a"/><stop offset="1" stop-color="#28352c"/>
+    </linearGradient>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <path d="M22 0H0V22" fill="none" stroke="#91aa98" stroke-opacity=".08"/>
+    </pattern>
+    <marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto-start-reverse" markerUnits="strokeWidth">
+      <path d="M0 0L6 3L0 6Z" fill="#efba69"/>
+    </marker>
+    <style>
+      text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+      .title{font-size:28px;fill:#faf9ef;font-weight:700}
+      .label{font-size:18px;fill:#edf0e7;font-weight:650}
+      .detail{font-size:15px;fill:#c6d4ca}
+      .mono{font-family:ui-monospace,"DejaVu Sans Mono",monospace;font-size:15px;fill:#b7e7ca}
+      .rule{stroke:#647469;stroke-width:1;fill:none}
+      .link{stroke:#efba69;stroke-width:2;fill:none}
+    </style>
+  </defs>
+  <rect width="920" height="382" rx="18" fill="url(#backdrop)"/>
+  <rect width="920" height="382" rx="18" fill="url(#grid)"/>
+  <text x="34" y="46" class="title">Inside the browser workbench</text>
+
+  <rect x="30" y="75" width="524" height="276" rx="15" fill="#26332b" stroke="#728c76"/>
+  <rect x="49" y="94" width="32" height="32" rx="8" fill="#bce5bd"/>
+  <g transform="translate(56 101)" fill="none" stroke="#25432e" stroke-width="1.6">
+    <rect x="3" y="3" width="12" height="12" rx="2"/><rect x="6" y="6" width="6" height="6"/>
+    <path d="M6 0v3m6-3v3M6 15v3m6-3v3M0 6h3m-3 6h3m12-6h3m-3 6h3"/>
+  </g>
+  <text x="92" y="116" class="label">Unkernel guest</text>
+  <text x="70" y="151" class="detail">Debian ARM64 in a Web Worker</text>
+  <path d="M50 169h484" class="rule"/>
+  <text x="70" y="203" class="label">Codex or Claude Code</text>
+  <text x="70" y="228" class="detail">Interactive terminal and Ruflo MCP over stdio</text>
+  <path d="M50 244h484" class="rule"/>
+  <text x="70" y="273" class="mono">~/memory.rvf</text>
+  <text x="70" y="322" class="label">Guest network</text>
+
+  <rect x="608" y="75" width="282" height="214" rx="15" fill="#1b2621" stroke="#5c7565"/>
+  <text x="629" y="114" class="label">Browser storage</text>
+  <path d="M628 132h242" class="rule"/>
+  <text x="629" y="163" class="detail">Activity stays in the open tab.</text>
+  <text x="629" y="189" class="detail">Export the filtered events to JSON.</text>
+  <path d="M628 207h242" class="rule"/>
+  <text x="629" y="239" class="label">RVF checkpoint</text>
+  <text x="629" y="266" class="detail">IndexedDB on this origin</text>
+  <path d="M551 267h54" class="link" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+
+  <rect x="608" y="302" width="282" height="49" rx="10" fill="#312d23" stroke="#9b825a"/>
+  <path d="M551 326h54" class="link" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+  <text x="629" y="333" class="label">Optional Wisp relay</text>
+</svg>

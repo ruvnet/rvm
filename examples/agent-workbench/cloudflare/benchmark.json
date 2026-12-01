@@ -1,0 +1,77 @@
+{
+  "deployment": "https://rvm-agent-workbench.ruv.workers.dev",
+  "workerVersion": "7e1a6c0c-b223-4f6b-8d43-89184c0710c3",
+  "releaseManifestSha256": "6828fbd6cde3a3d81bdfe5a14c3a16ec05f33c1877e4af9ce456a19a4e048b99",
+  "dateUtc": "2026-12-01",
+  "client": "Desktop Chromium 158.0.8127.0, managed HTTPS proxy, isolated browser per trial, same Cloudflare endpoint. CDN caches were not flushed.",
+  "workload": "Boot Debian to Ready, then execute a fresh Ruflo stdio server and verify agent_list. Disk metrics cover worker Resource Timing transfers for disk images and hot packs. No hosted model inference.",
+  "runs": [
+    {
+      "run": 1,
+      "bootMs": 1969,
+      "rufloMs": 27336,
+      "diskRequests": 217,
+      "diskBytes": 104963660,
+      "delivery": "direct"
+    },
+    {
+      "run": 2,
+      "bootMs": 1495,
+      "rufloMs": 12806,
+      "diskRequests": 4,
+      "diskBytes": 45741605,
+      "delivery": "packed"
+    },
+    {
+      "run": 3,
+      "bootMs": 1598,
+      "rufloMs": 13242,
+      "diskRequests": 4,
+      "diskBytes": 45741605,
+      "delivery": "packed"
+    },
+    {
+      "run": 4,
+      "bootMs": 1704,
+      "rufloMs": 29587,
+      "diskRequests": 217,
+      "diskBytes": 104963660,
+      "delivery": "direct"
+    },
+    {
+      "run": 5,
+      "bootMs": 2716,
+      "rufloMs": 27739,
+      "diskRequests": 217,
+      "diskBytes": 104963660,
+      "delivery": "direct"
+    },
+    {
+      "run": 6,
+      "bootMs": 1417,
+      "rufloMs": 11988,
+      "diskRequests": 4,
+      "diskBytes": 45741605,
+      "delivery": "packed"
+    }
+  ],
+  "medians": {
+    "direct": {
+      "bootMs": 1969,
+      "rufloMs": 27739,
+      "diskRequests": 217,
+      "diskBytes": 104963660
+    },
+    "packed": {
+      "bootMs": 1495,
+      "rufloMs": 12806,
+      "diskRequests": 4,
+      "diskBytes": 45741605
+    }
+  },
+  "productionE2E": {
+    "passed": 5,
+    "totalMinutesRounded": 2.3,
+    "modelResponses": "Local Messages API fixture; real Claude client, Ruflo MCP server and guest filesystem."
+  }
+}

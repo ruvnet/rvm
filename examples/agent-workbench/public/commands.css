@@ -1,0 +1,86 @@
+.command-dialog {
+  width: min(500px, calc(100% - 32px));
+  max-height: 75vh;
+  padding: 16px;
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 24px 80px #10111955;
+}
+.command-dialog::backdrop {
+  background: #11172277;
+  backdrop-filter: blur(3px);
+}
+.command-dialog form,
+.runner-bar,
+.command-list button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.command-dialog form {
+  justify-content: space-between;
+  margin-bottom: 12px;
+  font-weight: 700;
+}
+.command-dialog input {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font: inherit;
+  color: inherit;
+  background: var(--card);
+}
+.command-list {
+  display: grid;
+  gap: 3px;
+  max-height: 45vh;
+  overflow: auto;
+  margin-top: 8px;
+}
+.command-list button {
+  justify-content: space-between;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  border: 1px solid transparent;
+}
+.command-list button:focus-visible,
+.command-list button:hover:enabled {
+  background: var(--accent);
+}
+.command-list small,
+.runner-bar strong {
+  font-size: 12px;
+}
+#code-runner {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.runner-bar {
+  flex-wrap: wrap;
+}
+.runner-bar strong {
+  margin-right: auto;
+}
+#run-result {
+  display: block;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+}
+#run-result:not(:empty) {
+  margin-top: 10px;
+}
+#run-output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 16rem;
+  overflow: auto;
+  background: #181a1c;
+  color: #e3e8e4;
+  padding: 12px;
+  border-radius: 6px;
+}
