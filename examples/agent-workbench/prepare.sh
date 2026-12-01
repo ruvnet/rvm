@@ -15,10 +15,12 @@ pack() {
 pack node-linux-arm64@22.16.0
 pack @openai/codex@0.172.0-linux-arm64
 pack @anthropic-ai/claude-code-linux-arm64@2.1.333
+pack @github/copilot-linux-arm64@1.0.112
 (cd .cache/packs && sha256sum -c ../../guest/archives.sha256)
 tar xzf .cache/packs/node-linux-arm64-22.16.0.tgz -C "$stage/bin" --strip-components=2 package/bin/node
 tar xzf .cache/packs/openai-codex-0.172.0-linux-arm64.tgz -C "$stage/codex" --strip-components=3 package/vendor/aarch64-unknown-linux-musl
 tar xzf .cache/packs/anthropic-ai-claude-code-linux-arm64-2.1.333.tgz -C "$stage/bin" --strip-components=1 package/claude
+tar xzf .cache/packs/github-copilot-linux-arm64-1.0.112.tgz -C "$stage/bin" --strip-components=1 package/copilot
 ln -s ../codex/bin/codex "$stage/bin/codex"
 ln -s ../node_modules/ruflo/bin/ruflo.js "$stage/bin/ruflo"
 cp probe.mjs "$stage/"

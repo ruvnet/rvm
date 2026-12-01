@@ -11,6 +11,22 @@ app.use((_req, res, next) => {
   });
   next();
 });
+// Same framing rule as the Worker: only EMBED_ORIGIN may frame the HTML pages.
+const parent = process.env.EMBED_ORIGIN
+  ? new URL(process.env.EMBED_ORIGIN).origin
+  : "";
+const pages = new Set(["/", "/index.html", "/bridge", "/bridge.html"]);
+app.use((req, res, next) => {
+  if (pages.has(req.path)) {
+    res.set(
+      "Content-Security-Policy",
+      "frame-ancestors 'self'" + (parent ? " " + parent : ""),
+    );
+    if (parent) res.set("Cross-Origin-Resource-Policy", "cross-origin");
+  }
+  next();
+});
+app.get("/bridge", (_req, res) => res.sendFile(here("./public/bridge.html")));
 app.use(
   "/images",
   express.static(here("./.cache/images"), {

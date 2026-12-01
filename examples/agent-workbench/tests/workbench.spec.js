@@ -67,6 +67,7 @@ test("Debian PTY, binary RVF round trip, Ruflo discovery and actual tool call", 
 for (const [agent, label] of [
   ["codex", "OpenAI Codex"],
   ["claude", "Claude Code"],
+  ["copilot", "GitHub Copilot"],
 ]) {
   test(
     label + " registers Ruflo and opens an interactive guest terminal",

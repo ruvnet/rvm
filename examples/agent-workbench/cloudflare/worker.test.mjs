@@ -12,6 +12,7 @@ const manifest = {
   "/acceleration.js": ["sw", 33],
   "/index.html": ["page", 100],
   "/embed.html": ["embed", 125],
+  "/bridge.html": ["bridge", 90],
 };
 const source = (
   await readFile(new URL("./worker.mjs", import.meta.url), "utf8")
@@ -56,7 +57,7 @@ test("current and archived browser imports keep their release on a custom origin
 });
 
 test("root and embed stay isolated and the pinned accelerator can control root", async () => {
-  for (const route of ["/", "/embed"]) {
+  for (const route of ["/", "/embed", "/bridge"]) {
     const response = await head(route);
     assert.equal(response.status, 200);
     assert.equal(

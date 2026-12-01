@@ -32,7 +32,7 @@ Open http://127.0.0.1:4173 in a browser with WebAssembly JSPI and shared memory 
 
 **Test Ruflo MCP** starts Ruflo over stdio, completes initialization, discovers tools and invokes its agent list tool. Later clicks reuse that guest process and issue a fresh MCP request. The terminal shows each response and request ID. Stopping the workspace ends the session.
 
-**Launch agent** registers the guest Ruflo executable with the selected CLI and attaches an interactive PTY. For a live provider session, enter your trusted Wisp WebSocket endpoint before boot, then authenticate in the guest terminal. A blank endpoint keeps the guest offline. Model calls use the provider account. Agent approvals and sandbox settings retain their CLI defaults.
+**Launch agent** registers the guest Ruflo executable with the selected CLI (Codex, Claude Code or GitHub Copilot CLI; Copilot reads it from `~/.copilot/mcp-config.json`) and attaches an interactive PTY. For a live provider session, enter your trusted Wisp WebSocket endpoint before boot, then authenticate in the guest terminal. A blank endpoint keeps the guest offline. Model calls use the provider account. Agent approvals and sandbox settings retain their CLI defaults.
 
 **RVF memory** imports a vector store into the guest user's home as `memory.rvf`. **Export guest RVF** reads the guest file back, validates it using RuVector's WASM store reader and downloads the bytes. The file limit is 16 MiB. **Checkpoint RVF** saves the verified bytes in IndexedDB and restores them on the next boot at the same origin. **Forget checkpoint** removes that copy. Other guest changes and logins are ephemeral.
 
@@ -46,3 +46,11 @@ npm test
 Set `CHROMIUM_PATH` to use an existing compatible Chromium. The test uses the prepared images, a real browser worker, an actual RVF fixture and the packaged Ruflo process. A second test drives the real Claude CLI from the visible terminal using a deterministic Messages API fixture inside the guest. It checks the returned MCP payload against the file written by Claude. For live provider acceptance, launch a client, authenticate and ask it to call Ruflo's agent list tool and write the result into `agents.json`. Inspect the tool call and read the file in the guest shell. This last step requires a reachable provider and an authorized account.
 
 The tool disk is roughly 2 GB on the host. The browser reads it on demand using HTTP ranges. The guest requests 1 GiB of memory. These tests target desktop Chromium.
+
+## Embed bridge
+
+`/bridge` is a headless page for another origin to drive a full guest terminal over `postMessage` (contract `rvm.guest.v1`). It has no UI, boots the same guest as the studio, and is always offline. It answers only its direct parent: the origin of `location.ancestorOrigins[0]` (Chromium) must match `event.origin`, `event.source` must be `window.parent`, replies go to that exact origin, and a top-level page ignores and sends nothing. No credentials cross the bridge.
+
+Parent to bridge (every message has `v:1`): `boot {cols 20..400, rows 5..200}`, `launch {agent: shell|claude|codex|copilot|ruflo}`, `input {data <= 65536 chars}`, `resize {cols, rows}`, `stop`, `ping`. Bridge to parent: `hello {isolated, supported, reason?}` (on load and on ping), `state {state: idle|booting|ready|launching|stopped|error, agent?, detail?}`, `output {data: ArrayBuffer}` (transferred) and `exit {agent, status}`. `launch` works repeatedly after `boot`: a new agent replaces the current one, and when an agent exits the shell is restored. Input is rate limited and invalid messages are ignored.
+
+Frame it with `allow="cross-origin-isolated"` from a parent served with COOP `same-origin` and COEP `require-corp`. The Worker only lets other origins frame HTML when `EMBED_ORIGIN` is set to that parent (for example `https://pro.cognitum.one`); locally set the same variable for `server.mjs`. Tests: `npx playwright test tests/bridge.spec.js`.

@@ -36,7 +36,9 @@ export default {
         ? "/index.html"
         : url.pathname === "/embed"
           ? "/embed.html"
-          : url.pathname;
+          : url.pathname === "/bridge"
+            ? "/bridge.html"
+            : url.pathname;
     const pinned = /^\/ui\/([0-9a-f]{64})(\/.+)$/.exec(path);
     let manifest = assets,
       route = path;
@@ -74,7 +76,8 @@ export default {
       );
       if (parent) headers.set("Cross-Origin-Resource-Policy", "cross-origin");
     }
-    if (route === "/acceleration.js") headers.set("Service-Worker-Allowed", "/");
+    if (route === "/acceleration.js")
+      headers.set("Service-Worker-Allowed", "/");
     headers.set("ETag", tag);
     headers.set("Accept-Ranges", "bytes");
     headers.set(

@@ -27,5 +27,6 @@ export default defineConfig({
         command: "node server.mjs",
         url: "http://127.0.0.1:4173",
         reuseExistingServer: false,
+        env: { ...process.env, EMBED_ORIGIN: "http://127.0.0.1:4174" },
       },
 });
