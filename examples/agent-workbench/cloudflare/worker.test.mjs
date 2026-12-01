@@ -49,6 +49,15 @@ function head(path, headers = {}) {
   );
 }
 
+test("Swarm has a direct URL and the Copilot bridge keeps its original entry points", async () => {
+  const response = await head("/swarm");
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("location"), "https://console.example.org/?view=swarm#swarm");
+  for (const path of ["/bridge", "/bridge.js", "/copilot"])
+    assert.equal((await head(path)).status, 200);
+  assert.equal((await head("/ui/" + previous + "/copilot.html")).status, 404);
+});
+
 test("current and archived browser imports keep their release on a custom origin", async () => {
   for (const [id, digest] of [
     [active, "new"],

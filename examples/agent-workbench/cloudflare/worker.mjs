@@ -1,4 +1,5 @@
 import assets from "./assets.json";
+import { bridgeAssets } from "./bridge-release.mjs";
 import { handleLinuxMcp } from "./embedded-linux.mjs";
 import { frameAncestors } from "./plugin-frame.mjs";
 const isolation = {
@@ -36,12 +37,19 @@ export default {
         status: 405,
         headers: { Allow: "GET, HEAD", ...isolation },
       });
+    if (url.pathname === "/swarm" || url.pathname === "/swarm/") {
+      url.pathname = "/";
+      url.searchParams.set("view", "swarm");
+      url.hash = "swarm";
+      return Response.redirect(url.toString(), 302);
+    }
     const path =
       url.pathname === "/" || pluginFrame
         ? "/index.html"
         : url.pathname === "/embed"
           ? "/embed.html"
-          : url.pathname;
+          : url.pathname === "/bridge" ? "/bridge.html"
+          : url.pathname === "/copilot" ? "/copilot.html" : url.pathname;
     const pinned = /^\/ui\/([0-9a-f]{64})(\/.+)$/.exec(path);
     let manifest = assets,
       route = path;
@@ -65,7 +73,8 @@ export default {
         return new Response("Not found", { status: 404, headers: isolation });
       }
     }
-    const asset = Object.hasOwn(manifest, route) ? manifest[route] : null;
+    const asset = Object.hasOwn(manifest, route) ? manifest[route] :
+      !pinned && Object.hasOwn(bridgeAssets, route) ? bridgeAssets[route] : null;
     if (!asset)
       return new Response("Not found", { status: 404, headers: isolation });
     const [digest, size, source] = asset;
