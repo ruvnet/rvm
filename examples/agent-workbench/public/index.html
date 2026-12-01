@@ -3,9 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>RVM · Agent operations</title>
+    <title>RVM · Agent workbench</title>
     <link rel="stylesheet" href="/terminal/css/xterm.css" />
-    <link rel="stylesheet" href="/style.css?editor=1" />
+    <link rel="stylesheet" href="/style.css?workspace=2" />
+    <link rel="stylesheet" href="/commands.css" />
   </head>
   <body>
     <a class="skip" href="#overview">Skip to workspace</a>
@@ -39,7 +40,7 @@
           <path d="M12 8 7.26 5.15" />
           <path d="m12 8 4.74-2.85" />
           <path d="M12 13.5V8" /></svg
-        ><strong>RVM</strong><span>Console</span>
+        ><strong>RVM</strong><span>Studio</span>
       </div>
       <div class="rail-label">Workspace</div>
       <nav aria-label="Workspace">
@@ -188,33 +189,39 @@
             <rect width="18" height="18" x="3" y="3" rx="2" />
             <path d="M3 9h18" />
           </svg>
-          Workspace <span>/</span> <b>Overview</b>
+          <span class="crumb-root">Workspace</span>
+          <span class="crumb-slash">/</span> <b>Overview</b>
         </div>
-        <a
-          class="source"
-          href="https://github.com/ruvnet/rvm"
-          target="_blank"
-          rel="noreferrer"
-          >Repository
-          <svg
-            class="icon"
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M7 7h10v10" />
-            <path d="M7 17 17 7" /></svg
-        ></a>
+        <div class="header-actions">
+          <button id="commands" type="button">
+            Commands <kbd>⌘ / Ctrl K</kbd>
+          </button>
+          <a
+            class="source"
+            href="https://github.com/ruvnet/rvm"
+            target="_blank"
+            rel="noreferrer"
+            >Repository
+            <svg
+              class="icon"
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M7 7h10v10" />
+              <path d="M7 17 17 7" /></svg
+          ></a>
+        </div>
       </header>
       <main id="overview">
         <div class="heading">
           <div>
-            <h1>Agent operations</h1>
-            <p>Manage your coding agents, runtime and portable memory.</p>
+            <h1>Agent workbench</h1>
+            <p>Your Linux environment for coding with agents.</p>
           </div>
           <div class="actions">
             <button id="stop" disabled>
@@ -255,7 +262,7 @@
             aria-controls="operations"
             aria-selected="true"
           >
-            Operations
+            <span class="tab-icon" aria-hidden="true">▦</span> Operations
           </button>
           <button
             id="tab-editor"
@@ -264,7 +271,8 @@
             aria-selected="false"
             tabindex="-1"
           >
-            Code editor
+            <span class="tab-icon" aria-hidden="true">&lt;/&gt;</span> Code
+            editor
           </button>
           <button
             id="tab-changes"
@@ -273,7 +281,7 @@
             aria-selected="false"
             tabindex="-1"
           >
-            Changes
+            <span class="tab-icon" aria-hidden="true">±</span> Changes
           </button>
         </div>
         <div role="tabpanel" id="operations" aria-labelledby="tab-operations">
@@ -307,49 +315,39 @@
                 </svg>
               </div>
               <div>
-                <small>Workspace runtime</small>
-                <h2>Debian Linux</h2>
+                <small>Browser runtime</small>
+                <h2>Unkernel</h2>
               </div>
               <output id="state" role="status">Stopped</output>
             </div>
+            <p class="runtime-hint">
+              <span class="hint-idle"
+                >Boot to open a Debian shell and connect a coding agent.</span
+              ><span class="hint-booting"
+                >Starting Debian in a dedicated browser worker.</span
+              ><span class="hint-ready"
+                >Open the editor to work with files, or launch an agent
+                below.</span
+              >
+            </p>
+            <button type="button" id="try-example">
+              Try guest example <span aria-hidden="true">↗</span>
+            </button>
             <div class="runtime-detail">
-              <div><small>Architecture</small><strong>ARM64</strong></div>
+              <div>
+                <small>Guest system</small><strong>Debian ARM64</strong>
+              </div>
               <div><small>Guest memory</small><strong>1 GiB</strong></div>
               <div><small>Execution</small><strong>Web Worker</strong></div>
             </div>
             <div class="chip-art" aria-hidden="true">
-              <div></div>
-              <div></div>
-              <div></div>
-              <div>
-                <svg
-                  class="icon"
-                  aria-hidden="true"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path d="M12 20v2" />
-                  <path d="M12 2v2" />
-                  <path d="M17 20v2" />
-                  <path d="M17 2v2" />
-                  <path d="M2 12h2" />
-                  <path d="M2 17h2" />
-                  <path d="M2 7h2" />
-                  <path d="M20 12h2" />
-                  <path d="M20 17h2" />
-                  <path d="M20 7h2" />
-                  <path d="M7 20v2" />
-                  <path d="M7 2v2" />
-                  <rect x="4" y="4" width="16" height="16" rx="2" />
-                  <rect x="8" y="8" width="8" height="8" rx="1" />
-                </svg>
-              </div>
+              <div class="die-base"></div>
+              <div class="die-pins"></div>
+              <div class="die-core"><i></i><i></i><i></i><i></i></div>
+              <div class="die-lid"><b>RVM</b></div>
             </div>
           </section>
+          <div id="runtime-health"></div>
           <div class="columns">
             <div class="stack">
               <section class="card" id="agents">
@@ -372,7 +370,7 @@
                       <path d="M15 13v2" />
                       <path d="M9 13v2" />
                     </svg>
-                    <h2>Agent manager</h2>
+                    <h2>Coding agents</h2>
                   </div>
                   <span class="badge">2 clients</span>
                 </div>
@@ -703,6 +701,7 @@
             <label class="sr" for="source-code">File contents</label
             ><textarea
               id="source-code"
+              placeholder="Write code or open a guest file…"
               wrap="off"
               spellcheck="false"
               autocapitalize="off"
@@ -714,21 +713,36 @@
               ><button id="find-code">Find in file</button
               ><button id="write-file" class="primary">Save to guest</button>
             </div>
+            <div id="code-runner"></div>
             <form id="agent-form">
-              <label for="instruction"
-                >Ask an agent about this file or selection</label
-              >
-              <div class="ask-row">
+              <label for="instruction" class="ask-title">Agent task</label>
+              <div class="task-selectors">
+                <label for="task-intent">Task</label
+                ><select id="task-intent">
+                  <option value="ask">Ask a question</option>
+                  <option value="plan">Plan a change</option>
+                  <option value="review">Review code</option>
+                  <option value="test">Design tests</option></select
+                ><label for="editor-agent">Agent</label>
                 <select id="editor-agent" aria-label="Editor agent">
                   <option value="codex">Codex</option>
-                  <option value="claude">Claude Code</option></select
-                ><input
+                  <option value="claude">Claude Code</option>
+                </select>
+              </div>
+              <span id="task-context"></span>
+              <div class="ask-row">
+                <input
                   required
                   id="instruction"
                   maxlength="4000"
-                  placeholder="Explain this selection…"
+                  placeholder="Describe your task…"
                 /><button class="primary">Ask in terminal</button>
               </div>
+              <details id="task-preview">
+                <summary>Preview request</summary>
+                <pre id="task-prompt"></pre>
+              </details>
+              <output id="task-handoff" role="status"></output>
             </form>
           </div>
         </section>
@@ -748,6 +762,6 @@
         <output id="notice" role="status"></output>
       </main>
     </div>
-    <script type="module" src="/app.js?editor=1"></script>
+    <script type="module" src="/app.js?workspace=2"></script>
   </body>
 </html>

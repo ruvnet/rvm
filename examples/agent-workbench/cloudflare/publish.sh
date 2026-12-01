@@ -14,4 +14,9 @@ while IFS=$'\t' read -r sha file; do
     aws --endpoint-url "$endpoint" s3 cp "$file" "s3://rvm-agent-workbench/objects/$sha" --only-show-errors
   fi
 done < <(node --input-type=module -e 'import fs from "node:fs"; for (const [sha,file] of Object.entries(JSON.parse(fs.readFileSync(".cache/edge/files.json")))) console.log(sha+"\t"+file)')
+# Keep the release index so open tabs can resolve their modules after an update.
+node --input-type=module -e 'import fs from "node:fs";for(const [key,file] of Object.entries(JSON.parse(fs.readFileSync(".cache/edge/ui-upload.json")))) if(key.startsWith("ui-releases/")) console.log(key+"\t"+file)' |
+  while IFS=$'\t' read -r key file; do
+    aws --endpoint-url "$endpoint" s3 cp "$file" "s3://rvm-agent-workbench/$key" --only-show-errors
+  done
 npx --yes wrangler@4.169.1 deploy --config cloudflare/wrangler.jsonc

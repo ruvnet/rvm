@@ -1,3 +1,4 @@
+import { initCommands } from "./commands.js";
 const byId = (id) => document.getElementById(id);
 let calls = 0;
 const state = byId("state");
@@ -71,3 +72,5 @@ export function recordCall(ms) {
   byId("latency").textContent =
     ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms";
 }
+
+initCommands();

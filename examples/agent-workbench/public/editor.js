@@ -1,3 +1,4 @@
+import { initRunner } from "./runner.js";
 const el = (id) => document.getElementById(id);
 const namePattern = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,95}$/;
 const limit = 64 * 1024;
@@ -51,6 +52,53 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
     el("cursor").textContent =
       "Ln " + lines.length + ", Col " + (lines.at(-1).length + 1);
   }
+  const intents = {
+    ask: "",
+    plan: "Create an implementation plan. Identify the affected code and how to verify the result. Wait for approval before editing.",
+    review:
+      "Review the code. Prioritize concrete bugs and missing tests, cite the relevant lines and explain the impact.",
+    test: "Propose focused tests for the requested behavior. Include an edge case, expected results and the command to run them.",
+  };
+  function agentRequest() {
+    const { selectionStart: start, selectionEnd: end, value } = area;
+    const selected = start !== end;
+    const content = selected ? value.slice(start, end) : value;
+    const firstLine = selected ? value.slice(0, start).split("\n").length : 1;
+    const lastLine =
+      firstLine + (content.replace(/\n$/, "").split("\n").length - 1);
+    const range = selected
+      ? " · lines " + firstLine + "–" + lastLine
+      : " · full file";
+    const path = "~/workspace/" + active;
+    const bytes = encoder.encode(content).length;
+    const instruction = el("instruction").value.trim();
+    const guidance = intents[el("task-intent").value] || "";
+    const prompt = [
+      guidance,
+      instruction,
+      "File: " + path + range,
+      "Editor context:\n" + content,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return {
+      prompt,
+      bytes,
+      context: active + range + " · " + bytes.toLocaleString() + " bytes",
+    };
+  }
+  function previewRequest() {
+    const req = agentRequest();
+    el("task-context").textContent = req.context;
+    if (el("task-preview").open) el("task-prompt").textContent = req.prompt;
+  }
+  for (const [id, event] of [
+    ["task-preview", "toggle"],
+    ["instruction", "input"],
+    ["task-intent", "change"],
+  ]) {
+    el(id).addEventListener(event, previewRequest);
+  }
   function drawTabs() {
     el("file-tabs").replaceChildren(
       ...Array.from(docs, ([name, d]) => {
@@ -68,6 +116,7 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
     drawTabs();
     cursor();
     persist();
+    previewRequest();
   }
   function changes() {
     const d = docs.get(active),
@@ -107,7 +156,19 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
       }
     }
   }
-  function switchView(id) {
+  const navLinks = [...document.querySelectorAll("nav a[href^='#']")];
+  function showLocation() {
+    const hash = location.hash;
+    const id =
+      hash === "#editor" || hash === "#changes" ? hash.slice(1) : "operations";
+    const link =
+      id === "operations"
+        ? navLinks.find((a) => a.hash === hash) || navLinks[0]
+        : undefined;
+    for (const a of navLinks) {
+      if (a === link) a.setAttribute("aria-current", "location");
+      else a.removeAttribute("aria-current");
+    }
     view = id;
     for (const t of tabs) {
       const on = t.getAttribute("aria-controls") === id;
@@ -125,8 +186,18 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
         document.querySelector("nav [aria-current]")?.textContent.trim() ||
         "Overview";
   }
+  function navigate(id) {
+    const hash = id === "operations" ? "#overview" : "#" + id;
+    if (location.hash !== hash) history.pushState(null, "", hash);
+    showLocation();
+  }
+  window.addEventListener("hashchange", () => {
+    showLocation();
+    const destination = navLinks.find((link) => link.hash === location.hash);
+    if (destination) el(location.hash.slice(1))?.scrollIntoView();
+  });
   tabs.forEach((t, i) => {
-    t.onclick = () => switchView(t.getAttribute("aria-controls"));
+    t.onclick = () => navigate(t.getAttribute("aria-controls"));
     t.onkeydown = (e) => {
       let j = {
         ArrowLeft: (i + 2) % 3,
@@ -140,13 +211,8 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
       tabs[j].focus();
     };
   });
-  document
-    .querySelectorAll("nav a")
-    .forEach((a) =>
-      a.addEventListener("click", () => switchView("operations")),
-    );
   el("back-editor").onclick = () => {
-    switchView("editor");
+    navigate("editor");
     area.focus();
   };
   area.oninput = () => {
@@ -155,7 +221,14 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
     cursor();
     persist();
   };
-  area.onselect = area.onkeyup = area.onclick = cursor;
+  area.onselect =
+    area.onkeyup =
+    area.onclick =
+      () => {
+        cursor();
+        previewRequest();
+      };
+  area.addEventListener("input", previewRequest);
   const shell = (script, args = [], options = {}) =>
     run("/bin/sh", ["-ec", directory + script, "editor", ...args], options);
   function task(fn) {
@@ -306,22 +379,50 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
     e.preventDefault();
     const instruction = el("instruction").value.trim();
     if (!instruction) return;
-    const snippet =
-      area.value.slice(area.selectionStart, area.selectionEnd) || area.value;
-    if (encoder.encode(snippet).length > 16384) {
-      status("Select up to 16 KiB for agent context.");
+    const { prompt, bytes, context } = agentRequest();
+    const handoff = el("task-handoff");
+    const agent = el("editor-agent").value;
+    const label = agent === "claude" ? "Claude Code" : "Codex";
+    function report(state, message) {
+      handoff.dataset.state = state;
+      handoff.textContent = message;
+    }
+    if (bytes > 16384) {
+      report("blocked", "Select up to 16 KiB of code before sending.");
       return;
     }
-    const prompt =
-      instruction +
-      "\n\nFile: ~/workspace/" +
-      active +
-      "\nEditor context:\n" +
-      snippet;
+    if (!ready()) {
+      report(
+        "blocked",
+        "Boot the workspace and wait for its terminal before sending.",
+      );
+      return;
+    }
     task(async (current) => {
-      switchView("operations");
-      await launchAgent(el("editor-agent").value, ["--", prompt]);
-      if (current()) el("console").scrollIntoView({ block: "center" });
+      report("starting", "Opening " + label + " with " + context);
+      const submit = el("agent-form").querySelector(
+        'button[type="submit"],.ask-row button',
+      );
+      submit.disabled = true;
+      try {
+        await launchAgent(agent, ["--", prompt]);
+        if (!current()) {
+          report("interrupted", "The workspace stopped during this handoff.");
+          return;
+        }
+        report("connected", "Sent to the " + label + " terminal · " + context);
+        navigate("console");
+        el("console").scrollIntoView({ block: "center" });
+      } catch (e) {
+        report(
+          current() ? "failed" : "interrupted",
+          current()
+            ? label + " could not connect. " + e.message
+            : "The workspace stopped during this handoff.",
+        );
+      } finally {
+        submit.disabled = false;
+      }
     });
   };
   document.addEventListener("keydown", (e) => {
@@ -332,6 +433,19 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
       el(cmd).click();
     }
   });
+  initRunner({
+    getDocument: () => ({ name: active, text: docs.get(active).text }),
+    task,
+    run,
+    openExample(text) {
+      const name = "hello.mjs";
+      if (!docs.has(name)) {
+        add(name, "", false);
+        docs.get(name).text = text;
+      }
+      select(name);
+    },
+  });
   select(active);
-  switchView(view);
+  showLocation();
 }

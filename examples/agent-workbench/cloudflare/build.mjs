@@ -7,9 +7,33 @@ import { gzipSync } from "node:zlib";
 const root = path.resolve(import.meta.dirname, "..");
 const output = path.join(root, ".cache/edge");
 await fs.mkdir(output, { recursive: true });
-const assets = {},
-  files = {};
+const uiOnly = process.argv[2] === "--ui-only";
+const manifestFile = path.join(import.meta.dirname, "assets.json");
+const filesFile = path.join(output, "files.json");
+const previousAssets = uiOnly
+  ? JSON.parse(await fs.readFile(manifestFile))
+  : {};
+const assets = Object.fromEntries(
+  Object.entries(previousAssets).filter(([url]) =>
+    /^\/(?:images|hot|kernel|terminal|fit|rvf)\//.test(url),
+  ),
+);
+const files = uiOnly ? JSON.parse(await fs.readFile(filesFile)) : {};
+const uploads = {};
+const uiObjects = path.join(output, "ui-objects");
+await fs.mkdir(uiObjects, { recursive: true });
+
 async function add(url, file) {
+  if (!/^\/(?:images|hot|kernel|terminal|fit|rvf)\//.test(url)) {
+    // Keep upload bytes stable even if a local source file changes after build.
+    const bytes = await fs.readFile(file);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const snapshot = path.join(uiObjects, digest);
+    await fs.writeFile(snapshot, bytes);
+    assets[url] = [digest, bytes.byteLength];
+    files[digest] = snapshot;
+    return digest;
+  }
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   const digest = hash.digest("hex");
@@ -26,7 +50,19 @@ async function walk(dir, pathname, filter = () => true) {
   }
 }
 await walk(path.join(root, "public"), "");
+for (const [route, [digest]] of Object.entries(assets)) {
+  if (
+    route !== "/index.html" &&
+    !/^\/(?:images|hot|kernel|terminal|fit|rvf)\//.test(route)
+  ) {
+    uploads["objects/" + digest] = files[digest];
+  }
+}
 await add("/embed.html", path.join(import.meta.dirname, "embed.html"));
+if (uiOnly) {
+  await buildUI();
+  process.exit(0);
+}
 await walk(path.join(root, "node_modules/unkernel/dist"), "/kernel", (s) =>
   /\.(wasm|mjs)$/.test(s),
 );
@@ -130,24 +166,79 @@ const configFile = path.join(output, "hot.json"),
   configUrl = "/hot/" + id + ".json";
 await fs.writeFile(configFile, json);
 await add(configUrl, configFile);
-const html = (
-  await fs.readFile(path.join(root, "public/index.html"), "utf8")
-).replace(
-  "</head>",
-  '<meta name="rvm-release" content="' + configUrl + '"></head>',
-);
-const htmlFile = path.join(output, "index.html");
-await fs.writeFile(htmlFile, html);
-await add("/index.html", htmlFile);
-await fs.writeFile(
-  path.join(import.meta.dirname, "assets.json"),
-  JSON.stringify(assets),
-);
-await fs.writeFile(path.join(output, "files.json"), JSON.stringify(files));
-console.log(
-  "Built",
-  Object.keys(assets).length,
-  "routes and",
-  Object.keys(config.packs).length,
-  "compressed packs.",
-);
+
+await buildUI();
+
+async function buildUI() {
+  const configFilePath = path.join(output, "hot.json");
+  const configDigest = createHash("sha256")
+    .update(await fs.readFile(configFilePath))
+    .digest("hex");
+  const releaseUrl = "/hot/" + configDigest + ".json";
+  if (assets[releaseUrl]?.[0] !== configDigest)
+    throw Error("Guest delivery manifest mismatch");
+
+  // All relative ES imports resolve within this release directory. The import
+  // map also pins the app's absolute package imports to the same snapshot.
+  const ui = Object.fromEntries(
+    Object.entries(assets)
+      .filter(
+        ([url]) => !/^\/(?:images|hot)\//.test(url) && !url.endsWith(".html"),
+      )
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+  const uiJson = JSON.stringify(ui);
+  const uiId = createHash("sha256").update(uiJson).digest("hex");
+  const prefix = "/ui/" + uiId;
+  const indexFile = path.join(output, "ui-" + uiId + ".json");
+  await fs.writeFile(indexFile, uiJson);
+  await add(prefix + ".json", indexFile);
+  uploads["ui-releases/" + uiId + ".json"] = indexFile;
+  uploads["objects/" + uiId] = indexFile;
+  const imports = Object.fromEntries(
+    ["kernel", "terminal", "fit", "rvf"].map((dir) => [
+      "/" + dir + "/",
+      prefix + "/" + dir + "/",
+    ]),
+  );
+  const html = (await fs.readFile(path.join(root, "public/index.html"), "utf8"))
+    .replace(
+      /\b(src|href)="(\/[^"?#]*)(?:\?[^"]*)?"/g,
+      (original, attr, url) =>
+        Object.hasOwn(ui, url) ? attr + '="' + prefix + url + '"' : original,
+    )
+    .replace(
+      "</head>",
+      '<meta name="rvm-release" content="' +
+        releaseUrl +
+        '">' +
+        '<script type="importmap">' +
+        JSON.stringify({ imports }) +
+        "</script></head>",
+    );
+  const htmlFile = path.join(output, "index.html");
+  await fs.writeFile(htmlFile, html);
+  await add("/index.html", htmlFile);
+  for (const route of ["/embed.html", "/index.html"]) {
+    const [digest] = assets[route];
+    uploads["objects/" + digest] = files[digest];
+  }
+  const currentDigests = new Set(
+    Object.values(assets).map(([digest]) => digest),
+  );
+  for (const digest of Object.keys(files))
+    if (!currentDigests.has(digest)) delete files[digest];
+  await fs.writeFile(manifestFile, JSON.stringify(assets));
+  await fs.writeFile(filesFile, JSON.stringify(files));
+  await fs.writeFile(
+    path.join(output, "ui-upload.json"),
+    JSON.stringify(uploads),
+  );
+  console.log(
+    "UI release",
+    uiId,
+    "with",
+    Object.keys(ui).length,
+    "browser assets.",
+  );
+}

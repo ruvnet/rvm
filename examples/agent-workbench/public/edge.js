@@ -1,16 +1,23 @@
 export async function disksForBoot() {
   const release = document.querySelector("meta[name=rvm-release]")?.content;
   if (!release)
-    return { debian: "/images/debian.erofs", tools: "/images/tools.erofs" };
+    return {
+      debian: "/images/debian.erofs",
+      tools: "/images/tools.erofs",
+      delivery: "Local disk images",
+    };
   const res = await fetch(release);
   if (!res.ok) throw Error("Release manifest unavailable");
   const cfg = await res.json(),
     direct = new URLSearchParams(location.search).get("delivery") === "direct";
+  let accelerated = false;
   if (!direct && navigator.serviceWorker) {
     try {
-      await navigator.serviceWorker.register(
-        "/acceleration.js?release=" + encodeURIComponent(release),
-      );
+      const script = new URL("./acceleration.js", import.meta.url);
+      script.searchParams.set("release", release);
+      const registration = await navigator.serviceWorker.register(script, {
+        scope: "/",
+      });
       const active = await Promise.race([
         navigator.serviceWorker.ready,
         new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
@@ -31,13 +38,19 @@ export async function disksForBoot() {
             once: true,
           });
         });
+      const controller = navigator.serviceWorker.controller;
+      accelerated =
+        !!controller &&
+        controller === registration.active &&
+        controller.scriptURL === script.href;
     } catch {
       /* Unaccelerated reads use the same immutable images. */
     }
   }
-  const suffix = direct ? "?direct=1" : "";
+  const suffix = accelerated ? "" : "?direct=1";
   return {
     debian: cfg.disks.debian.url + suffix,
     tools: cfg.disks.tools.url + suffix,
+    delivery: accelerated ? "Packed reads available" : "Direct range reads",
   };
 }

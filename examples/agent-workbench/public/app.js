@@ -1,3 +1,4 @@
+import { createRuntimeHealth } from "./runtime-health.js";
 import { initEditor } from "./editor.js";
 import { recordCall, setTerminal } from "./dashboard.js";
 import { openRuflo } from "./ruflo.js";
@@ -21,6 +22,8 @@ const terminal = new Terminal({
 const fit = new FitAddon();
 terminal.loadAddon(fit);
 terminal.open(el("terminal"));
+const health = createRuntimeHealth(checkSupport);
+let booting = false;
 let ruflo;
 let vm,
   pty,
@@ -37,7 +40,7 @@ new ResizeObserver(() => {
 terminal.onData((s) => pty?.write(s));
 function controls() {
   el("boot").disabled = !!vm || locked;
-  el("stop").disabled = !vm;
+  el("stop").disabled = !vm || booting;
   el("forget").disabled = locked;
   el("proxy").disabled = !!vm || locked;
   for (const id of ["launch", "probe", "file", "save", "checkpoint", "agent"])
@@ -134,15 +137,32 @@ async function connect(file, args) {
 }
 el("boot").onclick = () =>
   action(async () => {
-    const netUrl = el("proxy").value.trim();
-    if (netUrl && new URL(netUrl).protocol !== "wss:")
-      throw Error("Use a secure wss:// endpoint.");
-    const support = await checkSupport();
-    if (!support.ok) throw Error(support.problems.join(" "));
-    el("state").textContent = "Booting";
-    terminal.reset();
+    health.begin();
+    health.next();
+    booting = true;
+    let recovery;
     try {
+      const netUrl = el("proxy").value.trim();
+      if (
+        netUrl &&
+        (!URL.canParse(netUrl) || new URL(netUrl).protocol !== "wss:")
+      ) {
+        recovery =
+          "Enter a secure wss:// relay in Networking or clear it to boot offline.";
+        throw Error("Invalid networking endpoint.");
+      }
+      const support = await health.support;
+      if (!support.ok) throw Error(support.problems.join(" "));
+      if (!globalThis.crossOriginIsolated || typeof Worker !== "function")
+        throw Error(
+          "Guest shared memory and Web Workers require an isolated browser context.",
+        );
+      el("state").textContent = "Booting";
+      terminal.reset();
+      health.next();
       const images = await disksForBoot();
+      health.delivery(images.delivery);
+      health.next();
       vm = await createKernel({
         worker: true,
         memoryMiB: 1024,
@@ -159,27 +179,36 @@ el("boot").onclick = () =>
           net: { kind: "net", backend: { kind: "wisp", servers: netUrl } },
         }),
       });
+      health.next();
       await run(
         "/bin/sh",
         ["-ec", "mkdir -p /opt/rvm && mount -t erofs -o ro /dev/wdb /opt/rvm"],
         { user: "root" },
       );
+      health.next();
       try {
         const checkpoint = await readCheckpoint();
         if (checkpoint) {
           await importMemory(checkpoint);
+          health.note("Checkpoint restored");
           el("notice").textContent = "RVF checkpoint restored";
-        }
+        } else health.note("No checkpoint");
       } catch (e) {
+        health.note("Checkpoint unavailable");
         el("notice").textContent = "Checkpoint unavailable: " + e.message;
       }
+      health.next();
       await connect("/bin/sh", ["-i"]);
+      health.ready();
       el("state").textContent = "Ready";
     } catch (e) {
+      health.fail(e, recovery);
       if (vm) await vm.stop();
       vm = pty = undefined;
       el("state").textContent = "Stopped";
       throw e;
+    } finally {
+      booting = false;
     }
   });
 el("stop").onclick = stop;

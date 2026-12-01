@@ -37,7 +37,30 @@ export default {
         : url.pathname === "/embed"
           ? "/embed.html"
           : url.pathname;
-    const asset = Object.hasOwn(assets, path) ? assets[path] : null;
+    const pinned = /^\/ui\/([0-9a-f]{64})(\/.+)$/.exec(path);
+    let manifest = assets,
+      route = path;
+    if (pinned) {
+      route = pinned[2];
+      if (!Object.hasOwn(assets, "/ui/" + pinned[1] + ".json")) {
+        // Historical tabs resolve only files published in their own release.
+        const index = await env.BUCKET.get(
+          "ui-releases/" + pinned[1] + ".json",
+        );
+        if (!index)
+          return new Response("Release unavailable", {
+            status: 404,
+            headers: isolation,
+          });
+        manifest = await index.json();
+      } else if (
+        route.endsWith(".html") ||
+        /^\/(?:images|hot|ui)\//.test(route)
+      ) {
+        return new Response("Not found", { status: 404, headers: isolation });
+      }
+    }
+    const asset = Object.hasOwn(manifest, route) ? manifest[route] : null;
     if (!asset)
       return new Response("Not found", { status: 404, headers: isolation });
     const [digest, size] = asset;
@@ -51,6 +74,7 @@ export default {
       );
       if (parent) headers.set("Cross-Origin-Resource-Policy", "cross-origin");
     }
+    if (route === "/acceleration.js") headers.set("Service-Worker-Allowed", "/");
     headers.set("ETag", tag);
     headers.set("Accept-Ranges", "bytes");
     headers.set(
@@ -59,7 +83,7 @@ export default {
     );
     headers.set(
       "Cache-Control",
-      path.startsWith("/hot/")
+      pinned || path.startsWith("/hot/")
         ? "public,max-age=31536000,immutable"
         : "public,max-age=0,must-revalidate",
     );
