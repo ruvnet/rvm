@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -6,7 +7,11 @@ import test from "node:test";
 // fixture asset manifest; these tests need neither R2 credentials nor disks.
 const active = "a".repeat(64);
 const previous = "b".repeat(64);
+const toolBytes = Buffer.from("test guest package");
+const toolDigest = createHash("sha256").update(toolBytes).digest("hex");
+const toolSource = "https://example.org/pinned-tool";
 const manifest = {
+  "/guest-packages/tool.deb": [toolDigest, toolBytes.length, toolSource],
   ["/ui/" + active + ".json"]: [active, 100],
   "/app.js": ["new", 12],
   "/acceleration.js": ["sw", 33],
@@ -78,4 +83,62 @@ test("root and embed stay isolated and the pinned accelerator can control root",
     Range: "bytes=1-4",
   });
   assert.equal(range.headers.get("Content-Range"), "bytes 1-4/21");
+});
+
+test("a guest package cache miss verifies the complete release before serving a range", async (t) => {
+  const existing = globalThis.caches;
+  globalThis.caches = {
+    default: { match: async () => null, put: async () => {} },
+  };
+  t.after(() => {
+    if (existing) globalThis.caches = existing;
+    else delete globalThis.caches;
+  });
+  let bytes = toolBytes;
+  const upstream = t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, toolSource);
+    return new Response(bytes);
+  });
+  let saved;
+  const bucket = {
+    async get(key, options) {
+      assert.equal(key, "objects/" + toolDigest);
+      if (!saved) return null;
+      return {
+        body: options
+          ? saved.subarray(
+              options.range.offset,
+              options.range.offset + options.range.length,
+            )
+          : saved,
+      };
+    },
+    async put(key, data, options) {
+      assert.equal(key, "objects/" + toolDigest);
+      assert.equal(
+        createHash("sha256").update(Buffer.from(data)).digest("hex"),
+        options.sha256,
+      );
+      saved = Buffer.from(data);
+    },
+  };
+  const fetchRange = () =>
+    worker.fetch(
+      new Request(
+        "https://console.example.org/ui/" + active + "/guest-packages/tool.deb",
+        { headers: { Range: "bytes=1-3" } },
+      ),
+      { BUCKET: bucket },
+      { waitUntil() {} },
+    );
+  bytes = Buffer.alloc(toolBytes.length);
+  assert.equal((await fetchRange()).status, 503);
+  assert.equal(saved, undefined);
+  bytes = toolBytes;
+  const read = await fetchRange();
+  assert.equal(read.status, 206);
+  assert.equal(await read.text(), "est");
+  assert.deepEqual(saved, toolBytes);
+  assert.equal(await (await fetchRange()).text(), "est");
+  assert.equal(upstream.mock.callCount(), 2);
 });
