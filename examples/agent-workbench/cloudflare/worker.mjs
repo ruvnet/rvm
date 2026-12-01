@@ -63,7 +63,7 @@ export default {
     const asset = Object.hasOwn(manifest, route) ? manifest[route] : null;
     if (!asset)
       return new Response("Not found", { status: 404, headers: isolation });
-    const [digest, size] = asset;
+    const [digest, size, source] = asset;
     const tag = '"' + digest + '"',
       headers = new Headers(isolation);
     if (path.endsWith(".html")) {
@@ -74,7 +74,8 @@ export default {
       );
       if (parent) headers.set("Cross-Origin-Resource-Policy", "cross-origin");
     }
-    if (route === "/acceleration.js") headers.set("Service-Worker-Allowed", "/");
+    if (route === "/acceleration.js")
+      headers.set("Service-Worker-Allowed", "/");
     headers.set("ETag", tag);
     headers.set("Accept-Ranges", "bytes");
     headers.set(
@@ -124,10 +125,31 @@ export default {
     const cacheable = length <= 16 * 1024 * 1024;
     const cached = cacheable ? await caches.default.match(cacheKey) : null;
     if (cached) return new Response(cached.body, init);
-    const obj = await env.BUCKET.get(
+    let obj = await env.BUCKET.get(
       "objects/" + digest,
       range ? { range } : undefined,
     );
+    if (!obj && source && route.startsWith("/guest-packages/")) {
+      // Only URLs from a release manifest are fetched. R2 verifies the expected
+      // SHA256 before the object becomes visible, including during a racing fill.
+      try {
+        const upstream = await fetch(source);
+        if (!upstream.ok) throw Error("Package fetch failed");
+        const bytes = await upstream.arrayBuffer();
+        if (bytes.byteLength !== size) throw Error("Package size mismatch");
+        await env.BUCKET.put("objects/" + digest, bytes, { sha256: digest });
+        obj = {
+          body: range
+            ? bytes.slice(range.offset, range.offset + length)
+            : bytes,
+        };
+      } catch {
+        return new Response("Verified guest package unavailable", {
+          status: 503,
+          headers: isolation,
+        });
+      }
+    }
     if (!obj)
       return new Response("Object unavailable", {
         status: 503,

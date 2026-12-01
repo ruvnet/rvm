@@ -1,3 +1,4 @@
+import { serveGuestPackages } from "./guest-package-server.mjs";
 import express from "express";
 import { fileURLToPath } from "node:url";
 
@@ -28,6 +29,7 @@ for (const [route, dir] of Object.entries({
   rvf: "@ruvector/rvf-wasm/pkg",
 }))
   app.use("/" + route, express.static(here("./node_modules/" + dir)));
+serveGuestPackages(app);
 app.use(express.static(here("./public")));
 const port = Number(process.env.PORT || 4173);
 app.listen(port, "127.0.0.1", () =>

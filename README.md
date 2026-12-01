@@ -21,11 +21,11 @@
 
 ### Browser agent workbench
 
-Boot Debian ARM64 in a browser tab. Inspect and launch Codex or Claude Code from **Agents**, search the live **Terminal**, compare RVF stores in **Memory**, export filtered **Activity**, and inspect guest interfaces and routes in **Network**.
+Boot Debian ARM64 in a browser tab. Launch Codex or Claude Code from **Agents**. **Terminal** supports up to eight concurrent sessions, including `npx ruflo@latest`, Ruflo AI Defense and ruv-fann. Open two WireGuard peer terminals to exchange traffic between network namespaces inside the guest. Compare RVF stores in **Memory**, export filtered **Activity**, and inspect guest interfaces and routes in **Network**.
 
 [![The Unkernel guest, browser storage and optional Wisp relay](examples/agent-workbench/workbench.svg)](https://rvm-agent-workbench.ruv.workers.dev/)
 
-[Launch the workbench](https://rvm-agent-workbench.ruv.workers.dev/) · [Page guide and local setup](examples/agent-workbench/README.md)
+[Launch the workbench](https://rvm-agent-workbench.ruv.workers.dev/) · [Open Terminal](https://rvm-agent-workbench.ruv.workers.dev/#terminal) · [Page guide and local setup](examples/agent-workbench/README.md)
 
 <!-- readme-motion: trailer -->
 <a href="docs/visual-walkthrough.md"><img src="docs/assets/visuals/trailer.svg" alt="RVM in motion: four animated architecture and workflow chapters. Open the complete walkthrough." width="100%"></a>

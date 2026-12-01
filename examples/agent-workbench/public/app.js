@@ -1,3 +1,5 @@
+import { initToolLauncher } from "./terminal-tools.js";
+import { initWireguard } from "./wireguard.js";
 import { initAgentTerminalPages } from "./agent-terminal-pages.js";
 import { initMemoryActivityPages } from "./memory-activity-pages.js";
 import { initNetworkPage } from "./network-page.js";
@@ -11,43 +13,39 @@ import {
   forgetCheckpoint,
 } from "./checkpoint.js";
 import { createKernel, checkSupport } from "/kernel/web.mjs";
-import { Terminal } from "/terminal/lib/xterm.mjs";
-import { FitAddon } from "/fit/addon-fit.mjs";
+import { createTerminalSessions } from "./terminal-sessions.js";
 import { disksForBoot } from "./edge.js";
 import loadRvf from "/rvf/rvf_wasm.mjs";
 
 const el = (id) => document.getElementById(id);
-const terminal = new Terminal({
-  cursorBlink: true,
-  screenReaderMode: true,
-  theme: { background: "#141724" },
-});
-const fit = new FitAddon();
-terminal.loadAddon(fit);
-terminal.open(el("terminal"));
 const health = createRuntimeHealth(checkSupport);
 let booting = false;
 let ruflo;
 let vm,
-  pty,
   locked = false,
   epoch = 0;
 const env = {
   PATH: "/opt/rvm/bin:/usr/local/bin:/usr/bin:/bin",
   TERM: "xterm-256color",
 };
-new ResizeObserver(() => {
-  fit.fit();
-  pty?.resize(terminal.cols, terminal.rows);
-}).observe(el("terminal"));
-terminal.onData((s) => pty?.write(s));
+const ready = () => !!vm && !booting && !locked;
+const sessions = createTerminalSessions({
+  guest: () => vm,
+  env,
+  ready,
+  changed: (label) => setTerminal(label || "Disconnected"),
+  notice: (message) => {
+    el("notice").textContent = message;
+  },
+});
 function controls() {
   el("boot").disabled = !!vm || locked;
   el("stop").disabled = !vm || booting;
   el("forget").disabled = locked;
   el("proxy").disabled = !!vm || locked;
   for (const id of ["launch", "probe", "file", "save", "checkpoint", "agent"])
-    el(id).disabled = !pty || locked;
+    el(id).disabled = !ready();
+  sessions.sync();
 }
 async function action(fn) {
   if (locked) return;
@@ -87,56 +85,17 @@ async function stop() {
   const previous = vm;
   ruflo?.close();
   ruflo = undefined;
-  vm = pty = undefined;
+  vm = undefined;
   locked = true;
   controls();
   try {
+    await sessions.reset();
     await previous?.stop();
   } finally {
     locked = false;
     el("state").textContent = "Stopped";
     controls();
   }
-}
-async function connect(file, args) {
-  const session = await vm.spawn(file, args, {
-    env,
-    cols: terminal.cols,
-    rows: terminal.rows,
-  });
-  const prev = pty;
-  pty = session;
-  prev?.close();
-  session.output
-    .pipeTo(
-      new WritableStream({
-        write(bytes) {
-          if (pty === session) terminal.write(bytes);
-        },
-      }),
-    )
-    .catch(() => {});
-  session.ended
-    .then(async (result) => {
-      if (pty !== session) return;
-      pty = undefined;
-      controls();
-      if (file !== "/bin/sh" && vm) {
-        const status =
-          result.type === "exit" ? "status " + result.code : result.type;
-        el("notice").textContent =
-          file.split("/").pop() + " ended (" + status + "). Shell restored.";
-        try {
-          await connect("/bin/sh", ["-i"]);
-        } catch (e) {
-          el("notice").textContent = e.message;
-        }
-      }
-      controls();
-    })
-    .catch(() => {});
-  setTerminal(file.split("/").pop());
-  terminal.focus();
 }
 el("boot").onclick = () =>
   action(async () => {
@@ -161,7 +120,7 @@ el("boot").onclick = () =>
           "Guest shared memory and Web Workers require an isolated browser context.",
         );
       el("state").textContent = "Booting";
-      terminal.reset();
+      await sessions.reset();
       health.next();
       const images = await disksForBoot();
       health.delivery(images.delivery);
@@ -201,13 +160,14 @@ el("boot").onclick = () =>
         el("notice").textContent = "Checkpoint unavailable: " + e.message;
       }
       health.next();
-      await connect("/bin/sh", ["-i"]);
+      await sessions.open("/bin/sh", ["-i"]);
       health.ready();
       el("state").textContent = "Ready";
     } catch (e) {
       health.fail(e, recovery);
+      await sessions.reset();
       if (vm) await vm.stop();
-      vm = pty = undefined;
+      vm = undefined;
       el("state").textContent = "Stopped";
       throw e;
     } finally {
@@ -231,7 +191,7 @@ el("probe").onclick = () =>
       const receipt = await session.list();
       if (guest !== vm) return;
       recordCall(performance.now() - started);
-      terminal.writeln(JSON.stringify(receipt));
+      sessions.terminal?.writeln(JSON.stringify(receipt));
       el("probe").dataset.requestId = String(receipt.requestId);
     } catch (error) {
       await session?.close();
@@ -258,7 +218,10 @@ async function launchAgent(agent, args = []) {
       "mcp",
       "start",
     ]);
-  await connect("/opt/rvm/bin/" + agent, args);
+  await sessions.open("/opt/rvm/bin/" + agent, args, {
+    label: agent,
+    restoreShell: true,
+  });
   el("notice").textContent = agent + " terminal connected";
 }
 el("launch").onclick = () =>
@@ -272,7 +235,7 @@ initEditor({
   launchAgent,
   action,
   guest: () => vm,
-  ready: () => !!pty && !locked,
+  ready,
 });
 const limit = 16 * 1024 * 1024;
 async function inspect(bytes) {
@@ -340,8 +303,13 @@ el("save").onclick = () =>
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   });
-const pageServices = { run, ready: () => !!pty && !locked };
-initAgentTerminalPages({ ...pageServices, terminal });
+const pageServices = { run, ready };
+initAgentTerminalPages({
+  ...pageServices,
+  getTerminal: () => sessions.terminal,
+});
 initMemoryActivityPages({ ...pageServices, inspect });
 initNetworkPage(pageServices);
+initToolLauncher({ open: sessions.open, guestReady: ready, run });
+initWireguard({ sessions, guest: () => vm, ready, run });
 controls();

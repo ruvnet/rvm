@@ -11,12 +11,39 @@ A local browser UI boots Debian ARM64 using Unkernel in a Web Worker. The termin
 | Page | What you can do |
 | --- | --- |
 | [Agents](https://rvm-agent-workbench.ruv.workers.dev/#agents) | Select Codex or Claude Code. **Inspect client** reads the installed version and executable path from Debian. Launch the client with Ruflo registered over stdio. |
-| [Terminal](https://rvm-agent-workbench.ruv.workers.dev/#terminal) | Work in the live guest shell or connected coding client. Search its scrollback, follow new output, or download the buffered transcript as plain text. |
+| [Terminal](https://rvm-agent-workbench.ruv.workers.dev/#terminal) | Open up to eight concurrent guest shells, coding clients, and tool sessions. Each tab has its own input, scrollback, search, and transcript export. |
 | [Memory](https://rvm-agent-workbench.ruv.workers.dev/#memory) | Import, export, checkpoint and restore RVF stores. **Inspect stores** compares the guest file and the browser checkpoint by vector count, byte length and SHA256 digest. |
 | [Activity](https://rvm-agent-workbench.ruv.workers.dev/#activity) | Filter this tab’s recent events by text or source. **Export visible events** downloads only the matching records as JSON, newest first. The tab retains up to 40 events. |
 | [Network](https://rvm-agent-workbench.ruv.workers.dev/#network) | Set a Wisp relay before boot or leave the guest offline. **Inspect guest network** reads interface byte counters and IPv4 routes from the running guest. |
 
 Use the sidebar to move between pages without restarting the guest. The [editor](https://rvm-agent-workbench.ruv.workers.dev/#editor) and [changes view](https://rvm-agent-workbench.ruv.workers.dev/#changes) support direct links too. Existing [console links](https://rvm-agent-workbench.ruv.workers.dev/#console) open Terminal.
+
+## Terminal sessions
+
+Boot the guest, open **Terminal**, and choose **New shell**. Each tab has its own shell process, working directory, environment and command output. A command keeps running when you switch tabs. All ordinary shells use the same guest filesystem, so a file saved in one is available in the others. **Close tab** closes that PTY. **Stop** shuts down the guest and all its sessions.
+
+| Tool option | What runs inside Debian |
+| --- | --- |
+| `npx ruflo@latest` | Installs the packaged npm/npx client on demand. With a Wisp relay configured before boot, it executes `npx ruflo@latest` and resolves the registry’s current release. Offline, it reports the local npx version and leaves a shell open. |
+| Ruflo (installed) | Opens help for the Ruflo CLI on the guest tools image. Use this for a repeatable, offline launch. |
+| Ruflo AI Defense | Scans each entered line inside Debian for manipulation patterns and personal data. Returns a JSON result with threat type and severity. Enter `.exit` to finish. |
+| ruv-fann | Runs the installed neural network WASM package. Try `predict 1 2 3` to get `[3,5,7]` from the initial linear model. Enter `train [[1,2],[2,4]]` to train it, `model` to inspect it, or `.exit` to finish. |
+
+The browser retrieves the pinned npm archive (2.59 MiB) on first use in a guest. WireGuard uses two pinned Debian packages (1.04 MiB combined). The workbench checks their lengths and SHA256 digests before installation. These package downloads use the workbench origin and are independent of the guest relay.
+
+Choose an option and select **Launch tool**. The tool gets its own tab. To verify two shells are live, run `echo $$` in each tab and compare the two guest process IDs.
+
+### Connect two peer terminals
+
+Select **Open WireGuard peers** with two terminal slots available. The workbench installs the pinned ARM64 WireGuard tools and starts the two peer shells. Peer A uses `10.77.0.1` and peer B uses `10.77.0.2`. Select **Verify tunnel** to check the connection. Run this in peer A to inspect the remote service directly.
+
+```sh
+curl --noproxy '*' http://10.77.0.2:8080/
+```
+
+The response identifies peer B and shows peer A’s tunnel address as the client. The verification panel shows each peer’s public key, handshake time and transferred bytes. **Close peers** shuts down the pair while ordinary terminal tabs keep running.
+
+Each peer shell runs as the Debian user in its own Linux network namespace. WireGuard encrypts traffic between the two namespaces over a private link inside this Debian guest. The peer shells share the guest kernel and filesystem. Wisp separately controls optional external networking for the ordinary guest sessions.
 
 ## Try a task in the browser
 

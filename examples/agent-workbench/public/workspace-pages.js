@@ -8,7 +8,7 @@ const pages = {
   terminal: {
     title: "Terminal",
     description:
-      "Work in the guest shell, search its scrollback, and export a transcript.",
+      "Run tools in concurrent shells or connect two guest network namespaces with WireGuard.",
     cards: ["console"],
   },
   memory: {

@@ -13,7 +13,7 @@ function bufferLines(terminal) {
   return lines;
 }
 
-export function initAgentTerminalPages({ run, ready, terminal }) {
+export function initAgentTerminalPages({ run, ready, getTerminal }) {
   const byId = (id) => document.getElementById(id);
   const selected = byId("agent");
   byId("agents-extra").innerHTML = `
@@ -138,6 +138,11 @@ export function initAgentTerminalPages({ run, ready, terminal }) {
       query.focus();
       return;
     }
+    const terminal = getTerminal();
+    if (!terminal) {
+      summary.textContent = "Open a terminal to search its scrollback.";
+      return;
+    }
     const matches = bufferLines(terminal).filter(({ text }) =>
       text.toLowerCase().includes(q),
     );
@@ -173,11 +178,12 @@ export function initAgentTerminalPages({ run, ready, terminal }) {
   byId("terminal-previous").onclick = () => find(-1);
   byId("terminal-follow").onclick = () => {
     clearMatch();
-    terminal.scrollToBottom();
-    terminal.focus();
+    getTerminal()?.scrollToBottom();
+    getTerminal()?.focus();
   };
   byId("terminal-transcript").onclick = () => {
-    const lines = bufferLines(terminal);
+    const terminal = getTerminal();
+    const lines = terminal ? bufferLines(terminal) : [];
     if (!lines.length) {
       summary.textContent = "The terminal buffer is empty.";
       return;
@@ -192,5 +198,6 @@ export function initAgentTerminalPages({ run, ready, terminal }) {
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   };
+  byId("terminal").addEventListener("sessionchange", clearMatch);
   new MutationObserver(clearMatch).observe(byId("state"), { childList: true });
 }
