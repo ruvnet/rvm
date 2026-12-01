@@ -44,6 +44,10 @@ export function parseCommand(data) {
       const s = size(data);
       return s && { type: "resize", ...s };
     }
+    case "ack":
+      return int(data.bytes, 1, 2 ** 31)
+        ? { type: "ack", bytes: data.bytes }
+        : null;
     case "launch":
       return BRIDGE_AGENTS.includes(data.agent)
         ? { type: "launch", agent: data.agent }

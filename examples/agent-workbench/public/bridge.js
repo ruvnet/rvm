@@ -18,6 +18,17 @@ import {
 
 // Codex and Copilot unpack roughly 700 MB into the guest tmpfs (half of RAM).
 const GUEST_MIB = 2048;
+// A parent may only shorten the boot timeout (testing), never extend it.
+const BOOT_MS = Math.min(
+  120000,
+  Math.max(
+    200,
+    Number(new URLSearchParams(location.search).get("bootTimeout")) || 120000,
+  ),
+);
+// Optional flow control: once the parent sends ack, pause PTY reads while more
+// than this many output bytes are unacknowledged. No ack means no limit.
+const MAX_UNACKED = 4 * 1024 * 1024;
 const parentOrigin = parentOriginOf(window);
 const allowInput = createRateLimiter();
 let vm,
@@ -25,6 +36,9 @@ let vm,
   state = "idle",
   agent = "shell",
   busy = false,
+  inflight = 0,
+  ackMode = false,
+  waiters = [],
   respawns = [],
   epoch = 0,
   size = { cols: 80, rows: 24 };
@@ -72,6 +86,7 @@ function flush() {
   }
   chunks = [];
   queued = 0;
+  inflight += out.length;
   send({ type: "output", data: out.buffer }, [out.buffer]);
 }
 function emit(bytes) {
@@ -81,8 +96,20 @@ function emit(bytes) {
   else timer ||= setTimeout(flush, 8);
 }
 
-async function connect(file, args) {
-  const session = await vm.spawn(file, args, { env, ...size });
+function release() {
+  for (const resolve of waiters.splice(0)) resolve();
+}
+function onAck(bytes) {
+  // Bytes sent before the first ack are forgiven so a late-starting parent
+  // cannot deadlock the stream.
+  if (!ackMode) inflight = 0;
+  ackMode = true;
+  inflight = Math.max(0, inflight - bytes);
+  if (inflight <= MAX_UNACKED) release();
+}
+
+async function connect(file, args, guest = vm) {
+  const session = await guest.spawn(file, args, { env, ...size });
   const prev = pty;
   pty = session;
   prev?.close();
@@ -90,7 +117,10 @@ async function connect(file, args) {
     .pipeTo(
       new WritableStream({
         write(bytes) {
-          if (pty === session) emit(bytes);
+          if (pty !== session) return;
+          emit(bytes);
+          if (ackMode && inflight + queued > MAX_UNACKED)
+            return new Promise((resolve) => waiters.push(resolve));
         },
       }),
     )
@@ -104,72 +134,105 @@ async function connect(file, args) {
       if (!guest) return;
       const status =
         result.type === "exit" ? "status " + result.code : result.type;
+      const isShell = file === "/bin/sh";
       send({
         type: "exit",
-        agent: file === "/bin/sh" ? "shell" : file.split("/").pop(),
+        agent: isShell ? "shell" : file.split("/").pop(),
         status,
       });
-      // A shell that dies at once, repeatedly, is not respawned forever.
-      const now = performance.now();
-      respawns = respawns.filter((t) => now - t < 10000).concat(now);
+      // Only a shell that dies repeatedly in a short time is a crash loop;
+      // an agent exiting normally never counts.
+      if (isShell) {
+        const now = performance.now();
+        respawns = respawns.filter((t) => now - t < 10000).concat(now);
+        if (respawns.length > 5)
+          return void (await fail("The guest shell keeps exiting.", guest));
+      }
       try {
-        if (respawns.length > 5) throw Error("The guest shell keeps exiting.");
-        await connect("/bin/sh", ["-i"]);
+        await connect("/bin/sh", ["-i"], guest);
         if (guest === vm) {
           agent = "shell";
           setState("ready", { agent });
         }
       } catch (e) {
-        if (guest === vm)
-          setState("error", { detail: String(e.message).slice(0, 300) });
+        if (guest === vm) await fail(e.message, guest);
       }
     })
     .catch(() => {});
 }
 
+// Tear the guest down and report error; boot is accepted again afterwards.
+async function fail(detail, guest = vm) {
+  if (guest && guest !== vm) return;
+  ++epoch;
+  vm = pty = undefined;
+  flush();
+  release();
+  setState("error", { detail: String(detail).slice(0, 300) });
+  try {
+    await guest?.stop();
+  } catch {}
+}
+
 async function boot(cmd) {
   size = { cols: cmd.cols, rows: cmd.rows };
   const generation = ++epoch;
+  const alive = () => generation === epoch;
   respawns = [];
+  inflight = 0;
+  ackMode = false;
+  let guest;
   setState("booting");
+  const timeout = setTimeout(() => {
+    if (!alive()) return;
+    ++epoch;
+    vm = pty = undefined;
+    release();
+    setState("error", {
+      detail: "Boot timed out after " + Math.round(BOOT_MS / 1000) + " s",
+    });
+    guest?.stop().catch(() => {});
+  }, BOOT_MS);
   try {
     const support = await supportPromise;
     if (!support.ok) throw Error(support.problems.join(" "));
     if (!globalThis.crossOriginIsolated || typeof Worker !== "function")
       throw Error("Guest shared memory and Web Workers require isolation.");
     const images = await disksForBoot();
+    if (!alive()) return;
     // Offline always: no network backend is ever configured on this page.
-    const guest = await createGuest({
-      images,
-      netUrl: "",
-      memoryMiB: GUEST_MIB,
-    });
-    if (generation !== epoch) return void (await guest.stop());
+    guest = await createGuest({ images, netUrl: "", memoryMiB: GUEST_MIB });
+    if (!alive()) return void (await guest.stop());
+    await mountTools(guest);
+    if (!alive()) return void (await guest.stop());
     vm = guest;
-    await mountTools(vm);
-    await connect("/bin/sh", ["-i"]);
-    if (generation !== epoch) return;
+    await connect("/bin/sh", ["-i"], guest);
+    if (!alive()) return;
     agent = "shell";
     setState("ready", { agent });
   } catch (e) {
-    const failed = vm;
-    vm = pty = undefined;
-    try {
-      await failed?.stop();
-    } catch {}
-    if (generation === epoch)
+    if (alive()) {
+      ++epoch;
+      vm = pty = undefined;
       setState("error", { detail: String(e.message).slice(0, 300) });
+    }
+    try {
+      await guest?.stop();
+    } catch {}
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 async function launch(next) {
   const generation = epoch;
+  const guest = vm;
   setState("launching", { agent: next });
   try {
-    if (next === "shell") await connect("/bin/sh", ["-i"]);
+    if (next === "shell") await connect("/bin/sh", ["-i"], guest);
     else {
-      if (next !== "ruflo") await registerMcp(vm, next);
-      await connect("/opt/rvm/bin/" + next, []);
+      if (next !== "ruflo") await registerMcp(guest, next);
+      await connect("/opt/rvm/bin/" + next, [], guest);
     }
     if (generation !== epoch) return;
     agent = next;
@@ -178,11 +241,11 @@ async function launch(next) {
     if (generation !== epoch) return;
     const detail = String(e.message).slice(0, 300);
     try {
-      await connect("/bin/sh", ["-i"]);
+      await connect("/bin/sh", ["-i"], guest);
       agent = "shell";
       setState("ready", { agent, detail });
     } catch {
-      setState("error", { detail });
+      await fail(detail, guest);
     }
   }
 }
@@ -192,23 +255,34 @@ async function stop() {
   const previous = vm;
   vm = pty = undefined;
   flush();
+  release();
   try {
     await previous?.stop();
-  } finally {
     setState("stopped");
+  } catch (e) {
+    setState("error", { detail: String(e.message).slice(0, 300) });
   }
 }
 
-// Serialize lifecycle commands; input and resize stay immediate.
+// Launches are serialized; boot and stop supersede whatever is in flight.
 async function lifecycle(fn) {
-  if (busy) return;
+  if (busy) return false;
   busy = true;
   try {
     await fn();
   } finally {
     busy = false;
   }
+  return true;
 }
+// A command that cannot run now is answered, never dropped silently.
+const busyNotice = (cmd) =>
+  send({
+    type: "state",
+    state,
+    ...(state === "ready" && { agent }),
+    detail: "ignored " + cmd + " while " + state,
+  });
 
 window.addEventListener("message", (event) => {
   if (!acceptsEvent(event, window, parentOrigin)) return;
@@ -218,11 +292,13 @@ window.addEventListener("message", (event) => {
     case "ping":
       return void hello();
     case "boot":
-      if (["idle", "stopped", "error"].includes(state) && !vm)
-        lifecycle(() => boot(cmd));
+      if (["idle", "stopped", "error"].includes(state)) boot(cmd);
+      else busyNotice("boot");
       return;
     case "launch":
-      if (state === "ready" && vm) lifecycle(() => launch(cmd.agent));
+      if (state === "ready" && vm) {
+        lifecycle(() => launch(cmd.agent));
+      } else busyNotice("launch");
       return;
     case "input":
       if (pty && allowInput(cmd.data.length)) pty.write(cmd.data);
@@ -231,8 +307,11 @@ window.addEventListener("message", (event) => {
       size = { cols: cmd.cols, rows: cmd.rows };
       pty?.resize(size.cols, size.rows);
       return;
+    case "ack":
+      return void onAck(cmd.bytes);
     case "stop":
-      if (vm || state === "booting") stop();
+      if (state === "booting" || vm || state === "error") stop();
+      else busyNotice("stop");
   }
 });
 

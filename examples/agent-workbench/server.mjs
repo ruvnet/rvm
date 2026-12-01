@@ -1,5 +1,6 @@
 import express from "express";
 import { fileURLToPath } from "node:url";
+import { embedParent } from "./embed-origin.mjs";
 
 const app = express();
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -12,12 +13,12 @@ app.use((_req, res, next) => {
   next();
 });
 // Same framing rule as the Worker: only EMBED_ORIGIN may frame the HTML pages.
-const parent = process.env.EMBED_ORIGIN
-  ? new URL(process.env.EMBED_ORIGIN).origin
-  : "";
+const parent = embedParent(process.env.EMBED_ORIGIN);
 const pages = new Set(["/", "/index.html", "/bridge", "/bridge.html"]);
 app.use((req, res, next) => {
-  if (pages.has(req.path)) {
+  // Express matches routes case-insensitively, so the lookup must too.
+  const path = req.path.toLowerCase().replace(/\/+$/, "") || "/";
+  if (pages.has(path)) {
     res.set(
       "Content-Security-Policy",
       "frame-ancestors 'self'" + (parent ? " " + parent : ""),

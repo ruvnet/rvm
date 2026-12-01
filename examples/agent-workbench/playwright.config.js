@@ -1,10 +1,12 @@
 import { defineConfig } from "@playwright/test";
+// The bridge tests also use PORT+1 (parent) and PORT+2 (hostile sibling).
+const port = Number(process.env.E2E_PORT || 4173);
 export default defineConfig({
   testDir: "./tests",
   timeout: 360_000,
   workers: 1,
   use: {
-    baseURL: process.env.E2E_BASE_URL || "http://127.0.0.1:4173",
+    baseURL: process.env.E2E_BASE_URL || "http://127.0.0.1:" + port,
     launchOptions: {
       executablePath: process.env.CHROMIUM_PATH || undefined,
       args: [
@@ -25,8 +27,12 @@ export default defineConfig({
     ? undefined
     : {
         command: "node server.mjs",
-        url: "http://127.0.0.1:4173",
+        url: "http://127.0.0.1:" + port,
         reuseExistingServer: false,
-        env: { ...process.env, EMBED_ORIGIN: "http://127.0.0.1:4174" },
+        env: {
+          ...process.env,
+          PORT: String(port),
+          EMBED_ORIGIN: "http://127.0.0.1:" + (port + 1),
+        },
       },
 });

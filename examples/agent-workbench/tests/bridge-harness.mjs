@@ -4,11 +4,12 @@
 // hostile window that tries to drive the bridge frame.
 import http from "node:http";
 
-export const PARENT_PORT = 4174;
-export const ROGUE_PORT = 4175;
+const BASE_PORT = Number(process.env.E2E_PORT || 4173);
+export const PARENT_PORT = BASE_PORT + 1;
+export const ROGUE_PORT = BASE_PORT + 2;
 export const PARENT_ORIGIN = "http://127.0.0.1:" + PARENT_PORT;
 export const ROGUE_ORIGIN = "http://127.0.0.1:" + ROGUE_PORT;
-export const CHILD_ORIGIN = "http://127.0.0.1:4173";
+export const CHILD_ORIGIN = "http://127.0.0.1:" + BASE_PORT;
 
 const isolation = {
   "Content-Type": "text/html; charset=utf-8",
@@ -18,10 +19,11 @@ const isolation = {
 };
 
 const parentPage = (child) => `<!doctype html><title>parent</title>
-<iframe id="bridge" src="${child}/bridge" allow="cross-origin-isolated" style="width:800px;height:400px"></iframe>
+<iframe id="bridge" allow="cross-origin-isolated" style="width:800px;height:400px"></iframe>
 <script>
 const CHILD = ${JSON.stringify(child)};
 const frame = document.getElementById("bridge");
+frame.src = CHILD + "/bridge" + location.search;
 const decoder = new TextDecoder();
 window.events = [];
 window.text = "";

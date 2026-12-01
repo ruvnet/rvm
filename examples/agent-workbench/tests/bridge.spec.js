@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import {
   startHarness,
   PARENT_ORIGIN,
@@ -7,6 +8,7 @@ import {
 import {
   parseCommand,
   parentOriginOf,
+  acceptsEvent,
   createRateLimiter,
 } from "../public/bridge-protocol.js";
 
@@ -62,6 +64,45 @@ test.describe("rvm.guest.v1 message validation", () => {
     t = 1000;
     expect(allow(101)).toBe(false);
     expect(allow(100)).toBe(true);
+  });
+  test("acceptsEvent trusts only the direct parent at its exact origin", () => {
+    const parent = {},
+      grand = {};
+    const win = { parent };
+    const ok = (source, origin, allowed = "https://pro.example.com") =>
+      acceptsEvent({ source, origin }, win, allowed);
+    expect(ok(parent, "https://pro.example.com")).toBe(true);
+    expect(ok(parent, "https://evil.example.com")).toBe(false);
+    expect(ok(parent, "https://pro.example.com.evil.net")).toBe(false);
+    expect(ok(parent, "http://pro.example.com")).toBe(false);
+    expect(ok(parent, "null")).toBe(false);
+    expect(ok(grand, "https://pro.example.com")).toBe(false);
+    expect(ok({}, "https://pro.example.com")).toBe(false);
+    expect(ok(parent, "https://pro.example.com", null)).toBe(false);
+  });
+  test("the bridge never posts to a wildcard origin or configures a network", async () => {
+    for (const file of ["bridge.js", "bridge-protocol.js", "guest-boot.js"]) {
+      const source = await readFile(
+        new URL("../public/" + file, import.meta.url),
+        "utf8",
+      );
+      expect(source, file).not.toMatch(/postMessage\([^)]*["'`]\*["'`]/);
+    }
+    const bridge = await readFile(
+      new URL("../public/bridge.js", import.meta.url),
+      "utf8",
+    );
+    expect(bridge).toContain('netUrl: ""');
+    expect(bridge).not.toMatch(/wisp|wss:/i);
+    expect(bridge).not.toMatch(/\beval\(|innerHTML|new Function/);
+  });
+  test("ack is validated", () => {
+    expect(parseCommand({ v: 1, type: "ack", bytes: 65536 })).toEqual({
+      type: "ack",
+      bytes: 65536,
+    });
+    for (const bytes of [0, -1, 1.5, "9", 2 ** 31 + 1, undefined])
+      expect(parseCommand({ v: 1, type: "ack", bytes })).toBeNull();
   });
   test("a window without a parent has no allowed origin", () => {
     const top = { location: {} };
@@ -151,6 +192,39 @@ test.describe("bridge in a cross-origin parent", () => {
     expect(await page.evaluate(() => window.text)).toBe("");
   });
 
+  test("stop during boot is honoured and a later boot reaches ready", async () => {
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    await state("booting");
+    await sent({ type: "stop" });
+    await state("stopped");
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    // A boot while one is running is answered, not silently dropped.
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    await expect
+      .poll(async () =>
+        (await events()).some((e) => e.detail?.startsWith("ignored boot")),
+      )
+      .toBe(true);
+    await state("ready", "shell");
+    const states = (await events())
+      .filter((e) => e.type === "state" && !e.detail)
+      .map((e) => e.state);
+    expect(states.slice(0, 4)).toEqual([
+      "booting",
+      "stopped",
+      "booting",
+      "ready",
+    ]);
+    await sent({ type: "stop" });
+    await expect
+      .poll(
+        async () =>
+          (await events()).filter((e) => e.state === "stopped").length,
+      )
+      .toBe(2);
+    await page.evaluate(() => (window.events.length = 0));
+  });
+
   test("boot reaches ready and input yields bytes", async () => {
     await sent({
       type: "boot",
@@ -168,9 +242,12 @@ test.describe("bridge in a cross-origin parent", () => {
     await mark();
     await sent({
       type: "input",
-      data: "cat /proc/net/dev | wc -l; echo done-net\n",
+      data: "ls /sys/class/net | tr '\\n' ' '; echo; echo done-net\n",
     });
     await seen(/done-net/);
+    expect(await page.evaluate(() => window.text)).not.toMatch(
+      /\b(?:eth|ens|enp|wlan|tun|wg)\d/,
+    );
   });
 
   test("resize reaches the pty", async () => {
@@ -244,30 +321,31 @@ test.describe("bridge in a cross-origin parent", () => {
     await seen(/back-in-shell/);
   });
 
+  const shellReady = async () =>
+    (await events()).filter(
+      (e) => e.type === "state" && e.state === "ready" && e.agent === "shell",
+    ).length;
   test("an agent that exits restores the shell", async () => {
+    await page.evaluate(() => (window.events.length = 0));
     await sent({ type: "launch", agent: "claude" });
     await state("ready", "claude");
+    const claudeExited = async () =>
+      (await events()).some((e) => e.type === "exit" && e.agent === "claude");
     await sent({ type: "input", data: "\x03" });
     await page.waitForTimeout(500);
     await sent({ type: "input", data: "\x03" });
-    await sent({ type: "input", data: "\x04" });
-    await expect
-      .poll(
-        async () =>
-          (await events()).some(
-            (e) => e.type === "exit" && e.agent === "claude",
-          ),
-        {
-          timeout: 120000,
-        },
-      )
-      .toBe(true);
+    // Ctrl-D only if Claude is still running: it must not reach the new shell.
+    await page.waitForTimeout(15000);
+    if (!(await claudeExited())) await sent({ type: "input", data: "\x04" });
+    await expect.poll(claudeExited, { timeout: 120000 }).toBe(true);
+    await expect.poll(shellReady, { timeout: 60000 }).toBeGreaterThan(0);
     await mark();
     await sent({ type: "input", data: "echo restored-shell\n" });
     await seen(/restored-shell/);
   });
 
   test("a guest shell that exits is reported and respawned", async () => {
+    await page.evaluate(() => (window.events.length = 0));
     const exits = async () =>
       (await events()).filter((e) => e.type === "exit" && e.agent === "shell");
     await mark();
@@ -275,17 +353,49 @@ test.describe("bridge in a cross-origin parent", () => {
     await expect
       .poll(async () => (await exits()).length, { timeout: 60000 })
       .toBe(1);
-    await expect
-      .poll(
-        async () => (await events()).filter((e) => e.type === "state").at(-1),
-        {
-          timeout: 60000,
-        },
-      )
-      .toMatchObject({ state: "ready", agent: "shell" });
+    await expect.poll(shellReady, { timeout: 60000 }).toBeGreaterThan(0);
     await mark();
     await sent({ type: "input", data: "echo respawned-shell\n" });
     await seen(/respawned-shell/);
+  });
+
+  test("a crash-looping shell tears the guest down and boot recovers", async () => {
+    await page.evaluate(() => (window.events.length = 0));
+    const last = async () =>
+      (await events()).filter((e) => e.type === "state").at(-1);
+    for (let i = 1; i <= 8; i++) {
+      await sent({ type: "input", data: "exit\n" });
+      await expect
+        .poll(
+          async () =>
+            (await events()).filter(
+              (e) => e.type === "exit" && e.agent === "shell",
+            ).length,
+          { timeout: 60000 },
+        )
+        .toBe(i);
+      await expect
+        .poll(async () => (await last())?.state, { timeout: 60000 })
+        .toMatch(/^(ready|error)$/);
+      if ((await last()).state === "error") break;
+      expect(i).toBeLessThan(8);
+    }
+    await expect
+      .poll(
+        async () => (await events()).filter((e) => e.type === "state").at(-1),
+        { timeout: 60000 },
+      )
+      .toMatchObject({
+        state: "error",
+        detail: expect.stringContaining("keeps exiting"),
+      });
+    // The guest is gone, so input is dropped and boot is accepted from error.
+    await page.evaluate(() => (window.events.length = 0));
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    await state("ready", "shell");
+    await mark();
+    await sent({ type: "input", data: "echo after-recovery\n" });
+    await seen(/after-recovery/);
   });
 
   test("stop ends the guest and allows a fresh boot", async () => {
@@ -318,4 +428,64 @@ test("a bridge with no framing parent never answers", async ({ page }) => {
   ).toBe(true);
   expect(received).toHaveLength(2);
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
+});
+
+test("a boot that cannot finish in time ends in error and can be retried", async ({
+  browser,
+}) => {
+  test.skip(!!process.env.E2E_BASE_URL, "local only");
+  const harness = await startHarness();
+  const page = await (await browser.newContext()).newPage();
+  try {
+    await page.goto(PARENT_ORIGIN + "/?bootTimeout=300");
+    const states = () =>
+      page.evaluate(() => window.events.filter((e) => e.type === "state"));
+    await expect
+      .poll(() => page.evaluate(() => window.events.length))
+      .toBeGreaterThan(0);
+    await page.evaluate(() =>
+      window.send({ type: "boot", cols: 80, rows: 24 }),
+    );
+    await expect
+      .poll(async () => (await states()).at(-1), { timeout: 30000 })
+      .toMatchObject({
+        state: "error",
+        detail: expect.stringMatching(/timed out/i),
+      });
+    // Error accepts a new boot (which times out again here, proving it ran).
+    await page.evaluate(() =>
+      window.send({ type: "boot", cols: 80, rows: 24 }),
+    );
+    await expect
+      .poll(
+        async () =>
+          (await states()).filter((e) => e.state === "booting").length,
+        { timeout: 30000 },
+      )
+      .toBe(2);
+  } finally {
+    await page.context().close();
+    await harness.close();
+  }
+});
+
+test("HTML pages are framable only by the configured parent, in any URL case", async ({
+  request,
+}) => {
+  test.skip(!!process.env.E2E_BASE_URL, "local only");
+  for (const path of [
+    "/",
+    "/bridge",
+    "/BRIDGE",
+    "/Bridge/",
+    "/bridge.html",
+    "/INDEX.HTML",
+  ]) {
+    const res = await request.get(path);
+    if (res.status() !== 200) continue;
+    expect(res.headers()["content-security-policy"], path).toBe(
+      "frame-ancestors 'self' " + PARENT_ORIGIN,
+    );
+  }
+  expect((await request.get("/BRIDGE")).status()).toBe(200);
 });

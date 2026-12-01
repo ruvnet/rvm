@@ -23,6 +23,18 @@ function parseRange(header, size) {
     ? { offset: start, length: end - start + 1 }
     : null;
 }
+// Mirrors embed-origin.mjs: https, or http on localhost / 127.0.0.1 only.
+function embedParent(raw) {
+  try {
+    const url = new URL(String(raw ?? ""));
+    const local = ["localhost", "127.0.0.1"].includes(url.hostname);
+    if (url.protocol === "https:" || (url.protocol === "http:" && local))
+      return url.origin;
+  } catch {
+    /* ignored below */
+  }
+  return "";
+}
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -69,7 +81,7 @@ export default {
     const tag = '"' + digest + '"',
       headers = new Headers(isolation);
     if (path.endsWith(".html")) {
-      const parent = env.EMBED_ORIGIN ? new URL(env.EMBED_ORIGIN).origin : "";
+      const parent = embedParent(env.EMBED_ORIGIN);
       headers.set(
         "Content-Security-Policy",
         "frame-ancestors 'self'" + (parent ? " " + parent : ""),
