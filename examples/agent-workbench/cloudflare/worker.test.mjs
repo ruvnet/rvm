@@ -17,13 +17,21 @@ const manifest = {
   "/acceleration.js": ["sw", 33],
   "/index.html": ["page", 100],
   "/embed.html": ["embed", 125],
+  "/bridge.html": ["bridge", 90],
 };
+// Inline the fixture manifest and the shared embed-origin module, which the
+// real bundle resolves through wrangler.
+const shared = (
+  await readFile(new URL("../embed-origin.mjs", import.meta.url), "utf8")
+).replace("export function", "function");
 const source = (
   await readFile(new URL("./worker.mjs", import.meta.url), "utf8")
-).replace(
-  'import assets from "./assets.json";',
-  "const assets=" + JSON.stringify(manifest) + ";",
-);
+)
+  .replace(
+    'import assets from "./assets.json";',
+    "const assets=" + JSON.stringify(manifest) + ";",
+  )
+  .replace('import { embedParent } from "../embed-origin.mjs";', shared);
 const { default: worker } = await import(
   "data:text/javascript;base64," + Buffer.from(source).toString("base64")
 );
@@ -33,13 +41,13 @@ const r2 = {
     return { json: async () => ({ "/app.js": ["old", 21] }) };
   },
 };
-function head(path, headers = {}) {
+function head(path, headers = {}, embed = "https://parent.example.com") {
   return worker.fetch(
     new Request("https://console.example.org" + path, {
       method: "HEAD",
       headers,
     }),
-    { BUCKET: r2, EMBED_ORIGIN: "https://parent.example.com" },
+    { BUCKET: r2, EMBED_ORIGIN: embed },
     {},
   );
 }
@@ -61,7 +69,7 @@ test("current and archived browser imports keep their release on a custom origin
 });
 
 test("root and embed stay isolated and the pinned accelerator can control root", async () => {
-  for (const route of ["/", "/embed"]) {
+  for (const route of ["/", "/embed", "/bridge"]) {
     const response = await head(route);
     assert.equal(response.status, 200);
     assert.equal(
@@ -83,6 +91,46 @@ test("root and embed stay isolated and the pinned accelerator can control root",
     Range: "bytes=1-4",
   });
   assert.equal(range.headers.get("Content-Range"), "bytes 1-4/21");
+});
+
+test("EMBED_ORIGIN is validated and a bad value never breaks pages", async () => {
+  const csp = async (embed) => {
+    const res = await head("/bridge", {}, embed);
+    assert.equal(res.status, 200);
+    return [
+      res.headers.get("Content-Security-Policy"),
+      res.headers.get("Cross-Origin-Resource-Policy"),
+    ];
+  };
+  const none = ["frame-ancestors 'self'", "same-origin"];
+  for (const bad of [
+    "not a url",
+    "null",
+    "http://evil.example",
+    "javascript:alert(1)",
+    "file:///tmp/x",
+    "https://*.a.com",
+    "https://a.com;script-src",
+    "https://a.com,b.com",
+    "https://a.com.",
+    "https://a.com b.com",
+    "https://",
+    "",
+    null,
+  ])
+    assert.deepEqual(await csp(bad), none, String(bad));
+  assert.deepEqual(await csp("https://pro.example.com/path?q=1#f"), [
+    "frame-ancestors 'self' https://pro.example.com",
+    "cross-origin",
+  ]);
+  assert.deepEqual(await csp("http://localhost:3000"), [
+    "frame-ancestors 'self' http://localhost:3000",
+    "cross-origin",
+  ]);
+  assert.deepEqual(await csp("http://127.0.0.1:4174"), [
+    "frame-ancestors 'self' http://127.0.0.1:4174",
+    "cross-origin",
+  ]);
 });
 
 test("a guest package cache miss verifies the complete release before serving a range", async (t) => {

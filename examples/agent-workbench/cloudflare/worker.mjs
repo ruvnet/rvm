@@ -1,4 +1,5 @@
 import assets from "./assets.json";
+import { embedParent } from "../embed-origin.mjs";
 const isolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
@@ -36,7 +37,9 @@ export default {
         ? "/index.html"
         : url.pathname === "/embed"
           ? "/embed.html"
-          : url.pathname;
+          : url.pathname === "/bridge"
+            ? "/bridge.html"
+            : url.pathname;
     const pinned = /^\/ui\/([0-9a-f]{64})(\/.+)$/.exec(path);
     let manifest = assets,
       route = path;
@@ -67,7 +70,7 @@ export default {
     const tag = '"' + digest + '"',
       headers = new Headers(isolation);
     if (path.endsWith(".html")) {
-      const parent = env.EMBED_ORIGIN ? new URL(env.EMBED_ORIGIN).origin : "";
+      const parent = embedParent(env.EMBED_ORIGIN);
       headers.set(
         "Content-Security-Policy",
         "frame-ancestors 'self'" + (parent ? " " + parent : ""),

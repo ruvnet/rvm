@@ -54,6 +54,7 @@ await walk(path.join(root, "public"), "");
 for (const [route, [digest]] of Object.entries(assets)) {
   if (
     route !== "/index.html" &&
+    route !== "/bridge.html" &&
     !/^\/(?:images|hot|kernel|terminal|fit|rvf)\//.test(route)
   ) {
     uploads["objects/" + digest] = files[digest];
@@ -122,7 +123,7 @@ for (const name of ["debian", "tools"]) {
       let group = [],
         used = 0;
       for (const [start, end] of merged) {
-        for (let s = start; s < end; ) {
+        for (let s = start; s < end;) {
           const bound = Math.min(end, s + capacity - used);
           group.push([s, bound]);
           used += bound - s;
@@ -205,37 +206,48 @@ async function buildUI() {
       prefix + "/" + dir + "/",
     ]),
   );
-  // Start the main UI imports in parallel as soon as the document head arrives.
-  const preload = [
-    "/app.js",
-    "/editor.js",
-    "/dashboard.js",
-    "/kernel/web.mjs",
-    "/terminal/lib/xterm.mjs",
-  ]
-    .map((route) => '<link rel="modulepreload" href="' + prefix + route + '">')
-    .join("");
-  const html = (await fs.readFile(path.join(root, "public/index.html"), "utf8"))
-    .replace(
-      /\b(src|href)="(\/[^"?#]*)(?:\?[^"]*)?"/g,
-      (original, attr, url) =>
-        Object.hasOwn(ui, url) ? attr + '="' + prefix + url + '"' : original,
+  // Both pages share one release: pinned URLs, import map and disk manifest.
+  for (const page of ["index", "bridge"]) {
+    // Start the page's imports in parallel as soon as the document head arrives.
+    const preload = (
+      page === "index"
+        ? [
+            "/app.js",
+            "/editor.js",
+            "/dashboard.js",
+            "/kernel/web.mjs",
+            "/terminal/lib/xterm.mjs",
+          ]
+        : ["/bridge.js", "/guest-boot.js", "/kernel/web.mjs"]
     )
-    .replace(
-      "</head>",
-      '<meta name="rvm-release" content="' +
-        releaseUrl +
-        '">' +
-        '<script type="importmap">' +
-        JSON.stringify({ imports }) +
-        "</script>" +
-        preload +
+      .map(
+        (route) => '<link rel="modulepreload" href="' + prefix + route + '">',
+      )
+      .join("");
+    const html = (
+      await fs.readFile(path.join(root, "public/" + page + ".html"), "utf8")
+    )
+      .replace(
+        /\b(src|href)="(\/[^"?#]*)(?:\?[^"]*)?"/g,
+        (original, attr, url) =>
+          Object.hasOwn(ui, url) ? attr + '="' + prefix + url + '"' : original,
+      )
+      .replace(
         "</head>",
-    );
-  const htmlFile = path.join(output, "index.html");
-  await fs.writeFile(htmlFile, html);
-  await add("/index.html", htmlFile);
-  for (const route of ["/embed.html", "/index.html"]) {
+        '<meta name="rvm-release" content="' +
+          releaseUrl +
+          '">' +
+          '<script type="importmap">' +
+          JSON.stringify({ imports }) +
+          "</script>" +
+          preload +
+          "</head>",
+      );
+    const htmlFile = path.join(output, page + ".html");
+    await fs.writeFile(htmlFile, html);
+    await add("/" + page + ".html", htmlFile);
+  }
+  for (const route of ["/embed.html", "/index.html", "/bridge.html"]) {
     const [digest] = assets[route];
     uploads["objects/" + digest] = files[digest];
   }
