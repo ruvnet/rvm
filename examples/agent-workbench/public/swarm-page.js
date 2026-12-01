@@ -102,9 +102,9 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
       <div class="sw-desk-tabs" role="tablist" aria-label="Swarm details">${buttonTabs(tabs)}</div>
       <div id="swarm-desk-peers" class="sw-desk-view" role="tabpanel" aria-labelledby="swarm-desk-tab-peers">
         <div class="sw-desk-peer-list" aria-label="Choose a peer"></div>
-        <dialog class="sw-desk-inspector" id="swarm-desk-inspector" aria-labelledby="swarm-desk-node-name"><button type="button" id="swarm-desk-close-peer">Close</button>
-          <div class="sw-desk-inspector-head"><h3 id="swarm-desk-node-name"></h3><button id="swarm-desk-peer-terminal" type="button">${icon("terminal")}Open terminal</button></div>
-          <p id="swarm-desk-node-description"></p><dl id="swarm-desk-node-fields"></dl>
+        <dialog class="sw-desk-inspector" id="swarm-desk-inspector" aria-labelledby="swarm-desk-node-name">
+          <div class="sw-desk-inspector-head"><h3 id="swarm-desk-node-name"></h3><button type="button" id="swarm-desk-close-peer">Close</button></div>
+          <p id="swarm-desk-node-description"></p><dl id="swarm-desk-node-fields"></dl><div class="peer-actions"><button id="swarm-desk-peer-terminal" type="button">${icon("terminal")}Open terminal</button></div>
         </dialog>
       </div>
       <div id="swarm-desk-verification" class="sw-desk-view" role="tabpanel" aria-labelledby="swarm-desk-tab-verification" hidden>

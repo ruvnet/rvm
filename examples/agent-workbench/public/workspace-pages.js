@@ -45,6 +45,13 @@ export function initWorkspacePages(onView) {
     subtitle = document.querySelector(".heading p");
   const homeTitle = title.textContent,
     homeDescription = subtitle.textContent;
+  const jump = get("workspace-jump");
+  for (const link of nav)
+    jump.add(new Option(link.textContent.trim(), link.hash.slice(1)));
+  jump.add(new Option("Code editor", "editor"));
+  jump.add(new Option("Changes", "changes"));
+  jump.hidden = false;
+  jump.onchange = () => navigate(jump.value);
   const placeholders = new Map();
   for (const { cards } of Object.values(pages)) {
     for (const name of cards) {
@@ -86,6 +93,7 @@ export function initWorkspacePages(onView) {
     const label =
       pages[id]?.title ||
       { operations: "Overview", editor: "Code editor", changes: "Changes" }[id];
+    jump.value = id === "operations" ? "overview" : id;
     document.querySelector(".crumb b").textContent = label;
     title.textContent = dedicated ? label : homeTitle;
     subtitle.textContent = dedicated ? pages[id].description : homeDescription;
