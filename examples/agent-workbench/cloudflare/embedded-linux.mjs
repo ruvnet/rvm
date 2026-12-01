@@ -1,7 +1,8 @@
 import html from "./linux-widget.mjs";
 
 const origin = "https://rvm-agent-workbench.ruv.workers.dev";
-const uri = "ui://rvm/linux-workspace-v1.html";
+const previousUri = "ui://rvm/linux-workspace-v1.html";
+const uri = "ui://rvm/linux-workspace-v2.html";
 const mimeType = "text/html;profile=mcp-app";
 const workspaceUrl = origin + "/#terminal";
 const workspace = {
@@ -15,22 +16,26 @@ const supportedVersions = [modern, ...legacy];
 const serverInfo = {
   name: "rvm-embedded-linux",
   title: "RVM Embedded Linux",
-  version: "1.0.0",
+  version: "1.1.0",
 };
 const capabilities = { tools: {}, resources: {} };
 const schemes = [{ type: "noauth" }];
 const tool = {
   name: "open_linux_workspace",
-  title: "Open Linux workspace",
+  title: "Open inline Linux terminal",
   description:
-    "Open an interactive Debian ARM64 workspace when the user asks to open, boot or use a Linux terminal in ChatGPT. The user boots and controls the guest in their browser.",
+    "Open the interactive Debian ARM64 terminal directly in this conversation when the user asks to open, boot, or use Linux. The embedded terminal runs in the user's browser.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   outputSchema: {
     type: "object",
     additionalProperties: false,
     required: Object.keys(workspace),
     properties: {
-      workspaceUrl: { type: "string", format: "uri" },
+      workspaceUrl: {
+        type: "string",
+        format: "uri",
+        description: "Standalone fallback for clients without widget support.",
+      },
       distribution: { type: "string" },
       architecture: { type: "string" },
     },
@@ -46,8 +51,8 @@ const tool = {
     securitySchemes: schemes,
     ui: { resourceUri: uri, visibility: ["model"] },
     "openai/outputTemplate": uri,
-    "openai/toolInvocation/invoking": "Opening Linux workspace",
-    "openai/toolInvocation/invoked": "Linux workspace ready to open",
+    "openai/toolInvocation/invoking": "Opening inline Linux terminal",
+    "openai/toolInvocation/invoked": "Embedded terminal requested",
   },
 };
 const resource = {
@@ -65,7 +70,7 @@ const metadata = {
   "openai/widgetDomain": origin,
   "openai/widgetPrefersBorder": true,
   "openai/widgetDescription":
-    "Boot a user-controlled Debian guest in a browser workspace, or open the isolated workspace in a new tab.",
+    "An interactive Debian ARM64 terminal with a keyboard prompt and boot status appears directly in the conversation.",
   "openai/widgetCSP": {
     connect_domains: [],
     resource_domains: [],
@@ -274,9 +279,11 @@ export async function handleLinuxMcp(request) {
     case "resources/templates/list":
       return success({ resourceTemplates: [] });
     case "resources/read":
-      if (params.uri !== uri) return error(id, -32002, "Resource not found");
+      // ChatGPT can retain an older tool descriptor until the plugin is refreshed.
+      if (params.uri !== uri && params.uri !== previousUri)
+        return error(id, -32002, "Resource not found");
       return success({
-        contents: [{ uri, mimeType, text: html, _meta: metadata }],
+        contents: [{ uri: params.uri, mimeType, text: html, _meta: metadata }],
       });
     case "tools/call": {
       if (params.name !== tool.name) return error(id, -32602, "Unknown tool");
@@ -288,9 +295,7 @@ export async function handleLinuxMcp(request) {
         content: [
           {
             type: "text",
-            text:
-              "Open the Linux workspace and choose Boot to start Debian. Standalone terminal: " +
-              workspaceUrl,
+            text: "Opening the Debian terminal in this conversation. The embedded terminal shows boot progress and the shell prompt.",
           },
         ],
       });

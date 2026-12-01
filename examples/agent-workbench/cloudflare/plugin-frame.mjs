@@ -4,6 +4,7 @@ export function frameAncestors(chatgpt, embedOrigin) {
   if (chatgpt)
     parents.push(
       "https://chatgpt.com",
+      "https://rvm-linux-web.ruv.chatgpt.site",
       "https://web-sandbox.oaiusercontent.com",
       "https://*.web-sandbox.oaiusercontent.com",
     );

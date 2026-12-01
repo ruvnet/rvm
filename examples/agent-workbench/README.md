@@ -8,7 +8,7 @@ A local browser UI boots Debian ARM64 using Unkernel in a Web Worker. The termin
 
 ## Embedded Linux in ChatGPT
 
-The **RVM Embedded Linux** plugin opens this workbench in a conversation. Ask it to open a Linux workspace, then select **Open terminal** in the widget to boot the guest. Run `uname -srm` and `id -u` to read the guest kernel and user ID. The guest runs in a browser worker and reads the Debian and tools disks on demand. Opening the plugin alone allocates no guest. In browsers without shared memory the worker can exchange messages with a single virtual CPU. WebAssembly JSPI and a compatible browser are required.
+The **RVM Linux for Web** plugin embeds this workbench directly in a conversation. Ask it to open a Linux workspace. The visible tool card starts Debian and displays an interactive terminal. The **Open terminal** button also starts or reopens the guest manually. Run `uname -srm` and `id -u` to read the guest kernel and user ID. The guest runs in a browser worker and reads the Debian and tools disks on demand. Opening an unrelated conversation or loading the widget shell alone allocates no guest. In browsers without shared memory the worker can exchange messages with a single virtual CPU. WebAssembly JSPI and a compatible browser are required.
 
 To connect your own account on the web, open **ChatGPT → Plugins → + → Add custom MCP server**. Enter `https://rvm-agent-workbench.ruv.workers.dev/mcp`, select no authentication, and create and install the plugin. In a new Work chat, select it with `@`. An owner-private MCP-enabled ChatGPT Site can also provision a web app and its plugin. The [portable ZIP](chatgpt-plugin/) is a desktop distribution.
 

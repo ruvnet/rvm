@@ -60,13 +60,17 @@ async function discoverWidget(page, baseURL) {
   });
 }
 
-function hostDocument(result, isolated) {
+function hostDocument(isolated) {
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RVM Apps protocol test</title>
     <style>body{margin:0}#widget{display:block;border:0;width:100%;height:720px}</style>
+    ${isolated ? '<div style="height:200vh" aria-hidden="true"></div>' : ""}
     <iframe id="widget" sandbox="allow-scripts allow-same-origin allow-popups" ${isolated ? 'allow="cross-origin-isolated"' : ""}></iframe>
     <script>
     const widget = document.querySelector("#widget");
     window.initialized = false;
+    window.deliver = result => widget.contentWindow.postMessage({
+      jsonrpc:"2.0", method:"ui/notifications/tool-result", params:result
+    }, ${JSON.stringify(sandbox)});
     addEventListener("message", event => {
       if (event.source !== widget.contentWindow || event.origin !== ${JSON.stringify(sandbox)}) return;
       const request = event.data;
@@ -78,7 +82,6 @@ function hostDocument(result, isolated) {
         }}, event.origin);
       } else if (request.method === "ui/notifications/initialized") {
         window.initialized = true;
-        widget.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/tool-result",params:${JSON.stringify(result).replaceAll("<", "\\u003c")}},event.origin);
       } else if (request.method === "ui/notifications/size-changed" && request.params.height > 0) {
         widget.style.height = Math.min(request.params.height, 1600) + "px";
       } else if (request.method === "ui/open-link") {
@@ -90,11 +93,31 @@ function hostDocument(result, isolated) {
     </script>`;
 }
 
-for (const isolated of [false, true]) {
+async function notifyWidget(page, widget, result) {
+  // Wait for the actual cross-origin notification to finish dispatching before
+  // checking negative assertions, such as duplicate delivery after close.
+  await widget.locator("body").evaluate(() => {
+    window.resultDelivered = new Promise((resolve) => {
+      const onMessage = (event) => {
+        if (
+          event.source !== parent ||
+          event.data?.method !== "ui/notifications/tool-result"
+        )
+          return;
+        window.removeEventListener("message", onMessage);
+        resolve();
+      };
+      window.addEventListener("message", onMessage);
+    });
+  });
+  await page.evaluate((payload) => window.deliver(payload), result);
+  await widget.locator("body").evaluate(() => window.resultDelivered);
+}
+
+for (const mode of ["messages", "shared", "legacy"]) {
+  const isolated = mode === "shared";
   test(
-    "MCP Linux widget boots Debian in a " +
-      (isolated ? "shared-memory" : "message-only") +
-      " host",
+    "MCP Linux widget automatically boots visible Debian in " + mode + " mode",
     async ({ page, context, baseURL }, testInfo) => {
       if (!isolated) await page.setViewportSize({ width: 390, height: 844 });
       const { result, resource } = await discoverWidget(page, baseURL);
@@ -146,7 +169,7 @@ for (const isolated of [false, true]) {
         route.request().url() === workbench + hostPath
           ? route.fulfill({
               headers: responseHeaders,
-              body: hostDocument(result, isolated),
+              body: hostDocument(isolated),
             })
           : route.abort(),
       );
@@ -164,19 +187,48 @@ for (const isolated of [false, true]) {
         "href",
         result.structuredContent.workspaceUrl,
       );
-      await widget.locator("#open-workbench").click();
-      await expect
-        .poll(() => page.evaluate(() => window.openedLink))
-        .toBe(result.structuredContent.workspaceUrl);
+      const frame = widget.locator("#workbench-frame");
+      await expect(frame).toHaveCount(0);
+      await notifyWidget(page, widget, { ...result, isError: true });
+      await expect(frame).toHaveCount(0);
+      const invalid = {
+        ...result,
+        structuredContent: {
+          ...result.structuredContent,
+          workspaceUrl: "https://example.invalid/",
+        },
+      };
+      await notifyWidget(page, widget, invalid);
+      await expect(frame).toHaveCount(0);
+      if (isolated) {
+        await expect(widget.locator("#open-inline")).not.toBeInViewport();
+        await notifyWidget(page, widget, result);
+        await expect(frame).toHaveCount(0);
+      }
       expect(framesRequested).toBe(0);
       const start = Date.now();
-      await widget.locator("#open-inline").click();
+      if (isolated) {
+        await page.locator("#widget").scrollIntoViewIfNeeded();
+      } else if (mode === "legacy") {
+        await widget.locator("body").evaluate((_body, output) => {
+          window.openai = { toolOutput: output };
+          window.dispatchEvent(
+            new CustomEvent("openai:set_globals", {
+              detail: { globals: { toolOutput: output } },
+            }),
+          );
+        }, result.structuredContent);
+      } else {
+        await notifyWidget(page, widget, result);
+      }
       const guest = widget.frameLocator("#workbench-frame");
       await expect(guest.locator("#state")).toHaveText("Ready", {
         timeout: 120000,
       });
       await expect(widget.locator("#status")).toContainText("Guest running");
       const readyMs = Date.now() - start;
+      await notifyWidget(page, widget, result);
+      await expect(guest.locator("#state")).toHaveText("Ready");
       expect(
         await guest.locator("body").evaluate(() => crossOriginIsolated),
       ).toBe(isolated);
@@ -222,7 +274,22 @@ for (const isolated of [false, true]) {
       await guest.locator("#stop").click();
       await expect(guest.locator("#state")).toHaveText("Stopped");
       await widget.locator("#end-session").click();
-      await expect(widget.locator("#workbench-frame")).toHaveCount(0);
+      await notifyWidget(page, widget, result);
+      await expect(frame).toHaveCount(0);
+      expect(framesRequested).toBe(1);
+      await widget.locator("#open-workbench").click();
+      await expect
+        .poll(() => page.evaluate(() => window.openedLink))
+        .toBe(result.structuredContent.workspaceUrl);
+      if (mode === "messages") {
+        await widget.locator("#open-inline").click();
+        await expect(guest.locator("#state")).toHaveText("Ready", {
+          timeout: 120000,
+        });
+        expect(framesRequested).toBe(2);
+        await widget.locator("#end-session").click();
+        await expect(frame).toHaveCount(0);
+      }
     },
   );
 }

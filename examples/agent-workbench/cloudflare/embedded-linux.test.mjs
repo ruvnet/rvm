@@ -57,6 +57,9 @@ test("a stateless client discovers the tool, opens the workspace and loads the w
     await call("tools/call", { name: tool.name, arguments: {} }),
   );
   assert.equal(invocation.structuredContent.architecture, "arm64");
+  assert.match(invocation.content[0].text, /in this conversation/);
+  assert.doesNotMatch(invocation.content[0].text, /https?:|choose Boot/i);
+  assert.equal(uri, tool._meta["openai/outputTemplate"]);
   assert.equal(
     invocation.structuredContent.workspaceUrl,
     new URL("/#terminal", endpoint).href,
@@ -66,6 +69,11 @@ test("a stateless client discovers the tool, opens the workspace and loads the w
   } = await result(await call("resources/read", { uri }));
   assert.equal(component.mimeType, "text/html;profile=mcp-app");
   assert.ok(component.text.includes("<html"));
+  const old = "ui://rvm/linux-workspace-v1.html";
+  assert.notEqual(uri, old);
+  const cached = await result(await call("resources/read", { uri: old }));
+  assert.equal(cached.contents[0].uri, old);
+  assert.equal(cached.contents[0].text, component.text);
   assert.deepEqual(component._meta.ui.csp.frameDomains, [
     new URL(endpoint).origin,
   ]);

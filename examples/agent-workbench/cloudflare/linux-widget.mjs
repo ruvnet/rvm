@@ -46,9 +46,26 @@ export default `<!doctype html>
   const appOrigin = new URL(external.href).origin;
   let frame, bootTimeout, bridgeOrigin, bridgeReady = false, canOpenLinks = false;
   let lastHeight = -1, forceAnchor = false, linkRequest = 0, linkTimer, nextId = 2;
+  let launchRequested = false, autoLaunchUsed = false, tornDown = false;
+  let inView = typeof IntersectionObserver !== "function";
   function send(message) {
-    if (parent !== window) parent.postMessage({jsonrpc:"2.0", ...message}, bridgeOrigin || "*");
+    if (parent !== window) parent.postMessage({jsonrpc:"2.0", ...message}, bridgeOrigin && bridgeOrigin !== "null" ? bridgeOrigin : "*");
   }
+  function maybeOpen() {
+    if (launchRequested && !autoLaunchUsed && !tornDown && inView && !document.hidden) start(false);
+  }
+  function acceptOutput(output) {
+    if (parent === window || tornDown || output?.workspaceUrl !== external.href ||
+        output.distribution !== "Debian" || output.architecture !== "arm64") return;
+    launchRequested = true;
+    maybeOpen();
+  }
+  const visibility = inView ? undefined : new IntersectionObserver(([entry]) => {
+    inView = entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0;
+    maybeOpen();
+  });
+  visibility?.observe(document.querySelector("main"));
+  document.addEventListener("visibilitychange", maybeOpen);
   function resized() {
     const height = Math.ceil(document.body.getBoundingClientRect().height);
     if (bridgeReady && height !== lastHeight) {
@@ -79,15 +96,19 @@ export default `<!doctype html>
     if (event.source !== parent || parent === window || message.jsonrpc !== "2.0" ||
         (bridgeOrigin && event.origin !== bridgeOrigin)) return;
     if (message.id === 1 && !bridgeReady && message.result && !message.method) {
-      bridgeOrigin = event.origin === "null" ? undefined : event.origin;
+      bridgeOrigin = event.origin;
       bridgeReady = true;
       canOpenLinks = !!message.result.hostCapabilities?.openLinks;
       send({method:"ui/notifications/initialized", params:{}});
       resized();
+    } else if (bridgeReady && message.method === "ui/notifications/tool-result" &&
+               message.id === undefined && !message.params?.isError) {
+      acceptOutput(message.params?.structuredContent);
     } else if (linkRequest && message.id === linkRequest && !message.method) {
       if (message.error || message.result?.isError) nativeLink();
       else { clearTimeout(linkTimer); linkRequest = 0; }
     } else if (message.method === "ui/resource-teardown" && message.id != null) {
+      tornDown = true;
       end();
       send({id:message.id, result:{}});
     }
@@ -95,7 +116,14 @@ export default `<!doctype html>
   new ResizeObserver(resized).observe(document.body);
   send({id:1, method:"ui/initialize", params:{appInfo:{name:"RVM Linux Terminal",version:"1.0.0"},
     appCapabilities:{}, protocolVersion:"2026-01-26"}});
+  window.addEventListener("openai:set_globals", (event) => {
+    if (window.openai) acceptOutput(event.detail?.globals?.toolOutput ?? window.openai.toolOutput);
+  });
+  acceptOutput(window.openai?.toolOutput);
   function end() {
+    autoLaunchUsed = true;
+    launchRequested = false;
+    visibility?.disconnect();
     clearTimeout(bootTimeout);
     frame?.remove();
     frame = undefined;
@@ -104,8 +132,11 @@ export default `<!doctype html>
     status.textContent = "Workspace closed. Open the terminal to start a fresh guest.";
   }
   close.onclick = () => { end(); open.focus(); };
-  open.onclick = () => {
-    if (frame) return;
+  open.onclick = () => start(true);
+  function start(manual) {
+    if (frame || tornDown) return;
+    autoLaunchUsed = true;
+    visibility?.disconnect();
     frame = document.createElement("iframe");
     frame.id = "workbench-frame";
     frame.title = "RVM Linux agent workspace";
@@ -114,12 +145,12 @@ export default `<!doctype html>
     screen.append(frame);
     open.hidden = true;
     close.hidden = false;
-    close.focus();
+    if (manual) close.focus();
     status.textContent = "Opening the Debian guest…";
     bootTimeout = setTimeout(() => {
       status.textContent = "Still waiting for the guest. If the terminal is unavailable here, choose Open in browser.";
     }, 25000);
-  };
+  }
   external.onclick = (event) => {
     if (forceAnchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     if (bridgeReady && canOpenLinks) {
