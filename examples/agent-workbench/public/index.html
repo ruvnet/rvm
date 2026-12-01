@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>RVM · Agent operations</title>
     <link rel="stylesheet" href="/terminal/css/xterm.css" />
-    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/style.css?editor=1" />
   </head>
   <body>
     <a class="skip" href="#overview">Skip to workspace</a>
@@ -248,117 +248,222 @@
             </button>
           </div>
         </div>
-        <section class="runtime" aria-label="Runtime overview">
-          <div class="runtime-title">
-            <div class="core-icon">
-              <svg
-                class="icon"
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M12 20v2" />
-                <path d="M12 2v2" />
-                <path d="M17 20v2" />
-                <path d="M17 2v2" />
-                <path d="M2 12h2" />
-                <path d="M2 17h2" />
-                <path d="M2 7h2" />
-                <path d="M20 12h2" />
-                <path d="M20 17h2" />
-                <path d="M20 7h2" />
-                <path d="M7 20v2" />
-                <path d="M7 2v2" />
-                <rect x="4" y="4" width="16" height="16" rx="2" />
-                <rect x="8" y="8" width="8" height="8" rx="1" />
-              </svg>
-            </div>
-            <div>
-              <small>Workspace runtime</small>
-              <h2>Debian Linux</h2>
-            </div>
-            <output id="state" role="status">Stopped</output>
-          </div>
-          <div class="runtime-detail">
-            <div><small>Architecture</small><strong>ARM64</strong></div>
-            <div><small>Guest memory</small><strong>1 GiB</strong></div>
-            <div><small>Execution</small><strong>Web Worker</strong></div>
-          </div>
-          <div class="chip-art" aria-hidden="true">
-            <div></div>
-            <div></div>
-            <div></div>
-            <div>
-              <svg
-                class="icon"
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M12 20v2" />
-                <path d="M12 2v2" />
-                <path d="M17 20v2" />
-                <path d="M17 2v2" />
-                <path d="M2 12h2" />
-                <path d="M2 17h2" />
-                <path d="M2 7h2" />
-                <path d="M20 12h2" />
-                <path d="M20 17h2" />
-                <path d="M20 7h2" />
-                <path d="M7 20v2" />
-                <path d="M7 2v2" />
-                <rect x="4" y="4" width="16" height="16" rx="2" />
-                <rect x="8" y="8" width="8" height="8" rx="1" />
-              </svg>
-            </div>
-          </div>
-        </section>
-        <div class="columns">
-          <div class="stack">
-            <section class="card" id="agents">
-              <div class="card-head">
-                <div class="title">
-                  <svg
-                    class="icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M12 8V4H8" />
-                    <rect width="16" height="12" x="4" y="8" rx="2" />
-                    <path d="M2 14h2" />
-                    <path d="M20 14h2" />
-                    <path d="M15 13v2" />
-                    <path d="M9 13v2" />
-                  </svg>
-                  <h2>Agent manager</h2>
-                </div>
-                <span class="badge">2 clients</span>
-              </div>
-              <div
-                class="choices"
-                role="group"
-                aria-label="Select coding agent"
-              >
-                <button
-                  class="agent-tile"
-                  data-client="codex"
-                  aria-pressed="true"
+        <div class="workspace-tabs" role="tablist" aria-label="Workspace views">
+          <button
+            id="tab-operations"
+            role="tab"
+            aria-controls="operations"
+            aria-selected="true"
+          >
+            Operations
+          </button>
+          <button
+            id="tab-editor"
+            role="tab"
+            aria-controls="editor"
+            aria-selected="false"
+            tabindex="-1"
+          >
+            Code editor
+          </button>
+          <button
+            id="tab-changes"
+            role="tab"
+            aria-controls="changes"
+            aria-selected="false"
+            tabindex="-1"
+          >
+            Changes
+          </button>
+        </div>
+        <div role="tabpanel" id="operations" aria-labelledby="tab-operations">
+          <section class="runtime" aria-label="Runtime overview">
+            <div class="runtime-title">
+              <div class="core-icon">
+                <svg
+                  class="icon"
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
                 >
-                  <span class="avatar codex"
-                    ><svg
+                  <path d="M12 20v2" />
+                  <path d="M12 2v2" />
+                  <path d="M17 20v2" />
+                  <path d="M17 2v2" />
+                  <path d="M2 12h2" />
+                  <path d="M2 17h2" />
+                  <path d="M2 7h2" />
+                  <path d="M20 12h2" />
+                  <path d="M20 17h2" />
+                  <path d="M20 7h2" />
+                  <path d="M7 20v2" />
+                  <path d="M7 2v2" />
+                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                  <rect x="8" y="8" width="8" height="8" rx="1" />
+                </svg>
+              </div>
+              <div>
+                <small>Workspace runtime</small>
+                <h2>Debian Linux</h2>
+              </div>
+              <output id="state" role="status">Stopped</output>
+            </div>
+            <div class="runtime-detail">
+              <div><small>Architecture</small><strong>ARM64</strong></div>
+              <div><small>Guest memory</small><strong>1 GiB</strong></div>
+              <div><small>Execution</small><strong>Web Worker</strong></div>
+            </div>
+            <div class="chip-art" aria-hidden="true">
+              <div></div>
+              <div></div>
+              <div></div>
+              <div>
+                <svg
+                  class="icon"
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M12 20v2" />
+                  <path d="M12 2v2" />
+                  <path d="M17 20v2" />
+                  <path d="M17 2v2" />
+                  <path d="M2 12h2" />
+                  <path d="M2 17h2" />
+                  <path d="M2 7h2" />
+                  <path d="M20 12h2" />
+                  <path d="M20 17h2" />
+                  <path d="M20 7h2" />
+                  <path d="M7 20v2" />
+                  <path d="M7 2v2" />
+                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                  <rect x="8" y="8" width="8" height="8" rx="1" />
+                </svg>
+              </div>
+            </div>
+          </section>
+          <div class="columns">
+            <div class="stack">
+              <section class="card" id="agents">
+                <div class="card-head">
+                  <div class="title">
+                    <svg
+                      class="icon"
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path d="M12 8V4H8" />
+                      <rect width="16" height="12" x="4" y="8" rx="2" />
+                      <path d="M2 14h2" />
+                      <path d="M20 14h2" />
+                      <path d="M15 13v2" />
+                      <path d="M9 13v2" />
+                    </svg>
+                    <h2>Agent manager</h2>
+                  </div>
+                  <span class="badge">2 clients</span>
+                </div>
+                <div
+                  class="choices"
+                  role="group"
+                  aria-label="Select coding agent"
+                >
+                  <button
+                    class="agent-tile"
+                    data-client="codex"
+                    aria-pressed="true"
+                  >
+                    <span class="avatar codex"
+                      ><svg
+                        class="icon"
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path d="m7 11 2-2-2-2" />
+                        <path d="M11 13h4" />
+                        <rect
+                          width="18"
+                          height="18"
+                          x="3"
+                          y="3"
+                          rx="2"
+                          ry="2"
+                        /></svg></span
+                    ><strong>Codex</strong><small>OpenAI</small
+                    ><span class="choice-dot"></span></button
+                  ><button
+                    class="agent-tile"
+                    data-client="claude"
+                    aria-pressed="false"
+                  >
+                    <span class="avatar claude"
+                      ><svg
+                        class="icon"
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path
+                          d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"
+                        />
+                        <path d="M20 2v4" />
+                        <path d="M22 4h-4" />
+                        <circle cx="4" cy="20" r="2" /></svg></span
+                    ><strong>Claude Code</strong><small>Anthropic</small
+                    ><span class="choice-dot"></span>
+                  </button>
+                </div>
+                <div class="card-foot">
+                  <label class="picker"
+                    ><span class="sr">Coding agent</span
+                    ><select id="agent">
+                      <option value="codex">OpenAI Codex</option>
+                      <option value="claude">Claude Code</option>
+                    </select></label
+                  ><button id="launch" disabled>
+                    <svg
+                      class="icon"
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path
+                        d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"
+                      /></svg
+                    >Launch agent
+                  </button>
+                </div>
+              </section>
+              <section class="terminal-card" id="console">
+                <div class="terminal-head">
+                  <div class="title">
+                    <svg
                       class="icon"
                       aria-hidden="true"
                       viewBox="0 0 24 24"
@@ -370,23 +475,27 @@
                     >
                       <path d="m7 11 2-2-2-2" />
                       <path d="M11 13h4" />
-                      <rect
-                        width="18"
-                        height="18"
-                        x="3"
-                        y="3"
-                        rx="2"
-                        ry="2"
-                      /></svg></span
-                  ><strong>Codex</strong><small>OpenAI</small
-                  ><span class="choice-dot"></span></button
-                ><button
-                  class="agent-tile"
-                  data-client="claude"
-                  aria-pressed="false"
-                >
-                  <span class="avatar claude"
-                    ><svg
+                      <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+                    </svg>
+                    <h2>Guest terminal</h2>
+                  </div>
+                  <span id="terminal-name">Disconnected</span>
+                </div>
+                <div class="screen">
+                  <div id="terminal"></div>
+                  <div class="empty-terminal" id="terminal-empty">
+                    <strong
+                      ><span>›</span> Waiting for runtime<span
+                        class="cursor"
+                      ></span></strong
+                    ><small>Boot the workspace to open a Linux shell.</small>
+                  </div>
+                </div>
+              </section>
+              <section class="card" id="activity">
+                <div class="card-head">
+                  <div class="title">
+                    <svg
                       class="icon"
                       aria-hidden="true"
                       viewBox="0 0 24 24"
@@ -397,122 +506,111 @@
                       stroke-linejoin="round"
                     >
                       <path
-                        d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"
+                        d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"
                       />
-                      <path d="M20 2v4" />
-                      <path d="M22 4h-4" />
-                      <circle cx="4" cy="20" r="2" /></svg></span
-                  ><strong>Claude Code</strong><small>Anthropic</small
-                  ><span class="choice-dot"></span>
-                </button>
-              </div>
-              <div class="card-foot">
-                <label class="picker"
-                  ><span class="sr">Coding agent</span
-                  ><select id="agent">
-                    <option value="codex">OpenAI Codex</option>
-                    <option value="claude">Claude Code</option>
-                  </select></label
-                ><button id="launch" disabled>
-                  <svg
-                    class="icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path
-                      d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"
-                    /></svg
-                  >Launch agent
-                </button>
-              </div>
-            </section>
-            <section class="terminal-card" id="console">
-              <div class="terminal-head">
-                <div class="title">
-                  <svg
-                    class="icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="m7 11 2-2-2-2" />
-                    <path d="M11 13h4" />
-                    <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
-                  </svg>
-                  <h2>Guest terminal</h2>
+                    </svg>
+                    <h2>Session activity</h2>
+                  </div>
+                  <span class="badge" id="event-count">0 events</span>
                 </div>
-                <span id="terminal-name">Disconnected</span>
-              </div>
-              <div class="screen">
-                <div id="terminal"></div>
-                <div class="empty-terminal" id="terminal-empty">
-                  <strong
-                    ><span>›</span> Waiting for runtime<span
-                      class="cursor"
-                    ></span></strong
-                  ><small>Boot the workspace to open a Linux shell.</small>
+                <ol id="events">
+                  <li class="empty">Workspace events will appear here.</li>
+                </ol>
+              </section>
+            </div>
+            <div class="stack">
+              <section class="card" id="tools">
+                <div class="card-head">
+                  <div class="title">
+                    <svg
+                      class="icon"
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <rect width="8" height="8" x="3" y="3" rx="2" />
+                      <path d="M7 11v4a2 2 0 0 0 2 2h4" />
+                      <rect width="8" height="8" x="13" y="13" rx="2" />
+                    </svg>
+                    <h2>Tool connection</h2>
+                  </div>
                 </div>
-              </div>
-            </section>
-            <section class="card" id="activity">
-              <div class="card-head">
-                <div class="title">
-                  <svg
-                    class="icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path
-                      d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"
-                    />
-                  </svg>
-                  <h2>Session activity</h2>
+                <div class="pad">
+                  <div class="provider">
+                    <span class="avatar ruflo"
+                      ><svg
+                        class="icon"
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path d="m10.586 5.414-5.172 5.172" />
+                        <path d="m18.586 13.414-5.172 5.172" />
+                        <path d="M6 12h12" />
+                        <circle cx="12" cy="20" r="2" />
+                        <circle cx="12" cy="4" r="2" />
+                        <circle cx="20" cy="12" r="2" />
+                        <circle cx="4" cy="12" r="2" /></svg
+                    ></span>
+                    <div>
+                      <strong>Ruflo MCP</strong
+                      ><small>Guest stdio transport</small>
+                    </div>
+                  </div>
+                  <div class="kv">
+                    <span>Verified calls</span><b id="calls">0</b>
+                  </div>
+                  <div class="kv">
+                    <span>Last response</span><b id="latency">—</b>
+                  </div>
+                  <button class="wide" id="probe" disabled>
+                    <svg
+                      class="icon"
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path
+                        d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"
+                      /></svg
+                    >Test Ruflo MCP
+                  </button>
                 </div>
-                <span class="badge" id="event-count">0 events</span>
-              </div>
-              <ol id="events">
-                <li class="empty">Workspace events will appear here.</li>
-              </ol>
-            </section>
-          </div>
-          <div class="stack">
-            <section class="card" id="tools">
-              <div class="card-head">
-                <div class="title">
-                  <svg
-                    class="icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <rect width="8" height="8" x="3" y="3" rx="2" />
-                    <path d="M7 11v4a2 2 0 0 0 2 2h4" />
-                    <rect width="8" height="8" x="13" y="13" rx="2" />
-                  </svg>
-                  <h2>Tool connection</h2>
+              </section>
+              <section class="card" id="memory">
+                <div class="card-head">
+                  <div class="title">
+                    <svg
+                      class="icon"
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <ellipse cx="12" cy="5" rx="9" ry="3" />
+                      <path d="M3 5V19A9 3 0 0 0 21 19V5" />
+                      <path d="M3 12A9 3 0 0 0 21 12" />
+                    </svg>
+                    <h2>RVF memory</h2>
+                  </div>
                 </div>
-              </div>
-              <div class="pad">
-                <div class="provider">
-                  <span class="avatar ruflo"
+                <div class="pad">
+                  <label class="upload"
                     ><svg
                       class="icon"
                       aria-hidden="true"
@@ -523,131 +621,133 @@
                       stroke-linecap="round"
                       stroke-linejoin="round"
                     >
-                      <path d="m10.586 5.414-5.172 5.172" />
-                      <path d="m18.586 13.414-5.172 5.172" />
-                      <path d="M6 12h12" />
-                      <circle cx="12" cy="20" r="2" />
-                      <circle cx="12" cy="4" r="2" />
-                      <circle cx="20" cy="12" r="2" />
-                      <circle cx="4" cy="12" r="2" /></svg
-                  ></span>
-                  <div>
-                    <strong>Ruflo MCP</strong
-                    ><small>Guest stdio transport</small>
+                      <path d="M12 3v12" />
+                      <path d="m17 8-5-5-5 5" />
+                      <path
+                        d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"
+                      /></svg
+                    ><b>Import vector store</b
+                    ><small>RVF file · up to 16 MiB</small
+                    ><input
+                      id="file"
+                      aria-label="Import RVF file"
+                      type="file"
+                      accept=".rvf"
+                      disabled
+                  /></label>
+                  <div class="memory-actions">
+                    <button id="checkpoint" disabled>Checkpoint RVF</button
+                    ><button id="save" disabled>Export guest RVF</button>
+                  </div>
+                  <button class="quiet" id="forget">Forget checkpoint</button>
+                </div>
+              </section>
+              <section class="card" id="network">
+                <div class="card-head">
+                  <div class="title">
+                    <svg
+                      class="icon"
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <rect x="16" y="16" width="6" height="6" rx="1" />
+                      <rect x="2" y="16" width="6" height="6" rx="1" />
+                      <rect x="9" y="2" width="6" height="6" rx="1" />
+                      <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" />
+                      <path d="M12 12V8" />
+                    </svg>
+                    <h2>Networking</h2>
                   </div>
                 </div>
-                <div class="kv">
-                  <span>Verified calls</span><b id="calls">0</b>
-                </div>
-                <div class="kv">
-                  <span>Last response</span><b id="latency">—</b>
-                </div>
-                <button class="wide" id="probe" disabled>
-                  <svg
-                    class="icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path
-                      d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"
-                    /></svg
-                  >Test Ruflo MCP
-                </button>
-              </div>
-            </section>
-            <section class="card" id="memory">
-              <div class="card-head">
-                <div class="title">
-                  <svg
-                    class="icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <ellipse cx="12" cy="5" rx="9" ry="3" />
-                    <path d="M3 5V19A9 3 0 0 0 21 19V5" />
-                    <path d="M3 12A9 3 0 0 0 21 12" />
-                  </svg>
-                  <h2>RVF memory</h2>
-                </div>
-              </div>
-              <div class="pad">
-                <label class="upload"
-                  ><svg
-                    class="icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M12 3v12" />
-                    <path d="m17 8-5-5-5 5" />
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /></svg
-                  ><b>Import vector store</b
-                  ><small>RVF file · up to 16 MiB</small
+                <div class="pad">
+                  <label for="proxy">Wisp endpoint</label
                   ><input
-                    id="file"
-                    aria-label="Import RVF file"
-                    type="file"
-                    accept=".rvf"
-                    disabled
-                /></label>
-                <div class="memory-actions">
-                  <button id="checkpoint" disabled>Checkpoint RVF</button
-                  ><button id="save" disabled>Export guest RVF</button>
+                    id="proxy"
+                    type="url"
+                    placeholder="wss://your-relay"
+                    autocomplete="off"
+                  /><small>Leave empty for offline execution.</small>
                 </div>
-                <button class="quiet" id="forget">Forget checkpoint</button>
-              </div>
-            </section>
-            <section class="card" id="network">
-              <div class="card-head">
-                <div class="title">
-                  <svg
-                    class="icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <rect x="16" y="16" width="6" height="6" rx="1" />
-                    <rect x="2" y="16" width="6" height="6" rx="1" />
-                    <rect x="9" y="2" width="6" height="6" rx="1" />
-                    <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" />
-                    <path d="M12 12V8" />
-                  </svg>
-                  <h2>Networking</h2>
-                </div>
-              </div>
-              <div class="pad">
-                <label for="proxy">Wisp endpoint</label
-                ><input
-                  id="proxy"
-                  type="url"
-                  placeholder="wss://your-relay"
-                  autocomplete="off"
-                /><small>Leave empty for offline execution.</small>
-              </div>
-            </section>
+              </section>
+            </div>
           </div>
         </div>
+        <section
+          id="editor"
+          role="tabpanel"
+          aria-labelledby="tab-editor"
+          class="studio"
+          hidden
+        >
+          <aside class="explorer">
+            <h2>Explorer</h2>
+            <form id="open-form">
+              <label for="filename">Guest workspace file</label
+              ><input
+                id="filename"
+                required
+                autocomplete="off"
+                placeholder="example.js"
+              /><button>Open or create</button>
+            </form>
+            <button id="refresh-files">Refresh guest files</button>
+            <div id="guest-files"></div>
+          </aside>
+          <div class="source">
+            <div id="file-tabs" aria-label="Open files" class="file-tabs"></div>
+            <label class="sr" for="source-code">File contents</label
+            ><textarea
+              id="source-code"
+              wrap="off"
+              spellcheck="false"
+              autocapitalize="off"
+            ></textarea>
+            <div class="editor-actions">
+              <span id="cursor"></span
+              ><button id="close-buffer">Close file</button
+              ><button id="copy-draft">Save draft as…</button
+              ><button id="find-code">Find in file</button
+              ><button id="write-file" class="primary">Save to guest</button>
+            </div>
+            <form id="agent-form">
+              <label for="instruction"
+                >Ask an agent about this file or selection</label
+              >
+              <div class="ask-row">
+                <select id="editor-agent" aria-label="Editor agent">
+                  <option value="codex">Codex</option>
+                  <option value="claude">Claude Code</option></select
+                ><input
+                  required
+                  id="instruction"
+                  maxlength="4000"
+                  placeholder="Explain this selection…"
+                /><button class="primary">Ask in terminal</button>
+              </div>
+            </form>
+          </div>
+        </section>
+        <section
+          id="changes"
+          role="tabpanel"
+          aria-labelledby="tab-changes"
+          class="review"
+          hidden
+        >
+          <h2>Working changes</h2>
+          <p id="change-summary"></p>
+          <pre id="patch"></pre>
+          <button id="back-editor">Return to editor</button>
+        </section>
+        <output id="editor-status" role="status"></output>
         <output id="notice" role="status"></output>
       </main>
     </div>
-    <script type="module" src="/app.js"></script>
+    <script type="module" src="/app.js?editor=1"></script>
   </body>
 </html>

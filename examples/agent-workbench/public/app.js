@@ -1,3 +1,4 @@
+import { initEditor } from "./editor.js";
 import { recordCall, setTerminal } from "./dashboard.js";
 import { openRuflo } from "./ruflo.js";
 import {
@@ -207,29 +208,35 @@ el("probe").onclick = () =>
     }
     el("notice").textContent = "Ruflo tool call verified";
   });
-el("launch").onclick = () =>
-  action(async () => {
-    const agent = el("agent").value;
-    el("notice").textContent = "Connecting " + agent + " to Ruflo…";
-    // Use a fresh guest home per boot. Register only once across interactive restarts.
-    const lookup = await vm.exec(
-      "/opt/rvm/bin/" + agent,
-      ["mcp", "get", "ruflo"],
-      { env },
-    );
-    if (lookup.exitCode !== 0)
-      await run("/opt/rvm/bin/" + agent, [
-        "mcp",
-        "add",
-        "ruflo",
-        "--",
-        "/opt/rvm/bin/ruflo",
-        "mcp",
-        "start",
-      ]);
-    await connect("/opt/rvm/bin/" + agent, []);
-    el("notice").textContent = agent + " terminal connected";
-  });
+async function launchAgent(agent, args = []) {
+  el("notice").textContent = "Connecting " + agent + " to Ruflo…";
+  // Use a fresh guest home per boot. Register only once across interactive restarts.
+  const lookup = await vm.exec(
+    "/opt/rvm/bin/" + agent,
+    ["mcp", "get", "ruflo"],
+    { env },
+  );
+  if (lookup.exitCode !== 0)
+    await run("/opt/rvm/bin/" + agent, [
+      "mcp",
+      "add",
+      "ruflo",
+      "--",
+      "/opt/rvm/bin/ruflo",
+      "mcp",
+      "start",
+    ]);
+  await connect("/opt/rvm/bin/" + agent, args);
+  el("notice").textContent = agent + " terminal connected";
+}
+el("launch").onclick = () => action(() => launchAgent(el("agent").value));
+initEditor({
+  run,
+  launchAgent,
+  action,
+  guest: () => vm,
+  ready: () => !!pty && !locked,
+});
 const limit = 16 * 1024 * 1024;
 async function inspect(bytes) {
   if (!bytes.length || bytes.length > limit)

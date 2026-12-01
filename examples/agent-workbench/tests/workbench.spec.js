@@ -161,3 +161,77 @@ test("Cloudflare embed boots with isolation and supports immutable range reads",
     416,
   ]);
 });
+
+test("Editor drafts, tab navigation, guest saves and external edit detection", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Code editor" }).click();
+  await page.locator("#source-code").fill("const answer = 42;\n");
+  await page.getByRole("tab", { name: "Changes" }).click();
+  await expect(page.locator("#patch")).toContainText("+ const answer = 42;");
+  await page.reload();
+  await page.click("#boot");
+  await expect(page.locator("#state")).toHaveText("Ready", { timeout: 90000 });
+  await page.click("#tab-editor");
+  await expect(page.locator("#source-code")).toHaveValue(
+    "const answer = 42;\n",
+  );
+  await page.click("#write-file");
+  await expect(page.locator("#editor-status")).toHaveText(
+    "Saved ~/workspace/notes.md",
+  );
+  await page.click("#refresh-files");
+  await page
+    .locator("#guest-files")
+    .getByRole("button", { name: "notes.md" })
+    .click();
+  await expect(page.locator("#editor-status")).toHaveText(
+    "Opened ~/workspace/notes.md",
+  );
+  await page.fill("#filename", "other.txt");
+  await page.locator("#open-form button").click();
+  await expect(page.locator("#file-tabs")).toContainText("other.txt");
+  await page
+    .locator("#file-tabs button")
+    .filter({ hasText: "notes.md" })
+    .click();
+  await page.click("#tab-operations");
+  const terminal = page.locator(".xterm-helper-textarea");
+  await terminal.focus();
+  await page.keyboard.type("echo external > workspace/notes.md; echo edited");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".xterm-accessibility-tree")).toContainText(
+    /edited\s*[$#]/,
+  );
+  await page.click("#tab-editor");
+  await page.fill("#source-code", "local draft");
+  await page.click("#write-file");
+  await expect(page.locator("#editor-status")).toContainText(
+    "Guest file changed",
+  );
+});
+
+test("Editor sends a selected snippet to a guest coding client", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.click("#boot");
+  await expect(page.locator("#state")).toHaveText("Ready", { timeout: 90000 });
+  await page.click("#tab-editor");
+  await page.fill("#source-code", "alpha beta");
+  await page
+    .locator("#source-code")
+    .evaluate((el) => el.setSelectionRange(0, 5));
+  await page.fill("#instruction", "Explain this selection");
+  await page.selectOption("#editor-agent", "claude");
+  await page.getByRole("button", { name: "Ask in terminal" }).click();
+  await expect(page.locator("#notice")).toHaveText(
+    "claude terminal connected",
+    { timeout: 90000 },
+  );
+  await expect(page.locator("#tab-operations")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
