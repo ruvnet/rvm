@@ -121,9 +121,10 @@ function onAck(bytes) {
 // closed until it settles and tears its guest down; a later boot waits (latest
 // wins, stop cancels it) instead of stacking another 2 GiB allocation.
 let held = 0,
-  queuedBoot = null;
+  queuedBoot = null,
+  heldSince = 0;
 function hold(promise) {
-  held++;
+  if (held++ === 0) heldSince = performance.now();
   promise
     .catch(() => {})
     .then(() => {
@@ -137,7 +138,12 @@ function hold(promise) {
 function requestBoot(cmd) {
   if (held > 0) {
     queuedBoot = cmd;
-    return busyNotice("boot (queued behind the previous guest)");
+    const stuck = performance.now() - heldSince > BOOT_MS;
+    return busyNotice(
+      "boot (queued behind the previous guest" +
+        (stuck ? "; reload the frame to retry if this stays queued" : "") +
+        ")",
+    );
   }
   hold(boot(cmd));
 }
@@ -232,7 +238,10 @@ async function boot(cmd) {
     vm = pty = undefined;
     release();
     setState("error", {
-      detail: "Boot timed out after " + Math.round(BOOT_MS / 1000) + " s",
+      detail:
+        "Boot timed out after " +
+        Math.round(BOOT_MS / 1000) +
+        " s; reload the frame to retry if boots stay queued",
     });
     guest?.stop().catch(() => {});
   }, BOOT_MS);
@@ -354,7 +363,7 @@ window.addEventListener("message", (event) => {
     case "ack":
       return void onAck(cmd.bytes);
     case "stop":
-      if (state === "booting" || vm || state === "error") stop();
+      if (state === "booting" || vm || state === "error" || queuedBoot) stop();
       else busyNotice("stop");
   }
 });

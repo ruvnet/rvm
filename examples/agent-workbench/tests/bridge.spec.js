@@ -263,7 +263,43 @@ test.describe("bridge in a cross-origin parent", () => {
       .poll(async () => (await lastState())?.state, { timeout: 60000 })
       .toBe("stopped");
     await expect.poll(() => live.size).toBe(0);
+    // Nothing may appear after the parent's last command.
+    const quiet = (await events()).length;
+    await page.waitForTimeout(3000);
+    expect(await events()).toHaveLength(quiet);
     page.removeAllListeners("worker");
+    await page.evaluate(() => (window.events.length = 0));
+  });
+
+  test("stop cancels a boot queued behind an abandoned one", async () => {
+    const live = new Set();
+    page.on("worker", (w) => {
+      live.add(w);
+      w.on("close", () => live.delete(w));
+    });
+    await page.evaluate(() => (window.events.length = 0));
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    await sent({ type: "stop" });
+    await sent({ type: "boot", cols: 80, rows: 24 }); // queued
+    await sent({ type: "stop" }); // must cancel it
+    // Wait well past the abandoned boot settling.
+    await page.waitForTimeout(8000);
+    const states = (await events())
+      .filter((e) => e.type === "state")
+      .map((e) => e.state + (e.detail ? "*" : ""));
+    expect(states.filter((x) => x === "ready" || x === "error")).toEqual([]);
+    expect(states.at(-1)).toMatch(/^stopped\*?$/);
+    expect(states.filter((x) => x === "stopped")).toHaveLength(2);
+    // The only "booting" is the first boot; the queued one never started.
+    expect(states.filter((x) => x === "booting")).toHaveLength(1);
+    await expect.poll(() => live.size).toBe(0);
+    page.removeAllListeners("worker");
+    // A fresh boot still works afterwards.
+    await page.evaluate(() => (window.events.length = 0));
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    await state("ready", "shell");
+    await sent({ type: "stop" });
+    await state("stopped");
     await page.evaluate(() => (window.events.length = 0));
   });
 
