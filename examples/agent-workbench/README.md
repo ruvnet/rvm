@@ -24,7 +24,7 @@ Boot the guest, open **Terminal**, and choose **New shell**. Each tab has its ow
 
 | Tool option | What runs inside Debian |
 | --- | --- |
-| `npx ruflo@latest` | Installs the packaged npm/npx client on demand. With a Wisp relay configured before boot, it executes `npx ruflo@latest` and resolves the registry’s current release. Offline, it reports the local npx version and leaves a shell open. |
+| `npx ruflo@latest` | Installs npm/npx on demand. With a Wisp relay configured before boot, it resolves the registry’s current release. An exact version, tarball URL and SHA512 match lets npx run the bundled copy. A changed release follows npm’s usual install and confirmation flow. Offline, the launcher displays the npx version and opens a shell. |
 | Ruflo (installed) | Opens help for the Ruflo CLI on the guest tools image. Use this for a repeatable, offline launch. |
 | Ruflo AI Defense | Scans each entered line inside Debian for manipulation patterns and personal data. Returns a JSON result with threat type and severity. Enter `.exit` to finish. |
 | ruv-fann | Runs the installed neural network WASM package. Try `predict 1 2 3` to get `[3,5,7]` from the initial linear model. Enter `train [[1,2],[2,4]]` to train it, `model` to inspect it, or `.exit` to finish. |
@@ -44,6 +44,8 @@ curl --noproxy '*' http://10.77.0.2:8080/
 The response identifies peer B and shows peer A’s tunnel address as the client. The verification panel shows each peer’s public key, handshake time and transferred bytes. **Close peers** shuts down the pair while ordinary terminal tabs keep running.
 
 Each peer shell runs as the Debian user in its own Linux network namespace. WireGuard encrypts traffic between the two namespaces over a private link inside this Debian guest. The peer shells share the guest kernel and filesystem. Wisp separately controls optional external networking for the ordinary guest sessions.
+
+In three fresh Chromium sessions using the Cloudflare Dallas edge, the median time from **Open WireGuard peers** to two verified terminals was 8.20 seconds (range 7.59 to 8.55). **Verify tunnel** on a running pair took a median of 413 milliseconds (range 399 to 414). The first measurement includes package delivery and setup after guest boot. The second includes HTTP in both directions and reading WireGuard counters inside the guest.
 
 ## Try a task in the browser
 

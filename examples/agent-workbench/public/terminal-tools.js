@@ -3,6 +3,7 @@ import { ensureNpx } from "./guest-assets.js";
 const tools = {
   latest: {
     label: "npx ruflo@latest",
+    program: new URL("./guest-programs/ruflo-latest.mjs", import.meta.url),
     description:
       "Install npx in this guest. Resolving the latest Ruflo version requires a Wisp relay configured before boot.",
   },
@@ -24,6 +25,12 @@ const tools = {
       "Show the installed Ruflo CLI commands, then continue in a guest shell.",
   },
 };
+
+async function loadProgram(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw Error("Guest tool source could not be loaded.");
+  return response.text();
+}
 
 export function initToolLauncher({ open, guestReady, run }) {
   const mount = document.getElementById("terminal-tools");
@@ -74,14 +81,17 @@ export function initToolLauncher({ open, guestReady, run }) {
         args = [
           "-c",
           relay
-            ? 'printf "%s\\n" "$ npx ruflo@latest"; npm_config_fetch_retries=1 npm_config_fetch_timeout=30000 npx ruflo@latest; code=$?; printf "npx exited %s\\n" "$code"; exec /bin/sh -i'
+            ? 'printf "%s\\n" "$ npx ruflo@latest"; /opt/rvm/bin/node --input-type=module --eval "$1"; code=$?; printf "npx exited %s\\n" "$code"; exec /bin/sh -i'
             : 'printf "npx version "; npx --version; printf "%s\\n" "Offline guest. Configure a Wisp relay before boot to run npx ruflo@latest." "Use ruflo for the installed release."; exec /bin/sh -i',
         ];
+        if (relay) args.push("ruflo-launch", await loadProgram(tool.program));
       } else if (tool.program) {
-        const response = await fetch(tool.program);
-        if (!response.ok) throw Error("Guest tool source could not be loaded.");
         file = "/opt/rvm/bin/node";
-        args = ["--input-type=module", "--eval", await response.text()];
+        args = [
+          "--input-type=module",
+          "--eval",
+          await loadProgram(tool.program),
+        ];
       } else args = ["-c", "/opt/rvm/bin/ruflo --help; exec /bin/sh -i"];
       if (generation !== current || !guestReady())
         throw Error("The workspace changed during launch.");
