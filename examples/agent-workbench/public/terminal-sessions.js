@@ -2,6 +2,7 @@ import { Terminal } from "/terminal/lib/xterm.mjs";
 import { FitAddon } from "/fit/addon-fit.mjs";
 
 const MAX_TABS = 8;
+const MAX_PENDING_INPUT = 64 * 1024;
 
 // Each PTY keeps its own emulator, input route and scrollback. Only the active
 // emulator's host is attached to the document, so keyboard focus is unambiguous.
@@ -136,10 +137,18 @@ export function createTerminalSessions({ guest, env, ready, changed, notice }) {
     list.append(button);
     root.replaceChildren(host);
     term.open(host);
-    select(tab);
+    let pendingInput = "";
     term.onData((data) => {
-      if (tab.pty && !tab.ended) tab.pty.write(data).catch(writeNotice);
+      if (tab.ended || tabs.get(id) !== tab) return;
+      if (tab.pty) {
+        tab.pty.write(data).catch(writeNotice);
+      } else if (pendingInput.length + data.length <= MAX_PENDING_INPUT) {
+        pendingInput += data;
+      } else {
+        notice("Shell is still opening. Wait before sending more input.");
+      }
     });
+    select(tab);
     async function attach(program, argv, spawnOptions) {
       const pty = await vm.spawn(program, argv, {
         ...spawnOptions,
@@ -152,6 +161,10 @@ export function createTerminalSessions({ guest, env, ready, changed, notice }) {
         throw Error("Terminal closed during startup.");
       }
       tab.pty = pty;
+      if (pendingInput) {
+        pty.write(pendingInput).catch(writeNotice);
+        pendingInput = "";
+      }
       pty.output
         .pipeTo(
           new WritableStream({
@@ -178,6 +191,7 @@ export function createTerminalSessions({ guest, env, ready, changed, notice }) {
           term.writeln("\r\n[" + reason + "]");
           if (program !== "/bin/sh" && options.restoreShell) {
             term.writeln("Opening a shell in this tab.");
+            tab.pty = undefined;
             tab.ended = false;
             tab.label = "Shell " + id;
             try {
