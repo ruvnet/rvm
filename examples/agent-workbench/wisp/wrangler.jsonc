@@ -15,7 +15,7 @@
     // Origin of the embedding parent; only used when ALLOW_BROWSER_MINT is "1".
     "EMBED_ORIGIN": "",
     "ALLOW_BROWSER_MINT": "0",
-    "TOKEN_TTL_SECONDS": "1800"
+    "TOKEN_TTL_SECONDS": "600"
   },
   // Secrets, set with `wrangler secret put` and never in this file:
   //   WISP_TOKEN_SECRET  HMAC key for session tokens (>= 32 chars)

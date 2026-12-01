@@ -153,6 +153,7 @@ export function isBlockedAddress(addr) {
   // IPv4-embedded forms: judge the embedded v4.
   const embedded = [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255];
   if (zeroTo(5) && g[5] === 0xffff) return v4Blocked(embedded); // ::ffff:a.b.c.d
+  if (zeroTo(4) && g[4] === 0xffff && g[5] === 0) return true; // SIIT ::ffff:0:a.b.c.d
   if (zeroTo(6)) return true; // deprecated ::a.b.c.d compatible form
   if (g[0] === 0x64 && g[1] === 0xff9b) return true; // NAT64 64:ff9b::/96 and /48
   if (g[0] === 0x2002) return v4Blocked([g[1] >> 8, g[1] & 255, g[2] >> 8, g[2] & 255]); // 6to4

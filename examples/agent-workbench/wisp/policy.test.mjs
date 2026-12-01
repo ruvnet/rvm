@@ -143,7 +143,7 @@ const blockedAddrs = [
   "172.31.255.255", "192.0.0.1", "192.0.2.1", "192.168.0.1", "198.18.0.1", "198.19.255.255",
   "198.51.100.7", "203.0.113.9", "224.0.0.1", "239.255.255.255", "240.0.0.1", "255.255.255.255",
   "::", "::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1", "::ffff:a9fe:a9fe", "::ffff:c0a8:1",
-  "::10.0.0.1", "fc00::1", "fd12:3456::1", "fe80::1", "fe80::1%eth0", "fec0::1", "ff02::1",
+  "::10.0.0.1", "::ffff:0:127.0.0.1", "::ffff:0:a00:1", "fd00:ec2::254", "0:0:0:0:0:ffff:a00:1", "fc00::1", "fd12:3456::1", "fe80::1", "fe80::1%eth0", "fec0::1", "ff02::1",
   "64:ff9b::7f00:1", "2002:7f00:1::1", "2002:0a00:0001::", "2001:0:4136:e378:8000:63bf:3fff:fdd2",
   "2001:db8::1", "not-an-ip", "", "1.2.3", "256.1.1.1", "1.2.3.4.5", "1::2::3", 5, null,
 ];
@@ -160,4 +160,11 @@ test("one bad answer blocks the whole resolution (mixed record sets)", () => {
   assert.equal(vetResolved(["2607:6bc0::10", "::1"]).ok, false);
   assert.equal(vetResolved([]).ok, false);
   assert.equal(vetResolved(undefined).ok, false);
+});
+
+test("probe table from review: host spellings stay refused, ports 0/80/443.5 refused", () => {
+  assert.equal(check("API.ANTHROPIC.COM").ok, true);
+  for (const h of ["api.anthropic.com.", "api.anthropic.com\0", "api.anthropic.com@evil.com", "xn--api-anthropic.com", "\uff41pi.anthropic.com", "api.anthropic.com:443", "github.com\t", "[::1]", "2130706433", "0x7f.1", "1.1"])
+    assert.equal(check(h).ok, false, JSON.stringify(h));
+  for (const port of [0, 80, 443.5]) assert.equal(checkTarget("api.anthropic.com", port).ok, false);
 });

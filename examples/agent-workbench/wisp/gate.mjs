@@ -4,10 +4,13 @@
 import { TOKEN_RE } from "../public/net-config.js";
 
 export const MAX_TTL_SECONDS = 3600;
-export const DEFAULT_TTL_SECONDS = 1800;
+export const DEFAULT_TTL_SECONDS = 600;
 // One token may open the WebSocket this many times (the guest network layer
 // reconnects after a drop). Per-session caps apply to each open.
 export const MAX_OPENS_PER_TOKEN = 3;
+// ...and only within this long after its first open: a token that shows up in a
+// log later cannot be replayed even while its expiry is still ahead.
+export const REUSE_WINDOW_MS = 5 * 60 * 1000;
 
 const enc = new TextEncoder();
 const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -120,8 +123,8 @@ export function createNonceBook({ now = () => Date.now(), maxEntries = 10000 } =
       for (const [k, v] of opens) if (v.exp * 1000 <= t) opens.delete(k);
     const entry = opens.get(nonce);
     if (!entry && opens.size >= maxEntries) return false;
-    const e = entry ?? { exp: expSeconds, n: 0 };
-    if (e.n >= MAX_OPENS_PER_TOKEN) return false;
+    const e = entry ?? { exp: expSeconds, n: 0, first: t };
+    if (e.n >= MAX_OPENS_PER_TOKEN || t - e.first > REUSE_WINDOW_MS) return false;
     e.n++;
     opens.set(nonce, e);
     return true;

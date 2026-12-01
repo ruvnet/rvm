@@ -231,6 +231,11 @@ test("token endpoint on the real server needs the bearer secret", async () => {
   assert.equal((await fetch(`http://127.0.0.1:${port}/etc/passwd`)).status, 404);
 });
 
+test("an oversized request body is refused by bytes, not chunk count", async () => {
+  const res = await fetch(`http://127.0.0.1:${port}/token`, { method: "POST", body: "x".repeat(64 * 1024), headers: { Authorization: "Bearer nope" } });
+  assert.equal(res.status, 413);
+});
+
 test("hostile HTTP requests do not take the server down", async () => {
   const raw = (head) =>
     new Promise((resolve) => {

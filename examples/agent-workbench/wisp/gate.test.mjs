@@ -107,6 +107,33 @@ test("a nonce book that is full refuses new nonces rather than forgetting old on
   assert.equal(claim("a", 100), false, "a is still remembered as spent");
 });
 
+test("a token cannot be replayed after its reuse window, even before it expires", () => {
+  let t = 0;
+  const claim = createNonceBook({ now: () => t });
+  assert.equal(claim("n", 10 ** 9), true);
+  t = 4 * 60 * 1000;
+  assert.equal(claim("n", 10 ** 9), true);
+  t = 5 * 60 * 1000 + 1;
+  assert.equal(claim("n", 10 ** 9), false);
+});
+
+test("the probe from review: flooding the book cannot make a spent token usable again", () => {
+  const claim = createNonceBook({ now: () => 0, maxEntries: 10000 });
+  for (let i = 0; i < MAX_OPENS_PER_TOKEN; i++) assert.equal(claim("victim", 100), true);
+  assert.equal(claim("victim", 100), false);
+  for (let i = 0; i < 10001; i++) claim("other" + i, 100);
+  assert.equal(claim("victim", 100), false);
+});
+
+test("handler: a short, missing or reused mint secret refuses to mint", async () => {
+  for (const env of [{ WISP_MINT_SECRET: "short" }, { WISP_MINT_SECRET: SECRET }]) {
+    const r = handlerRig(env);
+    const bearer = env.WISP_MINT_SECRET;
+    const res = await r.fetch("/token", { method: "POST", headers: { Authorization: "Bearer " + bearer } });
+    assert.equal(res.status, 503, bearer);
+  }
+});
+
 test("tokens that claim a life beyond the maximum are refused even with a valid signature", async () => {
   const now = 1_800_000_000_000;
   const far = await signToken(SECRET, { now: now + 2 * 3600_000, ttlSeconds: 60 });

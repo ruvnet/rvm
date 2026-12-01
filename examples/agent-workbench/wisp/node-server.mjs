@@ -106,9 +106,11 @@ export function createNodeServer({ env = process.env, connect = createNodeConnec
       if (k !== "cf-connecting-ip") headers.set(k, Array.isArray(v) ? v.join(", ") : v);
     headers.set("CF-Connecting-IP", clientIp(req));
     const chunks = [];
+    let bytes = 0;
     for await (const c of req) {
+      bytes += c.length;
+      if (bytes > 16 * 1024) return res.writeHead(413).end(); // no endpoint takes a body
       chunks.push(c);
-      if (chunks.length > 16) return res.writeHead(413).end();
     }
     // A fixed base: the Host header is attacker-controlled and unused.
     const request = new Request(new URL(req.url, "http://wisp.local"), {

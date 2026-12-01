@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { connect as dial } from "cloudflare:sockets";
 import { createHandler } from "./handler.mjs";
-import { MAX_OPENS_PER_TOKEN, createRateLimiter, createSessionBook } from "./gate.mjs";
+import { MAX_OPENS_PER_TOKEN, REUSE_WINDOW_MS, createRateLimiter, createSessionBook } from "./gate.mjs";
 
 // One global instance. Token open counts are persisted in the DO's SQLite
 // storage, so an eviction cannot make a spent token usable again. Rate windows
@@ -16,7 +16,7 @@ export class EgressGate extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.sql.exec("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL, n INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL, n INTEGER NOT NULL, first INTEGER NOT NULL)");
   }
   rate(key, { limit, windowMs }) {
     const id = limit + ":" + windowMs;
@@ -24,11 +24,12 @@ export class EgressGate extends DurableObject {
     return this.limiters.get(id)(key);
   }
   claim(nonce, exp) {
-    this.sql.exec("DELETE FROM nonces WHERE exp < ?", Math.floor(Date.now() / 1000));
+    const now = Date.now();
+    this.sql.exec("DELETE FROM nonces WHERE exp < ?", Math.floor(now / 1000));
     const row = this.sql
-      .exec("INSERT INTO nonces (nonce, exp, n) VALUES (?, ?, 1) ON CONFLICT(nonce) DO UPDATE SET n = n + 1 RETURNING n", nonce, exp)
+      .exec("INSERT INTO nonces (nonce, exp, n, first) VALUES (?, ?, 1, ?) ON CONFLICT(nonce) DO UPDATE SET n = n + 1 RETURNING n, first", nonce, exp, now)
       .one();
-    return row.n <= MAX_OPENS_PER_TOKEN;
+    return row.n <= MAX_OPENS_PER_TOKEN && now - row.first <= REUSE_WINDOW_MS;
   }
   acquire(key) {
     return this.sessions.acquire(key);

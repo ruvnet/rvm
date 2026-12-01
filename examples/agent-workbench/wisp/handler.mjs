@@ -85,7 +85,13 @@ export function createHandler(deps) {
         const verdict = await authorizeMint(
           { authorization: request.headers.get("Authorization"), origin, ip },
           {
-            mintSecret: env.WISP_MINT_SECRET,
+            // A weak or reused mint secret is a misconfiguration: refuse to mint.
+            mintSecret:
+              typeof env.WISP_MINT_SECRET === "string" &&
+              env.WISP_MINT_SECRET.length >= 32 &&
+              env.WISP_MINT_SECRET !== env.WISP_TOKEN_SECRET
+                ? env.WISP_MINT_SECRET
+                : undefined,
             embedOrigin,
             allowBrowserMint: browserMint,
             rate: (key) => deps.rate(key, RATE.mint),
