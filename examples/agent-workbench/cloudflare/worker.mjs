@@ -1,4 +1,5 @@
 import assets from "./assets.json";
+import { embedParent } from "../embed-origin.mjs";
 const isolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
@@ -22,18 +23,6 @@ function parseRange(header, size) {
   return start >= 0 && start <= end
     ? { offset: start, length: end - start + 1 }
     : null;
-}
-// Mirrors embed-origin.mjs: https, or http on localhost / 127.0.0.1 only.
-function embedParent(raw) {
-  try {
-    const url = new URL(String(raw ?? ""));
-    const local = ["localhost", "127.0.0.1"].includes(url.hostname);
-    if (url.protocol === "https:" || (url.protocol === "http:" && local))
-      return url.origin;
-  } catch {
-    /* ignored below */
-  }
-  return "";
 }
 export default {
   async fetch(request, env, ctx) {

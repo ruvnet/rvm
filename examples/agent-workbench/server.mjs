@@ -14,17 +14,20 @@ app.use((_req, res, next) => {
 });
 // Same framing rule as the Worker: only EMBED_ORIGIN may frame the HTML pages.
 const parent = embedParent(process.env.EMBED_ORIGIN);
-const pages = new Set(["/", "/index.html", "/bridge", "/bridge.html"]);
-app.use((req, res, next) => {
-  // Express matches routes case-insensitively, so the lookup must too.
-  const path = req.path.toLowerCase().replace(/\/+$/, "") || "/";
-  if (pages.has(path)) {
-    res.set(
-      "Content-Security-Policy",
-      "frame-ancestors 'self'" + (parent ? " " + parent : ""),
-    );
-    if (parent) res.set("Cross-Origin-Resource-Policy", "cross-origin");
-  }
+// Set when the response headers are written, on every text/html response, so
+// no URL spelling (case, encoding, // or static fallbacks) can skip the policy.
+app.use((_req, res, next) => {
+  const writeHead = res.writeHead;
+  res.writeHead = function (...args) {
+    if (/^text\/html/i.test(String(res.getHeader("Content-Type") || ""))) {
+      res.setHeader(
+        "Content-Security-Policy",
+        "frame-ancestors 'self'" + (parent ? " " + parent : ""),
+      );
+      if (parent) res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    }
+    return writeHead.apply(this, args);
+  };
   next();
 });
 app.get("/bridge", (_req, res) => res.sendFile(here("./public/bridge.html")));

@@ -28,6 +28,7 @@ const decoder = new TextDecoder();
 window.events = [];
 window.text = "";
 window.binaryChunks = 0;
+window.bytes = 0;
 window.rejected = 0;
 addEventListener("message", (e) => {
   if (e.source !== frame.contentWindow || e.origin !== CHILD) {
@@ -37,6 +38,7 @@ addEventListener("message", (e) => {
   const m = e.data;
   if (m.type === "output") {
     if (m.data instanceof ArrayBuffer) window.binaryChunks++;
+    window.bytes += m.data.byteLength;
     window.text += decoder.decode(m.data, { stream: true });
   } else window.events.push(m);
 });

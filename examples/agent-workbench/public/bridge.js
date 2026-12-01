@@ -28,7 +28,15 @@ const BOOT_MS = Math.min(
 );
 // Optional flow control: once the parent sends ack, pause PTY reads while more
 // than this many output bytes are unacknowledged. No ack means no limit.
-const MAX_UNACKED = 4 * 1024 * 1024;
+// A parent may only lower it (testing), never raise it.
+const MAX_UNACKED = Math.min(
+  4 * 1024 * 1024,
+  Math.max(
+    65536,
+    Number(new URLSearchParams(location.search).get("maxUnacked")) ||
+      4 * 1024 * 1024,
+  ),
+);
 const parentOrigin = parentOriginOf(window);
 const allowInput = createRateLimiter();
 let vm,
@@ -108,8 +116,41 @@ function onAck(bytes) {
   if (inflight <= MAX_UNACKED) release();
 }
 
+// At most one guest exists or is being created/destroyed at a time. createKernel
+// cannot be aborted, so an abandoned boot (stopped or timed out) keeps the gate
+// closed until it settles and tears its guest down; a later boot waits (latest
+// wins, stop cancels it) instead of stacking another 2 GiB allocation.
+let held = 0,
+  queuedBoot = null;
+function hold(promise) {
+  held++;
+  promise
+    .catch(() => {})
+    .then(() => {
+      if (--held === 0 && queuedBoot) {
+        const next = queuedBoot;
+        queuedBoot = null;
+        requestBoot(next);
+      }
+    });
+}
+function requestBoot(cmd) {
+  if (held > 0) {
+    queuedBoot = cmd;
+    return busyNotice("boot (queued behind the previous guest)");
+  }
+  hold(boot(cmd));
+}
+
 async function connect(file, args, guest = vm) {
+  const generation = epoch;
   const session = await guest.spawn(file, args, { env, ...size });
+  // A spawn that finished after stop, timeout or a newer boot must not take
+  // over the new guest's terminal.
+  if (guest !== vm || generation !== epoch) {
+    session.close();
+    throw Error("The guest changed during launch.");
+  }
   const prev = pty;
   pty = session;
   prev?.close();
@@ -130,8 +171,8 @@ async function connect(file, args, guest = vm) {
       if (pty !== session) return;
       pty = undefined;
       flush();
-      const guest = vm;
-      if (!guest) return;
+      // Only the guest that owns this session may react to its end.
+      if (!guest || guest !== vm) return;
       const status =
         result.type === "exit" ? "status " + result.code : result.type;
       const isShell = file === "/bin/sh";
@@ -169,8 +210,10 @@ async function fail(detail, guest = vm) {
   flush();
   release();
   setState("error", { detail: String(detail).slice(0, 300) });
+  const stopping = Promise.resolve(guest?.stop());
+  hold(stopping);
   try {
-    await guest?.stop();
+    await stopping;
   } catch {}
 }
 
@@ -252,6 +295,7 @@ async function launch(next) {
 
 async function stop() {
   ++epoch;
+  queuedBoot = null;
   const previous = vm;
   vm = pty = undefined;
   flush();
@@ -292,7 +336,7 @@ window.addEventListener("message", (event) => {
     case "ping":
       return void hello();
     case "boot":
-      if (["idle", "stopped", "error"].includes(state)) boot(cmd);
+      if (["idle", "stopped", "error"].includes(state)) requestBoot(cmd);
       else busyNotice("boot");
       return;
     case "launch":

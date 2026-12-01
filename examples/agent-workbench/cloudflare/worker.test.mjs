@@ -14,12 +14,19 @@ const manifest = {
   "/embed.html": ["embed", 125],
   "/bridge.html": ["bridge", 90],
 };
+// Inline the fixture manifest and the shared embed-origin module, which the
+// real bundle resolves through wrangler.
+const shared = (
+  await readFile(new URL("../embed-origin.mjs", import.meta.url), "utf8")
+).replace("export function", "function");
 const source = (
   await readFile(new URL("./worker.mjs", import.meta.url), "utf8")
-).replace(
-  'import assets from "./assets.json";',
-  "const assets=" + JSON.stringify(manifest) + ";",
-);
+)
+  .replace(
+    'import assets from "./assets.json";',
+    "const assets=" + JSON.stringify(manifest) + ";",
+  )
+  .replace('import { embedParent } from "../embed-origin.mjs";', shared);
 const { default: worker } = await import(
   "data:text/javascript;base64," + Buffer.from(source).toString("base64")
 );
@@ -97,6 +104,12 @@ test("EMBED_ORIGIN is validated and a bad value never breaks pages", async () =>
     "http://evil.example",
     "javascript:alert(1)",
     "file:///tmp/x",
+    "https://*.a.com",
+    "https://a.com;script-src",
+    "https://a.com,b.com",
+    "https://a.com.",
+    "https://a.com b.com",
+    "https://",
     "",
     null,
   ])

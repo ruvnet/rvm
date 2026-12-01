@@ -4,6 +4,7 @@ import {
   startHarness,
   PARENT_ORIGIN,
   ROGUE_ORIGIN,
+  CHILD_ORIGIN,
 } from "./bridge-harness.mjs";
 import {
   parseCommand,
@@ -219,9 +220,50 @@ test.describe("bridge in a cross-origin parent", () => {
     await expect
       .poll(
         async () =>
-          (await events()).filter((e) => e.state === "stopped").length,
+          (await events()).filter((e) => e.state === "stopped" && !e.detail)
+            .length,
       )
       .toBe(2);
+    await page.evaluate(() => (window.events.length = 0));
+  });
+
+  test("repeated boot and stop never stack guests", async () => {
+    const live = new Set();
+    let max = 0;
+    page.on("worker", (w) => {
+      live.add(w);
+      max = Math.max(max, live.size);
+      w.on("close", () => live.delete(w));
+    });
+    const lastState = async () =>
+      (await events()).filter((e) => e.type === "state" && !e.detail).at(-1);
+    // Calibrate: workers one healthy guest uses.
+    await page.evaluate(() => (window.events.length = 0));
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    await state("ready", "shell");
+    const perGuest = max;
+    expect(perGuest).toBeGreaterThan(0);
+    await sent({ type: "stop" });
+    await state("stopped");
+    await expect.poll(() => live.size).toBe(0);
+    max = 0;
+    await page.evaluate(() => (window.events.length = 0));
+    // Hammer: each cycle stops the guest while its boot is still creating it.
+    for (let i = 0; i < 5; i++) {
+      await sent({ type: "boot", cols: 80, rows: 24 });
+      await sent({ type: "stop" });
+    }
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    await expect
+      .poll(async () => (await lastState())?.state, { timeout: 240000 })
+      .toBe("ready");
+    expect(max).toBeLessThanOrEqual(perGuest);
+    await sent({ type: "stop" });
+    await expect
+      .poll(async () => (await lastState())?.state, { timeout: 60000 })
+      .toBe("stopped");
+    await expect.poll(() => live.size).toBe(0);
+    page.removeAllListeners("worker");
     await page.evaluate(() => (window.events.length = 0));
   });
 
@@ -398,6 +440,57 @@ test.describe("bridge in a cross-origin parent", () => {
     await seen(/after-recovery/);
   });
 
+  test("unacknowledged output pauses the pty and ack or stop releases it", async () => {
+    // Fresh bridge with a lowered 64 KiB window (it can only be lowered).
+    await page.goto(PARENT_ORIGIN + "/?maxUnacked=65536");
+    await expect
+      .poll(async () => (await events()).some((e) => e.type === "hello"))
+      .toBe(true);
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    await state("ready", "shell");
+    await sent({ type: "ack", bytes: 1 }); // opt in to flow control
+    const flood = "yes x | head -c 3000000; echo; echo FLOOD-END-$((6*7))\n";
+    await mark();
+    await page.evaluate(() => (window.bytes = 0));
+    await sent({ type: "input", data: flood });
+    await page.waitForTimeout(4000);
+    const paused = await page.evaluate(() => window.bytes);
+    expect(paused).toBeGreaterThan(0);
+    expect(paused).toBeLessThan(1000000);
+    expect(await page.evaluate(() => window.text)).not.toContain(
+      "FLOOD-END-42",
+    );
+    // Consume and acknowledge until the flood finishes.
+    let acked = 0;
+    await expect
+      .poll(
+        async () => {
+          const got = await page.evaluate(() => window.bytes);
+          if (got > acked) {
+            await sent({ type: "ack", bytes: got - acked });
+            acked = got;
+          }
+          return page.evaluate(() => window.text.includes("FLOOD-END-42"));
+        },
+        { timeout: 120000, intervals: [100] },
+      )
+      .toBe(true);
+    // Pause again, then stop: the blocked reader must be released and the
+    // bridge boots a new guest afterwards.
+    await mark();
+    await sent({ type: "input", data: flood });
+    await page.waitForTimeout(3000);
+    await page.evaluate(() => (window.events.length = 0));
+    await sent({ type: "stop" });
+    await state("stopped");
+    await sent({ type: "boot", cols: 80, rows: 24 });
+    await state("ready", "shell");
+    await mark();
+    await sent({ type: "input", data: "echo released-ok\n" });
+    await seen(/released-ok/);
+    await sent({ type: "stop" });
+  });
+
   test("stop ends the guest and allows a fresh boot", async () => {
     await sent({ type: "stop" });
     await state("stopped");
@@ -469,23 +562,32 @@ test("a boot that cannot finish in time ends in error and can be retried", async
   }
 });
 
-test("HTML pages are framable only by the configured parent, in any URL case", async ({
+test("HTML pages are framable only by the configured parent, in any URL spelling", async ({
   request,
 }) => {
   test.skip(!!process.env.E2E_BASE_URL, "local only");
-  for (const path of [
+  const must = [
     "/",
     "/bridge",
     "/BRIDGE",
+    "/%62ridge.html",
+    "/%69ndex.html",
+    "//bridge.html",
+  ];
+  for (const path of [
+    ...must,
     "/Bridge/",
     "/bridge.html",
     "/INDEX.HTML",
+    "//index.html",
+    "/./bridge.html",
   ]) {
-    const res = await request.get(path);
+    // Absolute URL so "//x" is a path, not a protocol-relative host.
+    const res = await request.get(CHILD_ORIGIN + path);
+    if (must.includes(path)) expect(res.status(), path).toBe(200);
     if (res.status() !== 200) continue;
     expect(res.headers()["content-security-policy"], path).toBe(
       "frame-ancestors 'self' " + PARENT_ORIGIN,
     );
   }
-  expect((await request.get("/BRIDGE")).status()).toBe(200);
 });
