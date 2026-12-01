@@ -248,12 +248,13 @@ export function initSwarmPanel({ sessions, guest, ready }) {
     return true;
   }
   async function runSearch({
+    failRole,
     seed = model.seed,
     rowsPerShard = model.rowsPerShard,
   } = {}) {
     const ctx = active;
     if (!snapshot().canRun) throw Error("The swarm is unavailable.");
-    const spec = { seed, rowsPerShard, k: 5 };
+    const spec = { seed, rowsPerShard, k: 5, failRole };
     if (!parameters(spec)) throw Error("Invalid swarm search parameters.");
     const begin = performance.now();
     transition(
@@ -285,7 +286,9 @@ export function initSwarmPanel({ sessions, guest, ready }) {
         transition(
           "error",
           "error",
-          "Search failed. " + error.message,
+          "Search failed. " +
+            (failRole ? failRole + " shard unavailable. " : "") +
+            error.message,
           clearJob,
         );
       throw error;
@@ -302,7 +305,13 @@ export function initSwarmPanel({ sessions, guest, ready }) {
       rowsPerShard: rows.valueAsNumber,
     }).catch(() => {});
   };
-  stopButton.onclick = () => stopActive().catch(() => {});
+  stopButton.onclick = () => {
+    if (
+      model.phase !== "running" ||
+      window.confirm("Stop the active search and its swarm?")
+    )
+      void stopActive().catch(() => {});
+  };
   function refreshWorkspace() {
     if (active && active.vm !== guest()) {
       void stopActive().catch(() => {});

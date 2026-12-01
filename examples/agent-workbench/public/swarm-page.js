@@ -1,5 +1,7 @@
 import { createSwarmFlow } from "./swarm-flow.js";
 
+import { initSwarmLab } from "./swarm-lab.js";
+
 const peers = [
   { role: "leader", name: "Leader", task: "Coordinate and verify" },
   { role: "worker-1", name: "Worker 1", task: "Search the first shard" },
@@ -86,11 +88,11 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
         <div class="sw-desk-card-title"><span class="sw-desk-symbol">${icon("sliders")}</span><h2 id="swarm-desk-job-title">Job control</h2></div>
         <form id="swarm-desk-job">
           <div class="sw-desk-job-heading"><h3>Vector search</h3><p>Rank two vector shards and verify the top five matches with MetaHarness.</p></div>
-          <div class="sw-desk-inputs">
+          <details><summary>Configure run</summary><div class="sw-desk-inputs">
             <label for="swarm-desk-seed">Seed<input id="swarm-desk-seed" type="number" min="0" max="2147483647" step="1" inputmode="numeric" value="42" required></label>
             <label for="swarm-desk-rows">Vectors per worker<input id="swarm-desk-rows" type="number" min="16" max="4096" step="1" inputmode="numeric" value="256" required></label>
           </div>
-          <div class="sw-desk-size"><span>Search size</span><strong id="swarm-desk-total">512 vectors</strong></div>
+          </details><div class="sw-desk-size"><span>Search size</span><strong id="swarm-desk-total">512 vectors</strong></div>
           <button id="swarm-desk-run" type="submit" class="sw-desk-action" disabled>${icon("play")}Run search</button>
         </form>
         <button type="button" class="sw-desk-outcome" id="swarm-desk-outcome" hidden><span>${icon("shield")}Inspect verified run</span>${icon("arrow")}</button>
@@ -100,10 +102,10 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
       <div class="sw-desk-tabs" role="tablist" aria-label="Swarm details">${buttonTabs(tabs)}</div>
       <div id="swarm-desk-peers" class="sw-desk-view" role="tabpanel" aria-labelledby="swarm-desk-tab-peers">
         <div class="sw-desk-peer-list" aria-label="Choose a peer"></div>
-        <section class="sw-desk-inspector" id="swarm-desk-inspector" tabindex="-1">
+        <dialog class="sw-desk-inspector" id="swarm-desk-inspector" aria-labelledby="swarm-desk-node-name"><button type="button" id="swarm-desk-close-peer">Close</button>
           <div class="sw-desk-inspector-head"><h3 id="swarm-desk-node-name"></h3><button id="swarm-desk-peer-terminal" type="button">${icon("terminal")}Open terminal</button></div>
           <p id="swarm-desk-node-description"></p><dl id="swarm-desk-node-fields"></dl>
-        </section>
+        </dialog>
       </div>
       <div id="swarm-desk-verification" class="sw-desk-view" role="tabpanel" aria-labelledby="swarm-desk-tab-verification" hidden>
         <p class="sw-desk-empty" id="swarm-desk-proof-empty">Run a search to inspect its result and receipt chain.</p>
@@ -131,7 +133,7 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
   });
   let snapshot;
   let role = "leader";
-  let renderedJob;
+  let renderedJob, lastProof, lastProofAt;
   let lastEvents;
   let booting = false;
 
@@ -164,7 +166,7 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
   function drawPeer() {
     const node = snapshot.nodes.find((item) => item.role === role);
     const peer = peers.find((item) => item.role === role);
-    const transfer = snapshot.job?.network?.find((item) => item.role === role);
+    const transfer = lastProof?.network?.find((item) => item.role === role);
     for (const [key, button] of peerButtons) {
       const observed = snapshot.nodes.find((item) => item.role === key);
       button.setAttribute("aria-pressed", String(key === role));
@@ -178,11 +180,17 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
       find("node-fields"),
       node
         ? [
+            ["Role", role],
             ["Tunnel address", node.ip],
             ["Kernel boot ID", node.bootId],
             ["WireGuard public key", node.publicKey],
             ...(transfer
               ? [
+                  [
+                    "Last verified handshake",
+                    new Date(transfer.handshake * 1000).toLocaleString(),
+                  ],
+                  ["Run completed", new Date(lastProofAt).toLocaleString()],
                   [
                     "Last run RX / TX",
                     integer.format(transfer.rxBytes) +
@@ -201,7 +209,9 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
     role = key;
     flow.select?.(role);
     drawPeer();
+    if (!find("inspector").open) find("inspector").showModal();
   }
+  find("close-peer").onclick = () => find("inspector").close();
   for (const peer of peers) {
     const button = element("button");
     button.type = "button";
@@ -220,6 +230,7 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
   });
   find("peer-terminal").addEventListener("click", () => {
     const node = snapshot.nodes.find((item) => item.role === role);
+    find("inspector").close();
     if (node) openTerminal(node.terminalId);
   });
 
@@ -329,6 +340,11 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
   }
   function update(state) {
     snapshot = state;
+    if (!state.nodes.length) lastProof = null;
+    if (state.job && state.job !== lastProof) {
+      lastProof = state.job;
+      lastProofAt = Date.now();
+    }
     page.dataset.phase = state.phase;
     const preparing = booting && !state.workspaceReady;
     find("phase").textContent = preparing
@@ -388,10 +404,14 @@ export function initSwarmPage({ swarm, boot, openTerminal }) {
     event.preventDefault();
     if (form.reportValidity()) void swarm.run(parameters()).catch(showError);
   });
-  find("stop").addEventListener(
-    "click",
-    () => void swarm.stop().catch(showError),
-  );
+  find("stop").addEventListener("click", () => {
+    if (
+      snapshot.phase !== "running" ||
+      window.confirm("Stop the active search and its swarm?")
+    )
+      void swarm.stop().catch(showError);
+  });
   swarm.subscribe(update);
+  initSwarmLab(page, swarm, form, parameters);
   return page;
 }

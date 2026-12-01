@@ -520,3 +520,52 @@
     flex-wrap: wrap;
   }
 }
+
+.swarm-lab {
+  margin-top: 1rem;
+  padding: 1rem;
+}
+.sw-lab-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1.5rem;
+}
+.swarm-lab label,
+.swarm-lab output {
+  display: block;
+  margin: 0.6rem 0;
+}
+.swarm-lab select {
+  display: block;
+  width: 100%;
+  margin-top: 0.3rem;
+  padding: 0.4rem;
+}
+.swarm-lab output,
+.swarm-lab pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#page-swarm dialog {
+  color: inherit;
+  background: var(--panel, #17202b);
+  border: 1px solid #596478;
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+  max-width: min(36rem, 90vw);
+}
+#page-swarm dialog::backdrop {
+  background: rgb(10 15 25 / 45%);
+}
+#swarm-desk-inspector[open] {
+  position: fixed;
+  inset: 0 0 0 auto;
+  height: 100%;
+  width: min(26rem, 90vw);
+  max-height: 100%;
+  margin: 0;
+}
+#swarm-desk-job summary {
+  cursor: pointer;
+  margin-bottom: 0.5rem;
+}

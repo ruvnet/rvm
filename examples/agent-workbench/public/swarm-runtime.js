@@ -168,6 +168,7 @@ export function createSwarmRuntime({
   async function setup(ctx, onStatus) {
     const { signal } = ctx.control;
     onStatus("Booting two independent Debian workers…", "boot");
+    const began = performance.now();
     const images = await disksForBoot();
     const sources = await together(
       programs.map(async (name) => {
@@ -211,6 +212,7 @@ export function createSwarmRuntime({
         );
       }),
     );
+    const workerBootMs = performance.now() - began;
     onStatus(
       "Installing verified WireGuard tools in the three kernels…",
       "provision",
@@ -270,6 +272,7 @@ export function createSwarmRuntime({
           { signal },
         );
         const health = JSON.parse(body);
+        node.servicePid = health.pid;
         if (
           health.role !== node.role ||
           health.bootId !== node.bootId ||
@@ -307,10 +310,12 @@ export function createSwarmRuntime({
       })),
       topology: "Three independent Debian kernels",
       workerMemoryMiB,
+      workerBootMs,
+      meshSetupMs: performance.now() - began - workerBootMs,
     };
   }
 
-  async function execute(ctx, { seed, rowsPerShard, k }, onStatus) {
+  async function execute(ctx, { seed, rowsPerShard, k, failRole }, onStatus) {
     if (
       ![seed, rowsPerShard, k].every(Number.isSafeInteger) ||
       seed < 0 ||
@@ -323,6 +328,22 @@ export function createSwarmRuntime({
       throw Error("Invalid swarm search parameters.");
     const [leader] = ctx.mesh.nodes;
     const before = await ctx.mesh.stats();
+    if (failRole) {
+      const node = ctx.mesh.nodes.find((peer) => peer.role === failRole);
+      if (
+        !["worker-1", "worker-2"].includes(failRole) ||
+        !Number.isSafeInteger(node?.servicePid) ||
+        node.servicePid <= 1
+      )
+        throw Error("Unknown worker service.");
+      onStatus("Stopping the search service on " + failRole, "drill", failRole);
+      await exec(
+        node.vm,
+        "/bin/sh",
+        ["-c", 'kill -TERM "$1"', "drill", String(node.servicePid)],
+        { signal: ctx.control.signal },
+      );
+    }
     const job = await runLeader(
       leader,
       inside(

@@ -86,6 +86,7 @@ test("Swarm manages the same real kernels and verified jobs as Terminal", async 
   ).toHaveAttribute("aria-selected", "true");
   await nav.getByRole("link", { name: "Swarm", exact: true }).click();
 
+  await desk.getByText("Configure run", { exact: true }).click();
   await desk.locator("#swarm-desk-seed").fill("17");
   await desk.locator("#swarm-desk-rows").fill("64");
   await observeMovingLinks(flow);

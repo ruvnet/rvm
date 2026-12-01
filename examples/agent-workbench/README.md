@@ -22,6 +22,10 @@ Open the [Swarm tab](https://rvm-agent-workbench.ruv.workers.dev/#swarm) and sel
 
 Select **Run search** to see each shard leave the leader and return from its worker. The coordinator emits these events while the job runs. **Replay flow** plays the recorded dispatches, replies and reduction at a fixed pace. The completed job supplies the measured WireGuard byte counts. Select a kernel to inspect its identity and open its terminal. **Verification** shows the ranked results and downloadable receipt, and **Events** lists the session milestones. Swarm and Terminal control the same running guests.
 
+**Configure run** changes the seed and shard size. **Run laboratory** keeps the latest 20 verified receipts in this browser. Compare two runs to check their inputs, result hashes, durations and encrypted transfer counts. **Rerun selected** restores the recorded inputs.
+
+**Benchmark 3 runs** measures three sequential searches on the same swarm and reports each verified sample, the median and range. Worker boot and mesh setup are measured once per swarm. **Run failure drill** terminates the selected worker’s search process before dispatch. **Restart and rerun** rebuilds the mesh and verifies the saved search again.
+
 ![The Swarm tab after a verified 512 vector search, showing both WireGuard links, the top five matches and three MetaHarness receipts.](swarm-workbench.webp)
 
 | Role | WireGuard address | Work |
