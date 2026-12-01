@@ -133,6 +133,67 @@ test("EMBED_ORIGIN is validated and a bad value never breaks pages", async () =>
   ]);
 });
 
+test("EMBED_ORIGIN accepts a short list for nested framing, all or nothing", async () => {
+  const { embedParent } = await import("../embed-origin.mjs");
+  const a = "https://pro.cognitum.one",
+    b = "https://cognitum.one",
+    c = "https://www.cognitum.one";
+  assert.equal(embedParent(a), a);
+  assert.equal(embedParent([a, b, c].join(" ")), [a, b, c].join(" "));
+  assert.equal(embedParent([a, b, c].join(",")), [a, b, c].join(" "));
+  assert.equal(embedParent("  " + a + " ,\t" + b + "\n"), a + " " + b);
+  assert.equal(embedParent(a + " " + b + " " + a + "/x " + b), a + " " + b);
+  assert.equal(
+    embedParent("https://a.com:8443 http://localhost:3000"),
+    "https://a.com:8443 http://localhost:3000",
+  );
+  const four = [
+    "https://a.com",
+    "https://b.com",
+    "https://c.com",
+    "https://d.com",
+  ];
+  assert.equal(embedParent(four.join(" ")), four.join(" "));
+  assert.equal(embedParent([...four, "https://e.com"].join(" ")), "");
+  assert.equal(
+    embedParent([...four, "https://a.com"].join(" ")),
+    four.join(" "),
+  );
+  for (const bad of [
+    a + " *",
+    a + " https://*.cognitum.one",
+    a + " http://evil.example",
+    a + " https://cognitum.one;script-src",
+    a + " https://user@evil.com",
+    a + " https://cognitum.one@evil.com",
+    a + " https://cognitum.one.",
+    a + " javascript:alert(1)",
+    a + " self",
+    a + " https://",
+    "*",
+    " , ",
+    ",",
+  ])
+    assert.equal(embedParent(bad), "", bad);
+  // A look-alike is just another origin, never a match for the real one.
+  assert.equal(
+    embedParent("https://cognitum.one.evil.com"),
+    "https://cognitum.one.evil.com",
+  );
+  const res = await head("/bridge", {}, a + " " + b + " " + c);
+  assert.equal(
+    res.headers.get("Content-Security-Policy"),
+    "frame-ancestors 'self' " + [a, b, c].join(" "),
+  );
+  assert.equal(res.headers.get("Cross-Origin-Resource-Policy"), "cross-origin");
+  const bad = await head("/bridge", {}, a + " https://*.cognitum.one");
+  assert.equal(
+    bad.headers.get("Content-Security-Policy"),
+    "frame-ancestors 'self'",
+  );
+  assert.equal(bad.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+});
+
 test("a guest package cache miss verifies the complete release before serving a range", async (t) => {
   const existing = globalThis.caches;
   globalThis.caches = {
