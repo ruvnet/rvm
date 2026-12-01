@@ -1,5 +1,6 @@
 // Headless guest terminal driven over postMessage (contract rvm.guest.v1).
-// It talks to its direct parent only, at that parent's exact origin, offline.
+// It talks to its direct parent only, at that parent's exact origin, offline,
+// and only when that origin is listed by /bridge-parents.json.
 import {
   checkSupport,
   createGuest,
@@ -10,7 +11,8 @@ import {
 } from "./guest-boot.js";
 import { disksForBoot } from "./edge.js";
 import {
-  parentOriginOf,
+  pinnedParentOf,
+  loadParents,
   acceptsEvent,
   parseCommand,
   createRateLimiter,
@@ -37,7 +39,9 @@ const MAX_UNACKED = Math.min(
       4 * 1024 * 1024,
   ),
 );
-const parentOrigin = parentOriginOf(window);
+// Only the direct parent the deployment names may talk to this page; otherwise
+// the bridge stays silent (no hello, no state), however it came to be framed.
+const parentOrigin = pinnedParentOf(window, await loadParents());
 const allowInput = createRateLimiter();
 let vm,
   pty,

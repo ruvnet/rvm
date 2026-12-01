@@ -23,7 +23,7 @@ const manifest = {
 // real bundle resolves through wrangler.
 const shared = (
   await readFile(new URL("../embed-origin.mjs", import.meta.url), "utf8")
-).replace("export function", "function");
+).replaceAll("export function", "function");
 const source = (
   await readFile(new URL("./worker.mjs", import.meta.url), "utf8")
 )
@@ -31,7 +31,10 @@ const source = (
     'import assets from "./assets.json";',
     "const assets=" + JSON.stringify(manifest) + ";",
   )
-  .replace('import { embedParent } from "../embed-origin.mjs";', shared);
+  .replace(
+    'import { embedParent, bridgeParentsJson } from "../embed-origin.mjs";',
+    shared,
+  );
 const { default: worker } = await import(
   "data:text/javascript;base64," + Buffer.from(source).toString("base64")
 );
@@ -192,6 +195,87 @@ test("EMBED_ORIGIN accepts a short list for nested framing, all or nothing", asy
     "frame-ancestors 'self'",
   );
   assert.equal(bad.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+});
+
+test("embedParent hardening: unicode separators, loopback look-alikes, excess origins", async () => {
+  const { embedParent, bridgeParents } = await import("../embed-origin.mjs");
+  const a = "https://a.com",
+    b = "https://b.com";
+  for (const sep of [
+    "\u00a0",
+    "\u2003",
+    "\u3000",
+    "\u2028",
+    "\u200b",
+    "\u000b",
+    "\f",
+  ])
+    assert.equal(embedParent(a + sep + b), "", JSON.stringify(sep));
+  for (const bad of [
+    "http://localhost.evil.com",
+    "http://127.0.0.1.evil.com",
+    "http://localhost:3000.evil.com",
+    "http://[::1]:3000",
+    "http://0.0.0.0",
+    "http://127.1",
+    a + " http://localhost.evil.com",
+  ])
+    assert.equal(embedParent(bad), "", bad);
+  assert.equal(embedParent("x ".repeat(2000)), "");
+  assert.equal(
+    embedParent(
+      Array.from({ length: 6 }, (_, i) => "https://h" + i + ".com").join(" "),
+    ),
+    "",
+  );
+  // The direct-parent pin: the first entry, or an explicit BRIDGE_PARENT.
+  assert.equal(bridgeParents(a + " " + b, undefined), a);
+  assert.equal(bridgeParents(b + " " + a, ""), b);
+  assert.equal(bridgeParents(a, undefined), a);
+  assert.equal(bridgeParents(undefined, undefined), "");
+  assert.equal(bridgeParents("not a url", undefined), "");
+  assert.equal(bridgeParents(a + " " + b, b), b);
+  assert.equal(bridgeParents(a + " " + b, a + "," + b), a + " " + b);
+  assert.equal(bridgeParents(a + " " + b, "https://*.b.com"), "");
+  assert.equal(bridgeParents(a + " " + b, "https://c.com extra"), "");
+});
+
+test("/bridge-parents.json delivers only the direct parent, never the whole frame-ancestors list", async () => {
+  const get = async (embed, bridge, method = "GET") => {
+    const res = await worker.fetch(
+      new Request("https://console.example.org/bridge-parents.json", {
+        method,
+      }),
+      { BUCKET: r2, EMBED_ORIGIN: embed, BRIDGE_PARENT: bridge },
+    );
+    return res;
+  };
+  const a = "https://pro.cognitum.one",
+    b = "https://cognitum.one";
+  let res = await get(a + " " + b + " https://www.cognitum.one");
+  assert.deepEqual(await res.json(), { v: 1, parents: [a] });
+  assert.equal(res.headers.get("Cache-Control"), "no-store");
+  assert.equal(res.headers.get("Content-Type"), "application/json");
+  assert.equal(res.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+  assert.deepEqual(await (await get(a)).json(), { v: 1, parents: [a] });
+  assert.deepEqual(await (await get(a + " " + b, b)).json(), {
+    v: 1,
+    parents: [b],
+  });
+  assert.deepEqual(await (await get(undefined)).json(), { v: 1, parents: [] });
+  assert.deepEqual(await (await get("*")).json(), { v: 1, parents: [] });
+  assert.deepEqual(await (await get(a, "bad;value")).json(), {
+    v: 1,
+    parents: [],
+  });
+  assert.equal((await get(a, undefined, "HEAD")).status, 200);
+  const post = await worker.fetch(
+    new Request("https://console.example.org/bridge-parents.json", {
+      method: "POST",
+    }),
+    { BUCKET: r2, EMBED_ORIGIN: a },
+  );
+  assert.equal(post.status, 405);
 });
 
 test("a guest package cache miss verifies the complete release before serving a range", async (t) => {
