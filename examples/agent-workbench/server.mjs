@@ -1,6 +1,7 @@
 import { serveGuestPackages } from "./guest-package-server.mjs";
 import express from "express";
 import { fileURLToPath } from "node:url";
+import { embedParent } from "./embed-origin.mjs";
 
 const app = express();
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -12,6 +13,25 @@ app.use((_req, res, next) => {
   });
   next();
 });
+// Same framing rule as the Worker: only EMBED_ORIGIN may frame the HTML pages.
+const parent = embedParent(process.env.EMBED_ORIGIN);
+// Set when the response headers are written, on every text/html response, so
+// no URL spelling (case, encoding, // or static fallbacks) can skip the policy.
+app.use((_req, res, next) => {
+  const writeHead = res.writeHead;
+  res.writeHead = function (...args) {
+    if (/^text\/html/i.test(String(res.getHeader("Content-Type") || ""))) {
+      res.setHeader(
+        "Content-Security-Policy",
+        "frame-ancestors 'self'" + (parent ? " " + parent : ""),
+      );
+      if (parent) res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    }
+    return writeHead.apply(this, args);
+  };
+  next();
+});
+app.get("/bridge", (_req, res) => res.sendFile(here("./public/bridge.html")));
 app.use(
   "/images",
   express.static(here("./.cache/images"), {

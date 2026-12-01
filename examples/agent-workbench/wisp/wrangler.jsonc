@@ -1,0 +1,25 @@
+{
+  // Separate Worker from rvm-agent-workbench. Deliberately NOT deployed by this
+  // PR and NOT exposed on workers.dev until a human sets the vars and secrets.
+  "name": "rvm-wisp-egress",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-30",
+  "workers_dev": false,
+  // The WebSocket URL carries the session token (?t=), and Workers logs record
+  // request URLs, so invocation logs stay off. Do not enable logpush or tail
+  // sinks for this Worker without stripping the query.
+  "observability": { "enabled": false },
+  "vars": {
+    // Origin of the page that serves /bridge (the WebSocket's Origin header).
+    "WORKBENCH_ORIGIN": "",
+    // Origin of the embedding parent; only used when ALLOW_BROWSER_MINT is "1".
+    "EMBED_ORIGIN": "",
+    "ALLOW_BROWSER_MINT": "0",
+    "TOKEN_TTL_SECONDS": "600"
+  },
+  // Secrets, set with `wrangler secret put` and never in this file:
+  //   WISP_TOKEN_SECRET  HMAC key for session tokens (>= 32 chars)
+  //   WISP_MINT_SECRET   bearer secret the pro backend sends to POST /token
+  "durable_objects": { "bindings": [{ "name": "GATE", "class_name": "EgressGate" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["EgressGate"] }]
+}

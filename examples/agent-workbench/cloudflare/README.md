@@ -68,6 +68,8 @@ The live `/embed` page includes a working same origin iframe. A parent on anothe
 ></iframe>
 ```
 
+The headless `/bridge` page (see the parent README) is framed the same way and needs the same `EMBED_ORIGIN`. `EMBED_ORIGIN` must be an `https://` origin (or `http://localhost` / `http://127.0.0.1` for development); path, query and fragment are dropped. An unset, unparsable or other value is ignored: the Worker then sends `frame-ancestors 'self'` and no other origin can frame either page. Publish with `EMBED_ORIGIN=https://pro.cognitum.one bash cloudflare/publish.sh`; the variable is passed to `wrangler deploy` as `--var`, so a later deploy without it removes framing again.
+
 ## Repeated Ruflo requests
 
 The browser opens a guest stdio session on the first probe. It discovers tools once and issues a new agent_list request for each click. Stop ends the session. This optimization affects the workbench probe; the interactive coding clients manage their own MCP connections.

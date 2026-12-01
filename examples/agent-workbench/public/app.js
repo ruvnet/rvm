@@ -12,7 +12,14 @@ import {
   saveCheckpoint,
   forgetCheckpoint,
 } from "./checkpoint.js";
-import { createKernel, checkSupport } from "/kernel/web.mjs";
+import {
+  checkSupport,
+  createGuest,
+  mountTools,
+  registerMcp,
+  runIn,
+  env,
+} from "./guest-boot.js";
 import { createTerminalSessions } from "./terminal-sessions.js";
 import { disksForBoot } from "./edge.js";
 import loadRvf from "/rvf/rvf_wasm.mjs";
@@ -24,10 +31,6 @@ let ruflo;
 let vm,
   locked = false,
   epoch = 0;
-const env = {
-  PATH: "/opt/rvm/bin:/usr/local/bin:/usr/bin:/bin",
-  TERM: "xterm-256color",
-};
 const ready = () => !!vm && !booting && !locked;
 const sessions = createTerminalSessions({
   guest: () => vm,
@@ -64,22 +67,7 @@ async function action(fn) {
     }
   }
 }
-async function run(file, args, options = {}) {
-  const result = await vm.exec(file, args, { env, ...options });
-  if (result.exitCode !== 0)
-    throw Error(
-      String(
-        result.stderr ||
-          result.stdout ||
-          file +
-            " exited with " +
-            (result.signal
-              ? "signal " + result.signal
-              : "status " + result.exitCode),
-      ).slice(-1000),
-    );
-  return result.stdout;
-}
+const run = (file, args, options) => runIn(vm, file, args, options);
 async function stop() {
   ++epoch;
   const previous = vm;
@@ -125,28 +113,9 @@ el("boot").onclick = () =>
       const images = await disksForBoot();
       health.delivery(images.delivery);
       health.next();
-      vm = await createKernel({
-        worker: true,
-        memoryMiB: 1024,
-        distro: images.debian,
-        disks: [
-          {
-            kind: "http",
-            url: new URL(images.tools, location.href).href,
-            readOnly: true,
-            prefetch: false,
-          },
-        ],
-        ...(netUrl && {
-          net: { kind: "net", backend: { kind: "wisp", servers: netUrl } },
-        }),
-      });
+      vm = await createGuest({ images, netUrl });
       health.next();
-      await run(
-        "/bin/sh",
-        ["-ec", "mkdir -p /opt/rvm && mount -t erofs -o ro /dev/wdb /opt/rvm"],
-        { user: "root" },
-      );
+      await mountTools(vm);
       health.next();
       try {
         const checkpoint = await readCheckpoint();
@@ -203,21 +172,7 @@ el("probe").onclick = () =>
 async function launchAgent(agent, args = []) {
   el("notice").textContent = "Connecting " + agent + " to Ruflo…";
   // Use a fresh guest home per boot. Register only once across interactive restarts.
-  const lookup = await vm.exec(
-    "/opt/rvm/bin/" + agent,
-    ["mcp", "get", "ruflo"],
-    { env },
-  );
-  if (lookup.exitCode !== 0)
-    await run("/opt/rvm/bin/" + agent, [
-      "mcp",
-      "add",
-      "ruflo",
-      "--",
-      "/opt/rvm/bin/ruflo",
-      "mcp",
-      "start",
-    ]);
+  await registerMcp(vm, agent);
   await sessions.open("/opt/rvm/bin/" + agent, args, {
     label: agent,
     restoreShell: true,
