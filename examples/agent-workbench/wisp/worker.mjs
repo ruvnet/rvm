@@ -35,6 +35,10 @@ export class EgressGate extends DurableObject {
       .one();
     return row.n <= MAX_OPENS_PER_TOKEN && now - row.first <= REUSE_WINDOW_MS;
   }
+  peek(nonce) {
+    const rows = this.sql.exec("SELECT n, first FROM nonces WHERE nonce = ?", nonce).toArray();
+    return !rows.length || (rows[0].n < MAX_OPENS_PER_TOKEN && Date.now() - rows[0].first <= REUSE_WINDOW_MS);
+  }
   acquire(key) {
     return this.sessions.acquire(key);
   }
@@ -94,6 +98,7 @@ export default {
     return createHandler({
       rate: (key, cfg) => gate.rate(key, cfg),
       claim: (nonce, exp) => gate.claim(nonce, exp),
+      peek: (nonce) => gate.peek(nonce),
       acquire: (key) => gate.acquire(key),
       // The close handler runs after fetch() returned; without waitUntil the
       // runtime cancels this call and the lease would only expire by itself.

@@ -96,6 +96,13 @@ export function createWispSession({
   let ended = false;
   let paused = false;
   let poolBytes = 0; // this session's share of L.pool
+  const holder = {
+    get bytes() {
+      return poolBytes;
+    },
+    end: () => end(1013, "isolate budget"),
+  };
+  if (L.pool) (L.pool.holders ??= new Set()).add(holder);
   let modelled = 0; // modelled unsent bytes when ws.bufferedAmount is unavailable
   let modelAt = startedAt;
   const hasBuffer = () => typeof ws.bufferedAmount === "number";
@@ -118,7 +125,10 @@ export function createWispSession({
       s.conn?.close();
     }
     streams.clear();
-    if (L.pool) L.pool.bytes -= poolBytes;
+    if (L.pool) {
+      L.pool.bytes -= poolBytes;
+      L.pool.holders?.delete(holder);
+    }
     poolBytes = 0;
     try {
       ws.close(code, reason);
@@ -200,14 +210,22 @@ export function createWispSession({
           for (let at = 0; at < chunk.length; at += L.maxPacket) {
             const part = chunk.subarray(at, at + L.maxPacket);
             count(part.length);
+            if (ended) return; // the byte cap may just have ended the session
             send(packet(T.DATA, id, part));
             if (!hasBuffer()) {
               buffered();
               modelled += part.length;
-              if (L.pool) {
+              if (L.pool && !ended) {
                 L.pool.bytes += part.length;
                 poolBytes += part.length;
-                if (L.pool.bytes > L.pool.max) return end(1013, "isolate budget");
+                // Over budget: end whoever holds the most, which may not be the
+                // session that tipped it, so one heavy holder cannot starve others.
+                while (L.pool.bytes > L.pool.max && L.pool.holders?.size) {
+                  let top = null;
+                  for (const h of L.pool.holders) if (!top || h.bytes > top.bytes) top = h;
+                  top.end(); // returns its share and leaves the set
+                }
+                if (ended) return;
               }
             }
           }

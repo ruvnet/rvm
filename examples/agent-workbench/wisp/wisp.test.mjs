@@ -367,3 +367,35 @@ test("isolate pool: bytes sent on live sessions are counted until the session en
   n.conns[0].handlers.onData(new Uint8Array(5000));
   assert.equal(pool.bytes, 0);
 });
+
+test("P1: a session ended by the byte cap mid-chunk returns every pool byte", async () => {
+  const pool = { bytes: 0, max: 10 ** 9 };
+  const r = rig({ pool, maxTotalBytes: 100000 }, { noBuffer: true });
+  r.session.onMessage(connectPacket(1, "api.anthropic.com"));
+  await settle();
+  r.conns[0].handlers.onData(new Uint8Array(512 * 1024));
+  assert.deepEqual(r.closes.at(-1), [1008, "byte cap"]);
+  assert.equal(pool.bytes, 0);
+  assert.equal(pool.holders.size, 0);
+});
+
+test("P2: when the pool is exhausted the session holding the most is ended, not the one that tipped it", async () => {
+  const MiB = 1024 * 1024;
+  const pool = { bytes: 0, max: 48 * MiB };
+  const hog = [];
+  for (let i = 0; i < 3; i++) {
+    const r = rig({ pool, maxTotalBytes: 100 * MiB }, { noBuffer: true });
+    r.session.onMessage(connectPacket(1, "api.anthropic.com"));
+    await settle();
+    for (let k = 0; k < 15; k++) r.conns[0].handlers.onData(new Uint8Array(MiB));
+    r.conns[0].handlers.onData(new Uint8Array(0.9 * MiB));
+    hog.push(r);
+  }
+  const innocent = rig({ pool, maxTotalBytes: 100 * MiB }, { noBuffer: true });
+  innocent.session.onMessage(connectPacket(1, "api.anthropic.com"));
+  await settle();
+  innocent.conns[0].handlers.onData(new Uint8Array(MiB));
+  assert.deepEqual(innocent.closes, [], "the innocent session survives");
+  assert.equal(hog.filter((r) => r.closes.some(([c]) => c === 1013)).length, 1, "one hog was ended");
+  assert.ok(pool.bytes <= pool.max);
+});

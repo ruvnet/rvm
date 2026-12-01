@@ -157,6 +157,7 @@ function upgradeCtx(extra = {}) {
     secret: SECRET,
     rate: () => true,
     claim,
+    peek: (n) => claim.peek(n),
     acquire: (k) => sessions.acquire(k),
     release: (id) => sessions.release(id),
     sessions,
@@ -245,6 +246,7 @@ function handlerRig(env = {}) {
     release: async (id) => sessions.release(id),
     rate: async () => true,
     claim: async (n, e) => nonces(n, e),
+    peek: async (n) => nonces.peek(n),
     upgrade: () => ({
       response: new Response(null, { status: 200, headers: { "x-upgraded": "1" } }),
       socket: { addEventListener() {}, send() {}, close() {}, bufferedAmount: 0 },
@@ -389,4 +391,35 @@ test("N1: an overflow limiter shares one bucket at capacity instead of refusing 
   assert.equal(hit("a"), true, "existing keys keep their own budget");
   t = 1500;
   assert.equal(hit("q"), true);
+});
+
+test("N1b: replaying one spent token from 10,000 addresses creates no limiter state and locks nobody out", async () => {
+  const rate = createRateLimiter({ limit: 20, windowMs: 60000, maxKeys: 10000 });
+  const sessions = createSessionBook({ perKey: 3, global: 50 });
+  const claim = createNonceBook();
+  const ctx = upgradeCtx({ rate: async (k) => rate(k), claim, peek: async (n) => claim.peek(n), acquire: (k) => sessions.acquire(k), release: (id) => sessions.release(id), sessions });
+  const leaked = (await signToken(SECRET)).token;
+  const results = [];
+  for (let i = 0; i < 10001; i++) {
+    const ip = i % 2 ? "10." + ((i >> 8) & 255) + "." + (i & 255) + ".1" : "2001:db8:" + i.toString(16) + "::1";
+    const r = await gateUpgrade({ origin: WB, token: leaked, ip }, ctx);
+    if (i < 3) sessions.release(r.sessionId);
+    results.push(r.ok);
+  }
+  assert.equal(results.filter(Boolean).length, MAX_OPENS_PER_TOKEN, "only the open budget was honoured");
+  assert.equal(sessions.size(), 0);
+  const fresh = await gateUpgrade({ origin: WB, token: (await signToken(SECRET)).token, ip: "203.0.113.77" }, ctx);
+  assert.equal(fresh.ok, true);
+});
+
+test("nonce book peek is read-only and agrees with claim", () => {
+  let t = 0;
+  const claim = createNonceBook({ now: () => t });
+  assert.equal(claim.peek("n"), true);
+  for (let i = 0; i < MAX_OPENS_PER_TOKEN; i++) assert.equal(claim.peek("n") && claim("n", 10 ** 9), true);
+  assert.equal(claim.peek("n"), false);
+  const late = createNonceBook({ now: () => t });
+  late("m", 10 ** 9);
+  t = 5 * 60 * 1000 + 1;
+  assert.equal(late.peek("m"), false);
 });

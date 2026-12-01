@@ -80,6 +80,7 @@ export function createNodeServer({ env = process.env, connect = createNodeConnec
   const deps = {
     rate,
     claim: async (n, e) => claim(n, e),
+    peek: async (n) => claim.peek(n),
     acquire: async (key) => sessions.acquire(key),
     release: async (id) => sessions.release(id),
     connect,
@@ -137,6 +138,7 @@ export function createNodeServer({ env = process.env, connect = createNodeConnec
           now,
           rate: (key) => rate(key, RATE.upgrade),
           claim: deps.claim,
+          peek: deps.peek,
           acquire: deps.acquire,
           release: deps.release,
         },

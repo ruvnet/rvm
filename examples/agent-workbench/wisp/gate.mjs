@@ -122,18 +122,25 @@ export function createRateLimiter({ limit, windowMs, now = () => Date.now(), max
 // would let an old token be replayed.
 export function createNonceBook({ now = () => Date.now(), maxEntries = 10000 } = {}) {
   const opens = new Map();
-  return (nonce, expSeconds) => {
+  const spent = (e, t) => e.n >= MAX_OPENS_PER_TOKEN || t - e.first > REUSE_WINDOW_MS;
+  const claim = (nonce, expSeconds) => {
     const t = now();
     if (!opens.has(nonce) && opens.size >= maxEntries)
       for (const [k, v] of opens) if (v.exp * 1000 <= t) opens.delete(k);
     const entry = opens.get(nonce);
     if (!entry && opens.size >= maxEntries) return false;
     const e = entry ?? { exp: expSeconds, n: 0, first: t };
-    if (e.n >= MAX_OPENS_PER_TOKEN || t - e.first > REUSE_WINDOW_MS) return false;
+    if (spent(e, t)) return false;
     e.n++;
     opens.set(nonce, e);
     return true;
   };
+  // Read-only: false when the token is already spent or past its reuse window.
+  claim.peek = (nonce) => {
+    const e = opens.get(nonce);
+    return !e || !spent(e, now());
+  };
+  return claim;
 }
 
 // Live-session book: caps concurrent WebSockets per client key and overall.
@@ -169,7 +176,7 @@ export function originMatches(origin, allowed) {
   return typeof origin === "string" && !!allowed && origin === allowed;
 }
 
-// ctx: { workbenchOrigin, secret, now, rate(key), claim(nonce,exp), acquire(key)->id|null,
+// ctx: { workbenchOrigin, secret, now, rate(key), peek(nonce), claim(nonce,exp), acquire(key)->id|null,
 //        release(id) }. On ok the caller owns { sessionId } and must release it
 // when the socket ends.
 export async function gateUpgrade({ origin, token, ip }, ctx) {
@@ -181,6 +188,9 @@ export async function gateUpgrade({ origin, token, ip }, ctx) {
   // clients cannot fill the limiter or the session book and lock others out.
   const v = await verifyToken(ctx.secret, token, ctx.now?.() ?? Date.now());
   if (!v.ok) return { ok: false, status: 401, reason: "token-" + v.reason };
+  // A spent token is refused before it can create limiter state, so replaying one
+  // leaked token from many addresses cannot fill the limiter either.
+  if (ctx.peek && !(await ctx.peek(v.nonce))) return { ok: false, status: 401, reason: "token-spent" };
   const key = ipKey(ip);
   if (!(await ctx.rate("ws:" + key))) return { ok: false, status: 429, reason: "rate" };
   const sessionId = await ctx.acquire(key);

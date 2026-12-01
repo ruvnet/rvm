@@ -54,7 +54,7 @@ export function attachSession(socket, { connect, limits, now, onLog, onEnd, setT
 
 // deps: {
 //   rate(key, {limit, windowMs}) -> Promise<boolean>,
-//   claim(nonce, expSeconds) -> Promise<boolean>,
+//   claim(nonce, expSeconds) -> Promise<boolean>, peek(nonce) -> Promise<boolean> (read-only),
 //   acquire(ipKey) -> Promise<id|null>, release(id) (live-session caps),
 //   upgrade(request) -> { response, socket },   (host-specific WebSocket accept)
 //   connect(target, handlers) -> Promise<conn>, (host-specific TCP dial)
@@ -128,6 +128,7 @@ export function createHandler(deps) {
             now: deps.now,
             rate: (key) => deps.rate(key, RATE.upgrade),
             claim: deps.claim,
+            peek: deps.peek,
             acquire: deps.acquire,
             release: deps.release,
           },
