@@ -167,6 +167,9 @@ test("Editor drafts, tab navigation, guest saves and external edit detection", a
 }) => {
   await page.goto("/");
   await page.getByRole("tab", { name: "Code editor" }).click();
+  const buffer = await page.locator("#source-code").boundingBox();
+  const toolbar = await page.locator(".editor-actions").boundingBox();
+  expect(toolbar.y).toBeGreaterThanOrEqual(buffer.y + buffer.height - 1);
   await page.locator("#source-code").fill("const answer = 42;\n");
   await page.getByRole("tab", { name: "Changes" }).click();
   await expect(page.locator("#patch")).toContainText("+ const answer = 42;");
