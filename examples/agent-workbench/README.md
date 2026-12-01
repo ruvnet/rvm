@@ -12,9 +12,25 @@ The **RVM Linux for Web** plugin embeds this workbench directly in a conversatio
 
 To connect your own account on the web, open **ChatGPT → Plugins → + → Add custom MCP server**. Enter `https://rvm-agent-workbench.ruv.workers.dev/mcp`, select no authentication, and create and install the plugin. In a new Work chat, select it with `@`. An owner-private MCP-enabled ChatGPT Site can also provision a web app and its plugin. The [portable ZIP](chatgpt-plugin/) is a desktop distribution.
 
-The endpoint uses Streamable HTTP and exposes one tool, `open_linux_workspace`, with no arguments. Input and output in the terminal stay inside the browser workspace. The widget includes a link to the standalone terminal for hosts that cannot embed it. In a modeled chat host using the production guest, the median click-to-shell time across three fresh contexts was 2.04 seconds at 390 px using message transport, and 2.03 seconds on desktop using shared memory.
+The Streamable HTTP endpoint exposes two tools with no arguments. `open_linux_workspace` opens one Debian terminal. `open_unkernel_swarm` opens the three kernel swarm and runs a verified search. Input and output in the terminal stay inside the browser workspace. The widget includes a link to the standalone terminal for hosts that cannot embed it. In a modeled chat host using the production guest, the median click-to-shell time across three fresh contexts was 2.04 seconds at 390 px using message transport, and 2.03 seconds on desktop using shared memory.
 
 ## Workspace pages
+
+### Unkernel swarm
+
+Ask **RVM Linux for Web** to create an Unkernel swarm, or select **Start swarm** on the Terminal page. The current Debian guest becomes the leader. Two new Unkernel instances each boot one CPU and 256 MiB of guest RAM with a private writable filesystem. The three kernels can read the same immutable Debian and tools images. Total configured guest RAM is 1.5 GiB with the default leader. Browser memory overhead is additional.
+
+| Role | WireGuard address | Work |
+| --- | --- | --- |
+| Leader | `10.78.0.1` | Dispatch two search tasks, verify each shard, merge the winners and check the receipt chain |
+| Worker 1 | `10.78.0.2` | Rank the first shard |
+| Worker 2 | `10.78.0.3` | Rank the second shard |
+
+WireGuard encrypts traffic between the kernels. Browser pipes carry the encrypted UDP packets between fixed guest endpoints on the same device. The compute processes run as UID 1000. Each worker accepts a bounded vector search from the leader on its tunnel address. The swarm works without a Wisp relay, model account or provider calls.
+
+**Run search** ranks seeded 12-dimensional vectors. Choose 16 to 4,096 vectors per worker. The bundled `@metaharness/harness` verifies each worker’s best five matches against an exhaustive local reference, then checks the merged result. The run receipt includes three hash-linked records, both worker identities and measured WireGuard RX/TX deltas. This reference check intentionally repeats the computation to verify correctness.
+
+To verify isolation, run `cat /proc/sys/kernel/random/boot_id` in each swarm terminal. The three IDs should differ. **Stop swarm** removes the tunnels, closes the three role terminals and shuts down both worker kernels. Ordinary workspace terminals stay open.
 
 | Page | What you can do |
 | --- | --- |

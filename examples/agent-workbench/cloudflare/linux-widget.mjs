@@ -1,10 +1,16 @@
 // Static MCP App resource. Linux runs on the workbench origin in its own frame.
-export default `<!doctype html>
+export default function renderLinuxWidget(swarm = false) {
+  const title = swarm ? "Unkernel swarm" : "Linux terminal";
+  const standalone = swarm ? "/?intent=swarm#terminal" : "/#terminal";
+  const framePath = swarm
+    ? "/chatgpt/workspace?intent=swarm#terminal"
+    : "/chatgpt/workspace#terminal";
+  return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>RVM Linux Terminal</title>
+  <title>RVM ${title}</title>
   <style>
     :root { color-scheme: light dark; --ink:#192621; --muted:#53645c; --line:#ccd6cf; --surface:#fbfcfa; --soft:#eaf0ea; --accent:#164f39; --cta:#fff; }
     @media(prefers-color-scheme:dark) { :root { --ink:#e8f1eb; --muted:#a5b9ac; --line:#344b3e; --surface:#171f1a; --soft:#23352a; --accent:#a7e9ba; --cta:#12271a; } }
@@ -26,18 +32,19 @@ export default `<!doctype html>
 </head>
 <body>
 <main>
-  <header><span class="icon" aria-hidden="true">&gt;_</span><div><h1>Linux terminal</h1><div class="platform">Debian · ARM64 · RVM</div></div></header>
-  <div class="intro"><p id="status" role="status">Start a Linux shell in this conversation. The guest runs in your browser.</p>
+  <header><span class="icon" aria-hidden="true">&gt;_</span><div><h1>${title}</h1><div class="platform">${swarm ? "Three ARM64 guests · WireGuard · MetaHarness" : "Debian · ARM64 · RVM"}</div></div></header>
+  <div class="intro"><p id="status" role="status">${swarm ? "Start three Linux guests in your browser and verify one distributed vector search." : "Start a Linux shell in this conversation. The guest runs in your browser."}</p>
     <div class="actions">
-      <button type="button" id="open-inline">Open terminal</button>
+      <button type="button" id="open-inline">${swarm ? "Start swarm" : "Open terminal"}</button>
       <button type="button" id="end-session" hidden>Close workspace</button>
-      <a id="open-workbench" href="https://rvm-agent-workbench.ruv.workers.dev/#terminal" target="_blank" rel="noopener noreferrer">Open in browser</a>
+      <a id="open-workbench" href="https://rvm-agent-workbench.ruv.workers.dev${standalone}" target="_blank" rel="noopener noreferrer">Open in browser</a>
     </div>
   </div>
   <div id="screen"></div>
 </main>
 <script>
 (() => {
+  const swarm = ${swarm};
   const screen = document.querySelector("#screen");
   const open = document.querySelector("#open-inline");
   const close = document.querySelector("#end-session");
@@ -56,7 +63,8 @@ export default `<!doctype html>
   }
   function acceptOutput(output) {
     if (parent === window || tornDown || output?.workspaceUrl !== external.href ||
-        output.distribution !== "Debian" || output.architecture !== "arm64") return;
+        output.distribution !== "Debian" || output.architecture !== "arm64" ||
+        output.intent !== (swarm ? "swarm" : undefined)) return;
     launchRequested = true;
     maybeOpen();
   }
@@ -83,10 +91,17 @@ export default `<!doctype html>
     const message = event.data;
     if (!message || typeof message !== "object") return;
     if (frame && event.source === frame.contentWindow && event.origin === appOrigin &&
+        message.type === "rvm:swarm-state" && swarm) {
+      if (message.state === "Starting") status.textContent = "Leader ready. Starting two workers and verifying a search…";
+      if (message.state === "Verified") status.textContent = "Swarm verified. Inspect the search receipt below.";
+      if (message.state === "Failed") status.textContent = "Swarm verification did not finish. See the swarm status below.";
+      return;
+    }
+    if (frame && event.source === frame.contentWindow && event.origin === appOrigin &&
         message.type === "rvm:workspace-state") {
       if (message.state === "Ready" || message.state === "Stopped") {
         clearTimeout(bootTimeout);
-        status.textContent = message.state === "Ready" ? "Guest running. Enter commands in the terminal below." :
+        status.textContent = message.state === "Ready" ? (swarm ? "Leader ready. Starting swarm…" : "Guest running. Enter commands in the terminal below.") :
           "Guest stopped. See Runtime diagnostics below or open the workbench in a browser tab.";
       } else if (message.state === "Booting") {
         status.textContent = "Starting Debian…";
@@ -129,7 +144,7 @@ export default `<!doctype html>
     frame = undefined;
     close.hidden = true;
     open.hidden = false;
-    status.textContent = "Workspace closed. Open the terminal to start a fresh guest.";
+    status.textContent = swarm ? "Workspace closed. Start a fresh swarm when ready." : "Workspace closed. Open the terminal to start a fresh guest.";
   }
   close.onclick = () => { end(); open.focus(); };
   open.onclick = () => start(true);
@@ -139,9 +154,9 @@ export default `<!doctype html>
     visibility?.disconnect();
     frame = document.createElement("iframe");
     frame.id = "workbench-frame";
-    frame.title = "RVM Linux agent workspace";
+    frame.title = ${JSON.stringify(swarm ? "Unkernel swarm workspace" : "RVM Linux agent workspace")};
     frame.allow = "cross-origin-isolated";
-    frame.src = appOrigin + "/chatgpt/workspace#terminal";
+    frame.src = appOrigin + ${JSON.stringify(framePath)};
     screen.append(frame);
     open.hidden = true;
     close.hidden = false;
@@ -168,3 +183,4 @@ export default `<!doctype html>
 })();
 </script>
 </body></html>`;
+}

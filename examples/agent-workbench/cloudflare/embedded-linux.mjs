@@ -1,8 +1,11 @@
-import html from "./linux-widget.mjs";
+import renderLinuxWidget from "./linux-widget.mjs";
 
 const origin = "https://rvm-agent-workbench.ruv.workers.dev";
 const previousUri = "ui://rvm/linux-workspace-v1.html";
 const uri = "ui://rvm/linux-workspace-v2.html";
+const swarmUri = "ui://rvm/unkernel-swarm-v1.html";
+const html = renderLinuxWidget();
+const swarmHtml = renderLinuxWidget(true);
 const mimeType = "text/html;profile=mcp-app";
 const workspaceUrl = origin + "/#terminal";
 const workspace = {
@@ -10,13 +13,18 @@ const workspace = {
   distribution: "Debian",
   architecture: "arm64",
 };
+const swarmWorkspace = {
+  ...workspace,
+  workspaceUrl: origin + "/?intent=swarm#terminal",
+  intent: "swarm",
+};
 const modern = "2026-07-28";
 const legacy = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const supportedVersions = [modern, ...legacy];
 const serverInfo = {
   name: "rvm-embedded-linux",
   title: "RVM Embedded Linux",
-  version: "1.1.0",
+  version: "1.2.0",
 };
 const capabilities = { tools: {}, resources: {} };
 const schemes = [{ type: "noauth" }];
@@ -55,10 +63,38 @@ const tool = {
     "openai/toolInvocation/invoked": "Embedded terminal requested",
   },
 };
+const swarmTool = {
+  ...tool,
+  name: "open_unkernel_swarm",
+  title: "Start an inline Unkernel swarm",
+  description:
+    "Start three local Linux guests when the user asks to create or open an Unkernel swarm with WireGuard and MetaHarness. The embedded workspace boots a leader and two workers, then runs one bounded vector search. The browser displays the verification receipt.",
+  outputSchema: {
+    ...tool.outputSchema,
+    required: Object.keys(swarmWorkspace),
+    properties: {
+      ...tool.outputSchema.properties,
+      intent: { type: "string", enum: ["swarm"] },
+    },
+  },
+  _meta: {
+    ...tool._meta,
+    ui: { ...tool._meta.ui, resourceUri: swarmUri },
+    "openai/outputTemplate": swarmUri,
+    "openai/toolInvocation/invoking": "Opening Unkernel swarm",
+    "openai/toolInvocation/invoked": "Swarm launch requested",
+  },
+};
 const resource = {
   uri,
   name: "linux-workspace",
   title: "Embedded Linux",
+  mimeType,
+};
+const swarmResource = {
+  uri: swarmUri,
+  name: "unkernel-swarm",
+  title: "Embedded Unkernel swarm",
   mimeType,
 };
 const metadata = {
@@ -78,6 +114,11 @@ const metadata = {
     redirect_domains: [origin],
   },
   "openai/ui": { availableDisplayModes: ["inline", "fullscreen"] },
+};
+const swarmMetadata = {
+  ...metadata,
+  "openai/widgetDescription":
+    "The local swarm displays each guest and the MetaHarness search receipt.",
 };
 const isObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -273,29 +314,42 @@ export async function handleLinuxMcp(request) {
     case "ping":
       return success({});
     case "tools/list":
-      return success({ tools: [tool] });
+      return success({ tools: [tool, swarmTool] });
     case "resources/list":
-      return success({ resources: [resource] });
+      return success({ resources: [resource, swarmResource] });
     case "resources/templates/list":
       return success({ resourceTemplates: [] });
-    case "resources/read":
+    case "resources/read": {
+      const swarm = params.uri === swarmUri;
       // ChatGPT can retain an older tool descriptor until the plugin is refreshed.
-      if (params.uri !== uri && params.uri !== previousUri)
+      if (!swarm && params.uri !== uri && params.uri !== previousUri)
         return error(id, -32002, "Resource not found");
       return success({
-        contents: [{ uri: params.uri, mimeType, text: html, _meta: metadata }],
+        contents: [
+          {
+            uri: params.uri,
+            mimeType,
+            text: swarm ? swarmHtml : html,
+            _meta: swarm ? swarmMetadata : metadata,
+          },
+        ],
       });
+    }
     case "tools/call": {
-      if (params.name !== tool.name) return error(id, -32602, "Unknown tool");
+      const swarm = params.name === swarmTool.name;
+      if (!swarm && params.name !== tool.name)
+        return error(id, -32602, "Unknown tool");
       const args = params.arguments === undefined ? {} : params.arguments;
       if (!isObject(args) || Object.keys(args).length)
-        return error(id, -32602, "open_linux_workspace accepts no arguments");
+        return error(id, -32602, params.name + " accepts no arguments");
       return success({
-        structuredContent: workspace,
+        structuredContent: swarm ? swarmWorkspace : workspace,
         content: [
           {
             type: "text",
-            text: "Opening the Debian terminal in this conversation. The embedded terminal shows boot progress and the shell prompt.",
+            text: swarm
+              ? "Swarm launch requested in this conversation. The embedded workspace will show boot progress and the search receipt."
+              : "Opening the Debian terminal in this conversation. The embedded terminal shows boot progress and the shell prompt.",
           },
         ],
       });

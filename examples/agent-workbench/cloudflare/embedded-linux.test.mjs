@@ -45,7 +45,7 @@ test("a stateless client discovers the tool, opens the workspace and loads the w
   const { tools } = await result(await call("tools/list"));
   assert.deepEqual(
     tools.map((t) => t.name),
-    ["open_linux_workspace"],
+    ["open_linux_workspace", "open_unkernel_swarm"],
   );
   const [tool] = tools;
   assert.equal(tool.annotations.readOnlyHint, true);
@@ -77,6 +77,39 @@ test("a stateless client discovers the tool, opens the workspace and loads the w
   assert.deepEqual(component._meta.ui.csp.frameDomains, [
     new URL(endpoint).origin,
   ]);
+});
+
+test("swarm launch has a separate resource, a fixed intent and no command input", async () => {
+  const { tools } = await result(await call("tools/list"));
+  const [terminal, swarm] = tools;
+  const uri = swarm._meta.ui.resourceUri;
+  assert.notEqual(uri, terminal._meta.ui.resourceUri);
+  assert.equal(uri, swarm._meta["openai/outputTemplate"]);
+  const { resources } = await result(await call("resources/list"));
+  assert.ok(resources.some((resource) => resource.uri === uri));
+  assert.deepEqual(swarm.outputSchema.properties.intent.enum, ["swarm"]);
+  const launch = await result(await call("tools/call", { name: swarm.name }));
+  assert.deepEqual(launch.structuredContent, {
+    workspaceUrl: new URL("/?intent=swarm#terminal", endpoint).href,
+    distribution: "Debian",
+    architecture: "arm64",
+    intent: "swarm",
+  });
+  assert.match(launch.content[0].text, /launch requested/i);
+  const {
+    contents: [component],
+  } = await result(await call("resources/read", { uri }));
+  assert.match(component.text, /<h1>Unkernel swarm<\/h1>/);
+  assert.ok(
+    component.text.includes('"/chatgpt/workspace?intent=swarm#terminal"'),
+  );
+  for (const name of [terminal.name, swarm.name]) {
+    const reply = await call("tools/call", {
+      name,
+      arguments: { intent: "swarm" },
+    });
+    assert.equal((await reply.json()).error.code, -32602);
+  }
 });
 
 test("modern metadata, discovery and corresponding routing headers agree", async () => {

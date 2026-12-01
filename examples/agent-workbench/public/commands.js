@@ -20,6 +20,7 @@ export function initCommands() {
     ["Choose a terminal tool", "Terminal", "terminal-tool", "terminal"],
     ["Open WireGuard peer terminals", "Network", "wg-create", "terminal"],
     ["Verify WireGuard tunnel", "Network", "wg-verify", "terminal"],
+    ["Start Unkernel swarm", "MetaHarness", "swarm-start", "terminal"],
     ["Open guest terminal", "Runtime", "console", "terminal"],
     ["Test Ruflo MCP", "Agent", "probe", "agents"],
     ["Configure networking", "Runtime", "network", "network"],

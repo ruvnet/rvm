@@ -67,6 +67,80 @@
 #page-terminal #terminal-search-form input {
   width: 100%;
 }
+.swarm-body {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.swarm-body p,
+.swarm-body h3,
+.swarm-body ul,
+.swarm-body ol {
+  margin: 0;
+}
+.swarm-body h3 {
+  font-size: 14px;
+}
+#swarm-status {
+  color: var(--muted);
+  font-size: 13px;
+}
+#swarm-form {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#swarm-form label {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+}
+#swarm-form input {
+  width: 8em;
+  min-height: 36px;
+  padding: 6px 8px;
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+#swarm-nodes,
+#swarm-traffic {
+  list-style: none;
+  padding: 0;
+}
+#swarm-nodes li,
+#swarm-traffic li {
+  padding: 4px 0;
+}
+#swarm-result:not([hidden]) {
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+#swarm-matches {
+  padding-left: 20px;
+}
+.swarm-body summary {
+  cursor: pointer;
+}
+.swarm-body details p,
+#swarm-traffic {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#swarm-json {
+  max-height: 18rem;
+  overflow: auto;
+  padding: 8px;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
 @media (max-width: 600px) {
   #session-tabs {
     flex-basis: 100%;

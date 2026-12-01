@@ -1,4 +1,5 @@
 import { ensureWireguard } from "./guest-assets.js";
+import { initSwarmPanel } from "./swarm-panel.js";
 
 const peers = [
   { namespace: "rvm-peer-a", name: "Peer A" },
@@ -218,4 +219,5 @@ export function initWireguard({ sessions, guest, ready }) {
   };
   controls();
   report("Boot the workspace to open peers.");
+  return initSwarmPanel({ sessions, guest, ready });
 }

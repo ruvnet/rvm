@@ -7,7 +7,7 @@ const hostPath = "/__rvm_host_fixture__";
 // This fixture models the Apps host and component origins in a clean browser
 // context. Only the host bridge is synthetic. The MCP requests, widget HTML,
 // guest kernel, Debian disk and PTY command all use the workbench under test.
-async function discoverWidget(page, baseURL) {
+async function discoverWidget(page, baseURL, toolName) {
   // Send same-origin RPC over Chromium's real transport without preloading
   // the workbench UI or any guest assets before the user opens the widget.
   const client = new URL("/__rvm_rpc_fixture__", baseURL).href;
@@ -18,7 +18,7 @@ async function discoverWidget(page, baseURL) {
     }),
   );
   await page.goto(client);
-  return page.evaluate(async () => {
+  return page.evaluate(async (name) => {
     let id = 0;
     let version;
     async function call(method, params, notification = false) {
@@ -49,15 +49,13 @@ async function discoverWidget(page, baseURL) {
     version = init.protocolVersion;
     await call("notifications/initialized", {}, true);
     const listing = await call("tools/list", {});
-    const tool = listing.tools.find(
-      (item) => item.name === "open_linux_workspace",
-    );
+    const tool = listing.tools.find((item) => item.name === name);
     const result = await call("tools/call", { name: tool.name, arguments: {} });
     const template = await call("resources/read", {
       uri: tool._meta.ui.resourceUri,
     });
     return { result, resource: template.contents[0] };
-  });
+  }, toolName);
 }
 
 function hostDocument(isolated) {
@@ -114,13 +112,18 @@ async function notifyWidget(page, widget, result) {
   await widget.locator("body").evaluate(() => window.resultDelivered);
 }
 
-for (const mode of ["messages", "shared", "legacy"]) {
-  const isolated = mode === "shared";
+for (const mode of ["messages", "shared", "legacy", "swarm", "swarm-desktop"]) {
+  const swarm = mode === "swarm" || mode === "swarm-desktop";
+  const isolated = mode === "shared" || mode === "swarm-desktop";
   test(
     "MCP Linux widget automatically boots visible Debian in " + mode + " mode",
     async ({ page, context, baseURL }, testInfo) => {
       if (!isolated) await page.setViewportSize({ width: 390, height: 844 });
-      const { result, resource } = await discoverWidget(page, baseURL);
+      const { result, resource } = await discoverWidget(
+        page,
+        baseURL,
+        swarm ? "open_unkernel_swarm" : "open_linux_workspace",
+      );
       expect(result.structuredContent.distribution).toBe("Debian");
       expect(resource.mimeType).toBe("text/html;profile=mcp-app");
       expect(resource._meta.ui.csp.frameDomains).toContain(workbench);
@@ -200,6 +203,14 @@ for (const mode of ["messages", "shared", "legacy"]) {
       };
       await notifyWidget(page, widget, invalid);
       await expect(frame).toHaveCount(0);
+      await notifyWidget(page, widget, {
+        ...result,
+        structuredContent: {
+          ...result.structuredContent,
+          intent: swarm ? undefined : "swarm",
+        },
+      });
+      await expect(frame).toHaveCount(0);
       if (isolated) {
         await expect(widget.locator("#open-inline")).not.toBeInViewport();
         await notifyWidget(page, widget, result);
@@ -225,10 +236,6 @@ for (const mode of ["messages", "shared", "legacy"]) {
       await expect(guest.locator("#state")).toHaveText("Ready", {
         timeout: 120000,
       });
-      await expect(widget.locator("#status")).toContainText("Guest running");
-      const readyMs = Date.now() - start;
-      await notifyWidget(page, widget, result);
-      await expect(guest.locator("#state")).toHaveText("Ready");
       expect(
         await guest.locator("body").evaluate(() => crossOriginIsolated),
       ).toBe(isolated);
@@ -236,6 +243,60 @@ for (const mode of ["messages", "shared", "legacy"]) {
         .locator('[data-health="transport"]')
         .textContent();
       expect(transport).toMatch(isolated ? /shared|sab/i : /message/i);
+      if (swarm) {
+        await expect(frame).toHaveAttribute(
+          "src",
+          workbench + "/chatgpt/workspace?intent=swarm#terminal",
+        );
+        await expect(guest.locator("#swarm-heading")).toBeInViewport();
+        await notifyWidget(page, widget, result);
+        await expect(guest.locator("#swarm-result")).toHaveAttribute(
+          "data-verified",
+          "true",
+          { timeout: 180_000 },
+        );
+        await expect(widget.locator("#status")).toContainText("Swarm verified");
+        await expect(guest.locator("#swarm-verdict")).toBeInViewport({
+          ratio: 1,
+        });
+        const verdict = await guest.locator("#swarm-verdict").boundingBox();
+        const viewport = page.viewportSize();
+        expect(verdict.y).toBeGreaterThanOrEqual(0);
+        expect(verdict.y + verdict.height).toBeLessThanOrEqual(viewport.height);
+        await expect(guest.locator("#swarm-nodes li")).toHaveCount(3);
+        await expect(guest.locator("#swarm-matches li")).toHaveCount(5);
+        const receipt = JSON.parse(
+          await guest.locator("#swarm-json").textContent(),
+        );
+        expect(receipt.rows).toBe(512);
+        expect(receipt.verified).toBe(true);
+        expect(receipt.harness.receiptsValid).toBe(true);
+        expect(framesRequested).toBe(1);
+        await testInfo.attach("inline-swarm-receipt", {
+          body: JSON.stringify({
+            elapsedMs: Date.now() - start,
+            transport,
+            viewport,
+            verdict,
+            receipt,
+          }),
+          contentType: "application/json",
+        });
+        await widget.locator("#end-session").click();
+        await notifyWidget(page, widget, result);
+        await expect(frame).toHaveCount(0);
+        expect(framesRequested).toBe(1);
+        return;
+      }
+      await expect(frame).toHaveAttribute(
+        "src",
+        workbench + "/chatgpt/workspace#terminal",
+      );
+      await expect(guest.locator("#swarm-start")).toBeEnabled();
+      await expect(widget.locator("#status")).toContainText("Guest running");
+      const readyMs = Date.now() - start;
+      await notifyWidget(page, widget, result);
+      await expect(guest.locator("#state")).toHaveText("Ready");
       if (!isolated) {
         const viewport = await guest.locator("html").evaluate((html) => ({
           width: html.clientWidth,
@@ -293,3 +354,18 @@ for (const mode of ["messages", "shared", "legacy"]) {
     },
   );
 }
+
+test("bookmarked swarm verifies the same job on an explicit standalone launch", async ({
+  page,
+}) => {
+  await page.goto("/?intent=swarm#terminal");
+  await expect(page.locator("#swarm-result")).toHaveAttribute(
+    "data-verified",
+    "true",
+    { timeout: 180_000 },
+  );
+  await expect(page.locator("#swarm-nodes li")).toHaveCount(3);
+  await expect(page.locator("#swarm-matches li")).toHaveCount(5);
+  await page.locator("#stop").click();
+  await expect(page.locator("#state")).toHaveText("Stopped");
+});

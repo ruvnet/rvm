@@ -81,8 +81,9 @@ export function createTerminalSessions({ guest, env, ready, changed, notice }) {
     notice(e?.message || String(e));
   }
   async function open(file, args = [], options = {}) {
-    const vm = guest();
-    if (!vm) throw Error("Boot the workspace first.");
+    const workspace = guest();
+    if (!workspace) throw Error("Boot the workspace first.");
+    const vm = options.vm ?? workspace;
     if (tabs.size >= MAX_TABS)
       throw Error(
         "Close a terminal before opening another. The limit is eight tabs.",
@@ -146,7 +147,7 @@ export function createTerminalSessions({ guest, env, ready, changed, notice }) {
         cols: term.cols,
         rows: term.rows,
       });
-      if (guest() !== vm || tabs.get(id) !== tab) {
+      if (guest() !== workspace || tabs.get(id) !== tab) {
         await pty.close();
         throw Error("Terminal closed during startup.");
       }
@@ -169,7 +170,8 @@ export function createTerminalSessions({ guest, env, ready, changed, notice }) {
         .catch(() => {});
       pty.ended
         .then(async (result) => {
-          if (tabs.get(id) !== tab || tab.pty !== pty || vm !== guest()) return;
+          if (tabs.get(id) !== tab || tab.pty !== pty || workspace !== guest())
+            return;
           tab.ended = true;
           const reason =
             result.type === "exit" ? "exit " + result.code : result.type;

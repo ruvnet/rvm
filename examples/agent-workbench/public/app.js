@@ -89,8 +89,15 @@ async function stop() {
   locked = true;
   controls();
   try {
-    await sessions.reset();
-    await previous?.stop();
+    try {
+      await swarm.stop();
+    } finally {
+      try {
+        await sessions.reset();
+      } finally {
+        await previous?.stop();
+      }
+    }
   } finally {
     locked = false;
     el("state").textContent = "Stopped";
@@ -310,15 +317,34 @@ initAgentTerminalPages({
 initMemoryActivityPages({ ...pageServices, inspect });
 initNetworkPage(pageServices);
 initToolLauncher({ open: sessions.open, guestReady: ready, run });
-initWireguard({ sessions, guest: () => vm, ready, run });
+const swarm = initWireguard({ sessions, guest: () => vm, ready, run });
 controls();
-// The widget creates this frame only after the user chooses Open terminal.
-if (location.pathname === "/chatgpt/workspace" && parent !== window) {
-  const reportState = () =>
-    parent.postMessage(
-      { type: "rvm:workspace-state", state: el("state").textContent },
-      "*",
-    );
-  new MutationObserver(reportState).observe(el("state"), { childList: true });
-  el("boot").click();
+const embedded =
+  location.pathname === "/chatgpt/workspace" && parent !== window;
+const launchSwarm =
+  (embedded || (parent === window && location.pathname === "/")) &&
+  new URL(location.href).searchParams.get("intent") === "swarm";
+function report(type, state) {
+  if (embedded) parent.postMessage({ type, state }, "*");
 }
+if (embedded) {
+  const reportState = () =>
+    report("rvm:workspace-state", el("state").textContent);
+  new MutationObserver(reportState).observe(el("state"), { childList: true });
+}
+async function openWorkspace() {
+  // The boot action resolves after unlocking the workspace controls.
+  await el("boot").onclick();
+  if (!launchSwarm || !ready()) return;
+  el("swarm-panel").scrollIntoView({ block: "start" });
+  report("rvm:swarm-state", "Starting");
+  try {
+    await swarm.startAndVerify();
+    if (location.hash === "#terminal")
+      el("swarm-result").scrollIntoView({ block: "start" });
+    report("rvm:swarm-state", "Verified");
+  } catch {
+    if (vm) report("rvm:swarm-state", "Failed");
+  }
+}
+if (embedded || launchSwarm) void openWorkspace();
