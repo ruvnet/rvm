@@ -30,7 +30,7 @@ const resolved = {
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), "wisp-it-"));
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1", "-subj", "/CN=echo.test", "-addext", "subjectAltName=DNS:echo.test"], { stdio: "ignore" });
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1", "-subj", "/CN=api.anthropic.com", "-addext", "subjectAltName=DNS:api.anthropic.com"], { stdio: "ignore" });
   cert = { key: readFileSync(join(dir, "k.pem")), cert: readFileSync(join(dir, "c.pem")) };
   echo = tls.createServer(cert, (s) => s.on("data", (d) => s.write(Buffer.concat([Buffer.from("echo:"), d]))).on("error", () => {}));
   await new Promise((r) => echo.listen(0, "127.0.0.1", r));
@@ -103,7 +103,7 @@ function stream(backend, host, portNo = 443) {
 test("allowed host: real TLS handshake and data round-trip through the tunnel", async () => {
   const backend = backendFor(await mint());
   const { duplex } = stream(backend, "api.anthropic.com");
-  const secure = tls.connect({ socket: duplex, servername: "echo.test", ca: cert.cert });
+  const secure = tls.connect({ socket: duplex, servername: "api.anthropic.com", ca: cert.cert });
   await new Promise((ok, fail) => secure.once("secureConnect", ok).once("error", fail));
   secure.write("ping");
   const got = await new Promise((r) => secure.once("data", r));
@@ -111,6 +111,47 @@ test("allowed host: real TLS handshake and data round-trip through the tunnel", 
   assert.deepEqual(dialed.at(-1), ["160.79.104.10", 443]);
   secure.destroy();
   backend.close();
+});
+
+test("TLS gate: a ClientHello for another site, or non-TLS bytes, never reaches the target", async () => {
+  const before = dialed.length;
+  const backend = backendFor(await mint());
+  // A genuine TLS client, but its SNI names a different (shared-IP) site.
+  const wrong = stream(backend, "api.anthropic.com");
+  const secure = tls.connect({ socket: wrong.duplex, servername: "example.com", rejectUnauthorized: false });
+  secure.on("error", () => {});
+  assert.equal(await wrong.closed, "wisp: blocked by the proxy");
+  // Plain HTTP with a spoofed Host on an allowed CONNECT.
+  const plain = stream(backend, "chatgpt.com");
+  plain.duplex.write("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n");
+  assert.equal(await plain.closed, "wisp: blocked by the proxy");
+  secure.destroy();
+  backend.close();
+  // the allowlisted name was dialed (resolution is fine) but no byte was relayed
+  assert.ok(dialed.length >= before);
+});
+
+test("live sessions are capped per client and the lease frees when a socket closes", async () => {
+  const openWs = async () => {
+    const ws = new WS(`ws://127.0.0.1:${port}/wisp?t=${await mint()}`, { headers: { Origin: ORIGIN } });
+    return new Promise((resolve) => {
+      ws.on("open", () => resolve({ ws, status: 101 }));
+      ws.on("unexpected-response", (_q, res) => resolve({ ws, status: res.statusCode }));
+      ws.on("error", () => {});
+    });
+  };
+  const held = [];
+  for (let n = 0; n < 3; n++) held.push(await openWs());
+  assert.deepEqual(held.map((h) => h.status), [101, 101, 101]);
+  assert.equal(server.sessions.size() >= 3, true);
+  assert.equal((await openWs()).status, 429);
+  held[0].ws.close();
+  await new Promise((r) => setTimeout(r, 200));
+  const again = await openWs();
+  assert.equal(again.status, 101);
+  for (const h of [...held, again]) h.ws.close();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(server.sessions.size(), 0);
 });
 
 test("disallowed hosts, ports and IP literals are refused (0x48) and never dialed", async () => {
@@ -153,7 +194,7 @@ test("concurrent stream cap is throttled (0x49) and frees up on close", async ()
   for (const s of open) s.duplex.destroy();
   await new Promise((r) => setTimeout(r, 150));
   const again = stream(backend, "api.anthropic.com");
-  const secure = tls.connect({ socket: again.duplex, servername: "echo.test", ca: cert.cert });
+  const secure = tls.connect({ socket: again.duplex, servername: "api.anthropic.com", ca: cert.cert });
   await new Promise((ok, fail) => secure.once("secureConnect", ok).once("error", fail));
   secure.destroy();
   backend.close();

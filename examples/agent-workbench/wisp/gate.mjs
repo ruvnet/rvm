@@ -56,6 +56,9 @@ export async function verifyToken(secret, token, now = Date.now()) {
   );
   if (!good) return { ok: false, reason: "bad-signature" };
   if (Number(exp) * 1000 <= now) return { ok: false, reason: "expired" };
+  // Tokens are minted with at most MAX_TTL_SECONDS; a longer life means a bug or
+  // a key misuse, so refuse it rather than honour it.
+  if (Number(exp) * 1000 > now + MAX_TTL_SECONDS * 1000) return { ok: false, reason: "ttl-too-long" };
   return { ok: true, nonce, exp: Number(exp) };
 }
 
@@ -69,36 +72,84 @@ export async function safeEqual(a, b) {
   return diff === 0;
 }
 
+// Per-IP key: IPv6 clients are limited per /64 (one subscriber holds the whole
+// /64, so per-address keys would let one host rotate through 2^64 identities);
+// IPv4-mapped IPv6 is keyed as the IPv4 address.
+export function ipKey(ip) {
+  const s = String(ip ?? "unknown").toLowerCase().split("%")[0];
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(s);
+  if (mapped) return mapped[1];
+  if (!s.includes(":")) return s;
+  const [head, tail = ""] = s.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = s.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return groups.slice(0, 4).map((x) => x.padStart(4, "0")).join(":") + "::/64";
+}
+
 // Sliding-window limiter. hit(key) is true when the call is within the limit.
+// At capacity it FAILS CLOSED for new keys (after dropping expired windows)
+// rather than evicting old keys, so churn cannot reset anyone's limit.
 export function createRateLimiter({ limit, windowMs, now = () => Date.now(), maxKeys = 10000 }) {
   const seen = new Map();
   return (key) => {
     const t = now();
     let stamps = (seen.get(key) ?? []).filter((x) => t - x < windowMs);
+    if (!seen.has(key) && seen.size >= maxKeys) {
+      for (const [k, v] of seen) if (!v.some((x) => t - x < windowMs)) seen.delete(k);
+      if (seen.size >= maxKeys) return false;
+    }
     if (stamps.length >= limit) {
       seen.set(key, stamps);
       return false;
     }
     stamps.push(t);
-    seen.delete(key);
     seen.set(key, stamps);
-    while (seen.size > maxKeys) seen.delete(seen.keys().next().value); // oldest first
     return true;
   };
 }
 
-// In-memory nonce book for tokens (Node entry; the Worker uses a Durable Object).
+// In-memory nonce book for tokens (Node entry; the Worker persists these in
+// Durable Object storage). Fails closed when full instead of evicting, which
+// would let an old token be replayed.
 export function createNonceBook({ now = () => Date.now(), maxEntries = 10000 } = {}) {
   const opens = new Map();
   return (nonce, expSeconds) => {
     const t = now();
-    for (const [k, v] of opens) if (v.exp * 1000 <= t) opens.delete(k);
-    const entry = opens.get(nonce) ?? { exp: expSeconds, n: 0 };
-    if (entry.n >= MAX_OPENS_PER_TOKEN) return false;
-    entry.n++;
-    opens.set(nonce, entry);
-    while (opens.size > maxEntries) opens.delete(opens.keys().next().value);
+    if (!opens.has(nonce) && opens.size >= maxEntries)
+      for (const [k, v] of opens) if (v.exp * 1000 <= t) opens.delete(k);
+    const entry = opens.get(nonce);
+    if (!entry && opens.size >= maxEntries) return false;
+    const e = entry ?? { exp: expSeconds, n: 0 };
+    if (e.n >= MAX_OPENS_PER_TOKEN) return false;
+    e.n++;
+    opens.set(nonce, e);
     return true;
+  };
+}
+
+// Live-session book: caps concurrent WebSockets per client key and overall.
+// Each lease expires after ttlMs even if release() is never called (a Worker
+// can die without running close handlers), so a leak heals itself.
+export function createSessionBook({ perKey = 3, global = 50, ttlMs = 35 * 60 * 1000, now = () => Date.now() } = {}) {
+  const leases = new Map();
+  let next = 1;
+  const prune = (t) => {
+    for (const [id, l] of leases) if (l.exp <= t) leases.delete(id);
+  };
+  return {
+    acquire(key) {
+      const t = now();
+      prune(t);
+      let mine = 0;
+      for (const l of leases.values()) if (l.key === key) mine++;
+      if (mine >= perKey || leases.size >= global) return null;
+      const id = "s" + next++;
+      leases.set(id, { key, exp: t + ttlMs });
+      return id;
+    },
+    release: (id) => void leases.delete(id),
+    size: () => leases.size,
   };
 }
 
@@ -110,16 +161,25 @@ export function originMatches(origin, allowed) {
   return typeof origin === "string" && !!allowed && origin === allowed;
 }
 
-// ctx: { workbenchOrigin, secret, now, rate(key)->bool|Promise, claim(nonce,exp)->bool|Promise }
+// ctx: { workbenchOrigin, secret, now, rate(key), claim(nonce,exp), acquire(key)->id|null,
+//        release(id) }. On ok the caller owns { sessionId } and must release it
+// when the socket ends.
 export async function gateUpgrade({ origin, token, ip }, ctx) {
   if (!ctx.secret) return { ok: false, status: 503, reason: "not-configured" };
   if (!originMatches(origin, ctx.workbenchOrigin))
     return { ok: false, status: 403, reason: "origin" };
-  if (!(await ctx.rate("ws:" + ip))) return { ok: false, status: 429, reason: "rate" };
+  const key = ipKey(ip);
+  if (!(await ctx.rate("ws:" + key))) return { ok: false, status: 429, reason: "rate" };
+  const sessionId = await ctx.acquire(key);
+  if (!sessionId) return { ok: false, status: 429, reason: "sessions" };
+  const fail = async (status, reason) => {
+    await ctx.release(sessionId);
+    return { ok: false, status, reason };
+  };
   const v = await verifyToken(ctx.secret, token, ctx.now?.() ?? Date.now());
-  if (!v.ok) return { ok: false, status: 401, reason: "token-" + v.reason };
-  if (!(await ctx.claim(v.nonce, v.exp))) return { ok: false, status: 401, reason: "token-spent" };
-  return { ok: true, nonce: v.nonce };
+  if (!v.ok) return fail(401, "token-" + v.reason);
+  if (!(await ctx.claim(v.nonce, v.exp))) return fail(401, "token-spent");
+  return { ok: true, nonce: v.nonce, sessionId };
 }
 
 // Mint authorization. The strong path is a bearer secret held only by the pro
@@ -136,7 +196,7 @@ export async function authorizeMint({ authorization, origin, ip }, ctx) {
   // counts against the per-IP budget, which bounds guessing the secret.
   const m = /^Bearer (\S{16,512})$/.exec(authorization ?? "");
   if (m && (await safeEqual(m[1], ctx.mintSecret))) return { ok: true, via: "bearer" };
-  if (!(await ctx.rate("mint:" + ip))) return { ok: false, status: 429, reason: "rate" };
+  if (!(await ctx.rate("mint:" + ipKey(ip)))) return { ok: false, status: 429, reason: "rate" };
   if (ctx.allowBrowserMint && originMatches(origin, ctx.embedOrigin))
     return { ok: true, via: "browser-origin" };
   return { ok: false, status: 401, reason: "unauthorized" };

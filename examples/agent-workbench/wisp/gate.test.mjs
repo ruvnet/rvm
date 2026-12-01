@@ -7,7 +7,9 @@ import {
   authorizeMint,
   createNonceBook,
   createRateLimiter,
+  createSessionBook,
   gateUpgrade,
+  ipKey,
   safeEqual,
   signToken,
   verifyToken,
@@ -54,14 +56,63 @@ test("safeEqual compares by value", async () => {
   assert.equal(await safeEqual("abc", "abcd"), false);
 });
 
-test("rate limiter is a rolling window per key and bounded in memory", () => {
+test("rate limiter is a rolling window per key; at capacity it fails closed instead of evicting", () => {
   let t = 0;
   const hit = createRateLimiter({ limit: 2, windowMs: 1000, now: () => t, maxKeys: 3 });
   assert.deepEqual([hit("a"), hit("a"), hit("a"), hit("b")], [true, true, false, true]);
   t = 1001;
   assert.equal(hit("a"), true);
-  for (const k of ["c", "d", "e", "f"]) hit(k); // evicts the oldest keys
-  assert.equal(hit("b"), true);
+  // Churn of new keys cannot reset a limit: a is still counted.
+  hit("b");
+  hit("c");
+  assert.equal(hit("d"), false, "full: new keys are refused, nobody is evicted");
+  assert.equal(hit("a"), true);
+  assert.equal(hit("a"), false, "a's window survived the churn");
+  t = 5000; // windows expire, room appears
+  assert.equal(hit("e"), true);
+});
+
+test("ipKey keys IPv6 on the /64 and unwraps IPv4-mapped addresses", () => {
+  assert.equal(ipKey("1.2.3.4"), "1.2.3.4");
+  assert.equal(ipKey("::ffff:1.2.3.4"), "1.2.3.4");
+  const a = ipKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd");
+  assert.equal(a, ipKey("2001:db8:1:2::1"));
+  assert.equal(a, ipKey("2001:0db8:0001:0002:0:0:0:9"));
+  assert.notEqual(a, ipKey("2001:db8:1:3::1"));
+  assert.match(a, /\/64$/);
+  assert.equal(ipKey(undefined), "unknown");
+});
+
+test("session book caps live sessions per key and overall, releases, and expires leases", () => {
+  let t = 0;
+  const book = createSessionBook({ perKey: 2, global: 3, ttlMs: 1000, now: () => t });
+  const a1 = book.acquire("a"), a2 = book.acquire("a");
+  assert.ok(a1 && a2);
+  assert.equal(book.acquire("a"), null, "per key");
+  const b1 = book.acquire("b");
+  assert.ok(b1);
+  assert.equal(book.acquire("c"), null, "global");
+  book.release(a1);
+  book.release(a1); // idempotent
+  assert.ok(book.acquire("c"));
+  t = 1001; // leases that were never released expire by themselves
+  assert.ok(book.acquire("a") && book.acquire("a"));
+  assert.equal(book.size(), 2);
+});
+
+test("a nonce book that is full refuses new nonces rather than forgetting old ones", () => {
+  const claim = createNonceBook({ now: () => 0, maxEntries: 2 });
+  assert.deepEqual([claim("a", 100), claim("b", 100), claim("c", 100)], [true, true, false]);
+  for (let i = 0; i < MAX_OPENS_PER_TOKEN; i++) claim("a", 100);
+  assert.equal(claim("a", 100), false, "a is still remembered as spent");
+});
+
+test("tokens that claim a life beyond the maximum are refused even with a valid signature", async () => {
+  const now = 1_800_000_000_000;
+  const far = await signToken(SECRET, { now: now + 2 * 3600_000, ttlSeconds: 60 });
+  assert.equal((await verifyToken(SECRET, far.token, now)).reason, "ttl-too-long");
+  const edge = await signToken(SECRET, { now, ttlSeconds: MAX_TTL_SECONDS });
+  assert.equal((await verifyToken(SECRET, edge.token, now)).ok, true);
 });
 
 test("a token opens at most MAX_OPENS_PER_TOKEN websockets", () => {
@@ -73,11 +124,15 @@ test("a token opens at most MAX_OPENS_PER_TOKEN websockets", () => {
 
 function upgradeCtx(extra = {}) {
   const claim = createNonceBook();
+  const sessions = createSessionBook();
   return {
     workbenchOrigin: WB,
     secret: SECRET,
     rate: () => true,
     claim,
+    acquire: (k) => sessions.acquire(k),
+    release: (id) => sessions.release(id),
+    sessions,
     ...extra,
   };
 }
@@ -113,6 +168,28 @@ test("websocket upgrade: origin, token, rate and replay gating", async () => {
   assert.equal((await gateUpgrade(ok, upgradeCtx({ workbenchOrigin: "" }))).status, 403);
 });
 
+test("upgrade holds a live-session lease: capped per IP /64, released on refusal", async () => {
+  const ok = async () => ({ origin: WB, token: (await signToken(SECRET)).token, ip: "9.9.9.9" });
+  const ctx = upgradeCtx();
+  const leases = [];
+  for (let i = 0; i < 3; i++) leases.push((await gateUpgrade(await ok(), ctx)).sessionId);
+  assert.ok(leases.every(Boolean));
+  const fourth = await gateUpgrade(await ok(), ctx);
+  assert.deepEqual([fourth.status, fourth.reason], [429, "sessions"]);
+  // another client is unaffected; the same IPv6 /64 is not
+  assert.equal((await gateUpgrade({ ...(await ok()), ip: "8.8.8.8" }, ctx)).ok, true);
+  const v6 = upgradeCtx();
+  for (let i = 0; i < 3; i++) await gateUpgrade({ ...(await ok()), ip: "2001:db8::" + (i + 1) }, v6);
+  assert.equal((await gateUpgrade({ ...(await ok()), ip: "2001:db8::ffff" }, v6)).status, 429);
+  // releasing frees a slot
+  ctx.release(leases[0]);
+  assert.equal((await gateUpgrade(await ok(), ctx)).ok, true);
+  // a refused token does not keep its lease
+  const before = ctx.sessions.size();
+  assert.equal((await gateUpgrade({ origin: WB, token: "nope", ip: "7.7.7.7" }, ctx)).status, 401);
+  assert.equal(ctx.sessions.size(), before);
+});
+
 test("mint authorization: bearer by default, browser origin only when enabled", async () => {
   const base = { mintSecret: "m".repeat(32), embedOrigin: EMBED, allowBrowserMint: false, rate: () => true };
   const bearer = { authorization: "Bearer " + "m".repeat(32), origin: undefined, ip: "1.1.1.1" };
@@ -135,7 +212,10 @@ test("mint authorization: bearer by default, browser origin only when enabled", 
 
 function handlerRig(env = {}) {
   const nonces = createNonceBook();
+  const sessions = createSessionBook();
   const deps = {
+    acquire: async (k) => sessions.acquire(k),
+    release: async (id) => sessions.release(id),
     rate: async () => true,
     claim: async (n, e) => nonces(n, e),
     upgrade: () => ({
@@ -154,7 +234,7 @@ function handlerRig(env = {}) {
     ...env,
   };
   const h = createHandler(deps);
-  return { fetch: (path, init) => h.fetch(new Request("https://wisp.example.com" + path, init), e) };
+  return { fetch: (path, init) => h.fetch(new Request("https://wisp.example.com" + path, init), e), sessions, deps };
 }
 
 test("handler: POST /token with the bearer secret mints a token that opens the websocket", async () => {
@@ -229,4 +309,30 @@ test("attachSession asks for ArrayBuffer frames and refuses anything else (Blob 
   listeners.message({ data: new Blob([new Uint8Array(9)]) });
   listeners.message({ data: "text" });
   assert.deepEqual(closes, [[1003, "binary only"], [1003, "binary only"]]);
+});
+
+test("handler: the lease is held for the life of the socket, capped per client, released on close", async () => {
+  const listeners = [];
+  const r = handlerRig();
+  r.deps.upgrade = () => {
+    const l = {};
+    listeners.push(l);
+    return {
+      response: new Response(null, { status: 200, headers: { "x-upgraded": "1" } }),
+      socket: { bufferedAmount: 0, send() {}, close() {}, addEventListener: (t, fn) => (l[t] = fn) },
+    };
+  };
+  const open = async () =>
+    r.fetch("/wisp?t=" + (await signToken(SECRET)).token, {
+      headers: { Upgrade: "websocket", Origin: WB, "CF-Connecting-IP": "5.5.5.5" },
+    });
+  for (let i = 0; i < 3; i++) assert.equal((await open()).headers.get("x-upgraded"), "1");
+  assert.equal(r.sessions.size(), 3);
+  assert.equal((await open()).status, 429);
+  listeners[0].close(); // the socket ends
+  listeners[0].close(); // a second close event must not double-release
+  assert.equal(r.sessions.size(), 2);
+  assert.equal((await open()).headers.get("x-upgraded"), "1");
+  for (const l of listeners) l.error?.();
+  assert.equal(r.sessions.size(), 0);
 });

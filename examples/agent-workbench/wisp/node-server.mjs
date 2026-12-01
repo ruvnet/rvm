@@ -11,7 +11,7 @@ import net from "node:net";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import { embedParent } from "../embed-origin.mjs";
-import { createNonceBook, createRateLimiter, gateUpgrade } from "./gate.mjs";
+import { createNonceBook, createRateLimiter, createSessionBook, gateUpgrade } from "./gate.mjs";
 import { RATE, attachSession, createHandler } from "./handler.mjs";
 import { vetResolved } from "./policy.mjs";
 
@@ -69,6 +69,7 @@ export function createNodeServer({ env = process.env, connect = createNodeConnec
     return rates.get(id)(key);
   };
   const claim = createNonceBook({ now });
+  const sessions = createSessionBook({ now, ttlMs: (limits?.maxSessionMs ?? 30 * 60 * 1000) + 5 * 60 * 1000 });
   const clientIp = (req) => {
     if (env.TRUST_PROXY === "1") {
       const xff = String(req.headers["x-forwarded-for"] ?? "").split(",").pop().trim();
@@ -79,6 +80,8 @@ export function createNodeServer({ env = process.env, connect = createNodeConnec
   const deps = {
     rate,
     claim: async (n, e) => claim(n, e),
+    acquire: async (key) => sessions.acquire(key),
+    release: async (id) => sessions.release(id),
     connect,
     limits,
     now,
@@ -132,17 +135,24 @@ export function createNodeServer({ env = process.env, connect = createNodeConnec
           now,
           rate: (key) => rate(key, RATE.upgrade),
           claim: deps.claim,
+          acquire: deps.acquire,
+          release: deps.release,
         },
       );
       if (!verdict.ok) return refuse(verdict.status, verdict.reason);
+      // Release the lease if the client vanishes before the upgrade completes.
+      let upgraded = false;
+      socket.once("close", () => upgraded || sessions.release(verdict.sessionId));
       wss.handleUpgrade(req, socket, head, (ws) => {
+        upgraded = true;
         ws.binaryType = "arraybuffer";
-        attachSession(ws, deps);
+        attachSession(ws, { ...deps, onEnd: () => sessions.release(verdict.sessionId) });
       });
     } catch {
       refuse(500, "Error");
     }
   });
+  server.sessions = sessions; // exposed for tests
   return server;
 }
 

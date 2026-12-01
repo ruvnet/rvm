@@ -3,21 +3,38 @@
 import { DurableObject } from "cloudflare:workers";
 import { connect as dial } from "cloudflare:sockets";
 import { createHandler } from "./handler.mjs";
-import { createNonceBook, createRateLimiter } from "./gate.mjs";
+import { MAX_OPENS_PER_TOKEN, createRateLimiter, createSessionBook } from "./gate.mjs";
 
-// One global instance holds the per-IP windows and the token open counts.
-// Counters live in memory only: an eviction resets them, which loosens limits
-// briefly but never opens the allowlist.
+// One global instance. Token open counts are persisted in the DO's SQLite
+// storage, so an eviction cannot make a spent token usable again. Rate windows
+// and live-session leases are in memory: an eviction resets them (leases also
+// expire on their own), which loosens limits briefly but never opens the
+// allowlist.
 export class EgressGate extends DurableObject {
   limiters = new Map();
-  nonces = createNonceBook();
+  sessions = createSessionBook({ perKey: 3, global: 100 });
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL, n INTEGER NOT NULL)");
+  }
   rate(key, { limit, windowMs }) {
     const id = limit + ":" + windowMs;
     if (!this.limiters.has(id)) this.limiters.set(id, createRateLimiter({ limit, windowMs }));
     return this.limiters.get(id)(key);
   }
   claim(nonce, exp) {
-    return this.nonces(nonce, exp);
+    this.sql.exec("DELETE FROM nonces WHERE exp < ?", Math.floor(Date.now() / 1000));
+    const row = this.sql
+      .exec("INSERT INTO nonces (nonce, exp, n) VALUES (?, ?, 1) ON CONFLICT(nonce) DO UPDATE SET n = n + 1 RETURNING n", nonce, exp)
+      .one();
+    return row.n <= MAX_OPENS_PER_TOKEN;
+  }
+  acquire(key) {
+    return this.sessions.acquire(key);
+  }
+  release(id) {
+    this.sessions.release(id);
   }
 }
 
@@ -72,6 +89,17 @@ export default {
     return createHandler({
       rate: (key, cfg) => gate.rate(key, cfg),
       claim: (nonce, exp) => gate.claim(nonce, exp),
+      acquire: (key) => gate.acquire(key),
+      // The close handler runs after fetch() returned; without waitUntil the
+      // runtime cancels this call and the lease would only expire by itself.
+      release: (id) => {
+        const done = gate.release(id);
+        ctx.waitUntil(done.catch(() => {}));
+        return done;
+      },
+      // Worker WebSockets give no send buffer, so a smaller byte budget than the
+      // Node default bounds what a slow client can make the isolate hold.
+      limits: { maxTotalBytes: 64 * 1024 * 1024 },
       upgrade,
       connect,
     }).fetch(request, env, ctx);

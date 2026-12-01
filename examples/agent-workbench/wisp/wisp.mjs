@@ -4,6 +4,14 @@
 // Cloudflare Worker and in Node. Every CONNECT is checked by policy.mjs here,
 // so no entry can forget to.
 import { checkTarget } from "./policy.mjs";
+import { checkClientHello } from "./tls.mjs";
+
+const joinChunks = (chunks) => {
+  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) (out.set(c, at), (at += c.length));
+  return out;
+};
 
 export const T = Object.freeze({ CONNECT: 1, DATA: 2, CONTINUE: 3, CLOSE: 4 });
 export const CLOSE = Object.freeze({
@@ -25,6 +33,11 @@ export const DEFAULT_LIMITS = Object.freeze({
   idleMs: 120 * 1000, // no bytes either way
   maxConnectsPerMin: 60, // new CONNECTs per rolling minute, per session
   connectTimeoutMs: 10 * 1000,
+  helloTimeoutMs: 10 * 1000, // a stream must show its TLS ClientHello by then
+  // Where ws.bufferedAmount does not exist (Workers), unsent bytes are modelled:
+  // everything sent drains at this assumed rate, and upstream reads pause above
+  // highWater. It bounds throughput, so memory growth is bounded too.
+  assumedDrainBps: 1024 * 1024,
   streamBuffer: 64, // client->server packets a stream may have unwritten
   maxPacket: 65536, // payload bytes per DATA packet
   highWater: 1024 * 1024, // ws.bufferedAmount that pauses upstream reads
@@ -77,6 +90,16 @@ export function createWispSession({
   let connects = [];
   let ended = false;
   let paused = false;
+  let modelled = 0; // modelled unsent bytes when ws.bufferedAmount is unavailable
+  let modelAt = startedAt;
+  const hasBuffer = () => typeof ws.bufferedAmount === "number";
+  const buffered = () => {
+    if (hasBuffer()) return ws.bufferedAmount;
+    const t = now();
+    modelled = Math.max(0, modelled - ((t - modelAt) * L.assumedDrainBps) / 1000);
+    modelAt = t;
+    return modelled;
+  };
 
   const send = (p) => {
     if (!ended) ws.send(p);
@@ -154,6 +177,9 @@ export function createWispSession({
       writing: false,
       closed: false,
       startedAt: t,
+      host: verdict.host,
+      hello: [], // client bytes held until the TLS ClientHello is verified
+      helloOk: false,
     };
     streams.set(id, s);
     lastActivity = t;
@@ -167,8 +193,9 @@ export function createWispSession({
             const part = chunk.subarray(at, at + L.maxPacket);
             count(part.length);
             send(packet(T.DATA, id, part));
+            if (!hasBuffer()) (buffered(), (modelled += part.length));
           }
-          if (!paused && ws.bufferedAmount > L.highWater) {
+          if (!paused && buffered() > L.highWater) {
             paused = true;
             for (const o of streams.values()) o.conn?.pause?.();
           }
@@ -220,7 +247,23 @@ export function createWispSession({
         // packets in flight while a CONTINUE crosses them.
         if (s.outstanding >= L.streamBuffer * 2) return drop(s, CLOSE.throttled);
         s.outstanding++;
-        s.queue.push(p.payload.slice());
+        const bytes = p.payload.slice();
+        if (s.helloOk) {
+          s.queue.push(bytes);
+          return void pump(s);
+        }
+        // Nothing reaches the target until the first bytes are a ClientHello
+        // whose SNI is exactly the CONNECT host (see tls.mjs).
+        s.hello.push(bytes);
+        const v = checkClientHello(joinChunks(s.hello), s.host);
+        if (v.status === "need-more") return;
+        if (v.status === "bad") {
+          onLog({ event: "refused", why: "tls-" + v.reason });
+          return drop(s, CLOSE.blocked);
+        }
+        s.helloOk = true;
+        s.queue.push(...s.hello);
+        s.hello = [];
         return void pump(s);
       }
       case T.CLOSE: {
@@ -243,8 +286,12 @@ export function createWispSession({
     if (t - startedAt > L.maxSessionMs) return end(1008, "session time cap");
     if (t - lastActivity > L.idleMs) return end(1001, "idle");
     for (const s of [...streams.values()])
-      if (!s.conn && t - s.startedAt > L.connectTimeoutMs) drop(s, CLOSE.timeout);
-    if (paused && !(ws.bufferedAmount > L.lowWater)) {
+      if (
+        (!s.conn && t - s.startedAt > L.connectTimeoutMs) ||
+        (!s.helloOk && t - s.startedAt > L.helloTimeoutMs)
+      )
+        drop(s, CLOSE.timeout);
+    if (paused && !(buffered() > L.lowWater)) {
       paused = false;
       for (const o of streams.values()) o.conn?.resume?.();
     }

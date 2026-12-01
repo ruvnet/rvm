@@ -5,6 +5,10 @@
   "main": "worker.mjs",
   "compatibility_date": "2026-11-30",
   "workers_dev": false,
+  // The WebSocket URL carries the session token (?t=), and Workers logs record
+  // request URLs, so invocation logs stay off. Do not enable logpush or tail
+  // sinks for this Worker without stripping the query.
+  "observability": { "enabled": false },
   "vars": {
     // Origin of the page that serves /bridge (the WebSocket's Origin header).
     "WORKBENCH_ORIGIN": "",

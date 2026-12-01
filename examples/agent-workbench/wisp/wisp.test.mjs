@@ -9,6 +9,8 @@ import {
   packet,
   parsePacket,
 } from "./wisp.mjs";
+import { hello } from "./tls-fixture.mjs";
+const HELLO = hello("api.anthropic.com");
 
 const enc = new TextEncoder();
 const connectPacket = (id, host, port = 443, type = 1) => {
@@ -29,7 +31,7 @@ function rig(limits = {}, opts = {}) {
   const dialed = [];
   const conns = [];
   const ws = {
-    bufferedAmount: 0,
+    ...(opts.noBuffer ? {} : { bufferedAmount: 0 }),
     send: (p) => sent.push(p),
     close: (code, reason) => closes.push([code, reason]),
   };
@@ -79,10 +81,10 @@ test("session opens with a stream-0 CONTINUE carrying the buffer size", () => {
 test("an allowed host is dialed by its allowlisted name; data flows both ways", async () => {
   const { session, sent, dialed, conns } = rig();
   session.onMessage(connectPacket(1, "API.Anthropic.com"));
-  session.onMessage(dataPacket(1, enc.encode("hello"))); // sent before the dial finished
+  session.onMessage(dataPacket(1, HELLO)); // sent before the dial finished
   await settle();
   assert.deepEqual(dialed, [{ host: "api.anthropic.com", port: 443 }]);
-  assert.deepEqual([...conns[0].written[0]], [...enc.encode("hello")]);
+  assert.deepEqual([...conns[0].written[0]], [...HELLO]);
   conns[0].handlers.onData(enc.encode("world"));
   const out = sent.filter((p) => p[0] === T.DATA).at(-1);
   assert.equal(new TextDecoder().decode(out.subarray(5)), "world");
@@ -199,7 +201,8 @@ test("back-pressure: CONTINUE credit is returned as writes drain, and an overrun
   r.session.onMessage(connectPacket(1, "api.anthropic.com"));
   await settle();
   const continues = () => r.sent.filter((p) => p[0] === T.CONTINUE && p[1] === 1);
-  for (let i = 0; i < 4; i++) r.session.onMessage(dataPacket(1, Uint8Array.of(i)));
+  r.session.onMessage(dataPacket(1, HELLO));
+  for (let i = 1; i < 4; i++) r.session.onMessage(dataPacket(1, Uint8Array.of(i)));
   await settle();
   assert.equal(continues().length, 0, "no credit while the target is not draining");
   release();
@@ -214,7 +217,8 @@ test("back-pressure: CONTINUE credit is returned as writes drain, and an overrun
   const o = rig({ streamBuffer: 2 }, { slowWrite: () => new Promise(() => {}) });
   o.session.onMessage(connectPacket(1, "api.anthropic.com"));
   await settle();
-  for (let i = 0; i < 6; i++) o.session.onMessage(dataPacket(1, Uint8Array.of(i)));
+  o.session.onMessage(dataPacket(1, HELLO));
+  for (let i = 1; i < 6; i++) o.session.onMessage(dataPacket(1, Uint8Array.of(i)));
   assert.deepEqual(closeReasons(o.sent), [[1, CLOSE.throttled]]);
 });
 
@@ -255,4 +259,83 @@ test("target close and ws close tear everything down", async () => {
   r.session.onClose();
   assert.equal(r.conns[1].closed, true);
   assert.equal(r.session.stats().streams, 0);
+});
+
+test("TLS gate: a ClientHello for another site, no SNI, ECH or non-TLS bytes is blocked and never written", async () => {
+  const bads = [
+    ["other site", hello("example.com")],
+    ["no sni", hello(null)],
+    ["ech", hello("api.anthropic.com", { extra: [0xfe, 0x0d, 0, 1, 0] })],
+    ["plain http", enc.encode("GET / HTTP/1.1\r\nHost: x\r\n\r\n")],
+    ["junk", Uint8Array.of(1, 2, 3)],
+  ];
+  for (const [name, bytes] of bads) {
+    const r = rig();
+    r.session.onMessage(connectPacket(1, "api.anthropic.com"));
+    await settle();
+    r.session.onMessage(dataPacket(1, bytes));
+    await settle();
+    assert.deepEqual(closeReasons(r.sent), [[1, CLOSE.blocked]], name);
+    assert.equal(r.conns[0].written.length, 0, name + ": nothing reached the target");
+    assert.equal(r.conns[0].closed, true, name);
+  }
+});
+
+test("TLS gate: the mismatch is judged against the CONNECT host, case-insensitively", async () => {
+  const r = rig();
+  r.session.onMessage(connectPacket(1, "API.ANTHROPIC.COM"));
+  r.session.onMessage(dataPacket(1, hello("Api.Anthropic.Com")));
+  await settle();
+  assert.deepEqual(closeReasons(r.sent), []);
+  assert.equal(r.conns[0].written.length, 1);
+  const o = rig();
+  o.session.onMessage(connectPacket(1, "chatgpt.com"));
+  o.session.onMessage(dataPacket(1, hello("example.com")));
+  await settle();
+  assert.deepEqual(closeReasons(o.sent), [[1, CLOSE.blocked]]);
+});
+
+test("TLS gate: a ClientHello split across Wisp packets is held, then released whole", async () => {
+  const r = rig();
+  r.session.onMessage(connectPacket(1, "api.anthropic.com"));
+  await settle();
+  const cut = [5, 40, 90];
+  let from = 0;
+  for (const c of cut) (r.session.onMessage(dataPacket(1, HELLO.subarray(from, c))), (from = c));
+  await settle();
+  assert.equal(r.conns[0].written.length, 0, "held while incomplete");
+  r.session.onMessage(dataPacket(1, HELLO.subarray(from)));
+  r.session.onMessage(dataPacket(1, enc.encode("after"))); // later bytes pass freely
+  await settle();
+  await settle();
+  const written = r.conns[0].written.flatMap((u) => [...u]);
+  assert.deepEqual(written, [...HELLO, ...enc.encode("after")]);
+  assert.deepEqual(closeReasons(r.sent), []);
+});
+
+test("TLS gate: a stream that never sends a ClientHello times out", async () => {
+  const r = rig({ helloTimeoutMs: 1000 });
+  r.session.onMessage(connectPacket(1, "api.anthropic.com"));
+  await settle();
+  r.advance(1500);
+  r.session.tick();
+  assert.deepEqual(closeReasons(r.sent), [[1, CLOSE.timeout]]);
+});
+
+test("where ws.bufferedAmount is missing (Workers) unsent bytes are modelled and reads pause then resume", async () => {
+  const r = rig({ highWater: 1000, lowWater: 100, assumedDrainBps: 1000 }, { noBuffer: true });
+  r.session.onMessage(connectPacket(1, "api.anthropic.com"));
+  await settle();
+  r.conns[0].handlers.onData(new Uint8Array(600));
+  assert.equal(r.conns[0].paused, 0);
+  r.conns[0].handlers.onData(new Uint8Array(600)); // 1200 modelled > highWater
+  assert.equal(r.conns[0].paused, 1, "paused although the socket reports nothing");
+  r.session.tick();
+  assert.equal(r.conns[0].resumed, 0);
+  r.advance(1000); // drains 1000 -> 200 left, above lowWater
+  r.session.tick();
+  assert.equal(r.conns[0].resumed, 0);
+  r.advance(200); // 0 left
+  r.session.tick();
+  assert.equal(r.conns[0].resumed, 1);
 });

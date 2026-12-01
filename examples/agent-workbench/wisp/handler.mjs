@@ -18,7 +18,7 @@ const text = (status, body = "", extra = {}) =>
   new Response(body || null, { status, headers: { ...baseHeaders, ...extra } });
 
 // Wire a WebSocket-like socket (addEventListener, send, close) to a session.
-export function attachSession(socket, { connect, limits, now, onLog, setTimer = setInterval, clearTimer = clearInterval }) {
+export function attachSession(socket, { connect, limits, now, onLog, onEnd, setTimer = setInterval, clearTimer = clearInterval }) {
   const session = createWispSession({
     ws: socket,
     connect,
@@ -28,9 +28,14 @@ export function attachSession(socket, { connect, limits, now, onLog, setTimer = 
   });
   const timer = setTimer(session.tick, 250);
   timer?.unref?.(); // Node: never keep the process alive for a tick
+  let finished = false;
   const done = () => {
     clearTimer(timer);
     session.onClose();
+    if (!finished) {
+      finished = true;
+      onEnd?.(); // releases the live-session lease exactly once
+    }
   };
   // Workers default to Blob frames; ask for ArrayBuffer (found on workerd: a
   // Blob became an empty packet and every session died with 1002).
@@ -48,6 +53,7 @@ export function attachSession(socket, { connect, limits, now, onLog, setTimer = 
 // deps: {
 //   rate(key, {limit, windowMs}) -> Promise<boolean>,
 //   claim(nonce, expSeconds) -> Promise<boolean>,
+//   acquire(ipKey) -> Promise<id|null>, release(id) (live-session caps),
 //   upgrade(request) -> { response, socket },   (host-specific WebSocket accept)
 //   connect(target, handlers) -> Promise<conn>, (host-specific TCP dial)
 //   now?, limits?, onLog?
@@ -114,15 +120,23 @@ export function createHandler(deps) {
             now: deps.now,
             rate: (key) => deps.rate(key, RATE.upgrade),
             claim: deps.claim,
+            acquire: deps.acquire,
+            release: deps.release,
           },
         );
         if (!verdict.ok) {
           deps.onLog?.({ event: "upgrade-refused", reason: verdict.reason });
           return text(verdict.status, verdict.reason);
         }
-        const { response, socket } = deps.upgrade(request);
-        attachSession(socket, deps);
-        return response;
+        let upgraded;
+        try {
+          upgraded = deps.upgrade(request);
+        } catch (err) {
+          await deps.release(verdict.sessionId);
+          throw err;
+        }
+        attachSession(upgraded.socket, { ...deps, onEnd: () => deps.release(verdict.sessionId) });
+        return upgraded.response;
       }
 
       return text(404, "not found");
