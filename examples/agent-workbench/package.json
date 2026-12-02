@@ -8,6 +8,7 @@
   "scripts": {
     "prepare:guest": "bash prepare.sh",
     "start": "node server.mjs",
+    "headless": "node public/headless.mjs",
     "test": "playwright test"
   },
   "dependencies": {

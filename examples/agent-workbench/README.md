@@ -87,3 +87,25 @@ npm test
 Set `CHROMIUM_PATH` to use an existing compatible Chromium. The test uses the prepared images, a real browser worker, an actual RVF fixture and the packaged Ruflo process. A second test drives the real Claude CLI from the visible terminal using a deterministic Messages API fixture inside the guest. It checks the returned MCP payload against the file written by Claude. For live provider acceptance, launch a client, authenticate and ask it to call Ruflo's agent list tool and write the result into `agents.json`. Inspect the tool call and read the file in the guest shell. This last step requires a reachable provider and an authorized account.
 
 The tool disk is roughly 2 GB on the host. The browser reads it on demand using HTTP ranges. The guest requests 1 GiB of memory. These tests target desktop Chromium.
+
+### Headless browser automation
+
+From this directory, run `npm ci`, `npx playwright install chromium`, then
+`npm run --silent headless -- --screenshot workbench.png`. Chromium runs on
+your machine or CI runner. It opens the hosted workbench in a fresh browser
+context, boots Debian and reads its version through the guest terminal. The
+command prints a JSON receipt and exits with a failure status if a check fails.
+Use `--url http://127.0.0.1:4173/` for a local workbench.
+
+For custom steps, pass `--script ./workflow.mjs`. This file runs on the host
+with your Node account permissions. For example, the following workflow opens
+the agent view and returns the accessible page heading.
+
+```js
+export default async function ({ page }) {
+  await page.locator('nav a[href="#agents"]').click();
+  const heading = page.getByRole("heading", { name: "Agents", exact: true }).first();
+  await heading.waitFor();
+  return { heading: await heading.innerText() };
+}
+```
