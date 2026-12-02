@@ -53,7 +53,7 @@ async function walk(dir, pathname, filter = () => true) {
 await walk(path.join(root, "public"), "");
 for (const [route, [digest]] of Object.entries(assets)) {
   if (
-    route !== "/index.html" &&
+    !["/index.html", "/dashboard-preview.html"].includes(route) &&
     !/^\/(?:images|hot|kernel|terminal|fit|rvf)\//.test(route)
   ) {
     uploads["objects/" + digest] = files[digest];
@@ -215,27 +215,29 @@ async function buildUI() {
   ]
     .map((route) => '<link rel="modulepreload" href="' + prefix + route + '">')
     .join("");
-  const html = (await fs.readFile(path.join(root, "public/index.html"), "utf8"))
-    .replace(
-      /\b(src|href)="(\/[^"?#]*)(?:\?[^"]*)?"/g,
-      (original, attr, url) =>
-        Object.hasOwn(ui, url) ? attr + '="' + prefix + url + '"' : original,
-    )
-    .replace(
-      "</head>",
-      '<meta name="rvm-release" content="' +
-        releaseUrl +
-        '">' +
-        '<script type="importmap">' +
-        JSON.stringify({ imports }) +
-        "</script>" +
-        preload +
+  for (const [page, head] of [
+    ["index.html", '<script type="importmap">' + JSON.stringify({ imports }) + "</script>" + preload],
+    ["dashboard-preview.html", ""],
+  ]) {
+    const html = (await fs.readFile(path.join(root, "public", page), "utf8"))
+      .replace(
+        /\b(src|href)="(\/[^"?#]*)(?:\?[^"]*)?"/g,
+        (original, attr, url) =>
+          Object.hasOwn(ui, url) ? attr + '="' + prefix + url + '"' : original,
+      )
+      .replace(
         "</head>",
-    );
-  const htmlFile = path.join(output, "index.html");
-  await fs.writeFile(htmlFile, html);
-  await add("/index.html", htmlFile);
-  for (const route of ["/embed.html", "/index.html"]) {
+        '<meta name="rvm-release" content="' +
+          releaseUrl +
+          '">' +
+          head +
+          "</head>",
+      );
+    const htmlFile = path.join(output, page);
+    await fs.writeFile(htmlFile, html);
+    await add("/" + page, htmlFile);
+  }
+  for (const route of ["/embed.html", "/index.html", "/dashboard-preview.html"]) {
     const [digest] = assets[route];
     uploads["objects/" + digest] = files[digest];
   }

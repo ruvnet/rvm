@@ -1,3 +1,4 @@
+import { dashboardPreviewPolicy } from "../dashboard-preview-policy.mjs";
 import assets from "./assets.json";
 const isolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
@@ -70,7 +71,8 @@ export default {
       const parent = env.EMBED_ORIGIN ? new URL(env.EMBED_ORIGIN).origin : "";
       headers.set(
         "Content-Security-Policy",
-        "frame-ancestors 'self'" + (parent ? " " + parent : ""),
+        route === "/dashboard-preview.html" ? dashboardPreviewPolicy(parent) :
+          "frame-ancestors 'self'" + (parent ? " " + parent : ""),
       );
       if (parent) headers.set("Cross-Origin-Resource-Policy", "cross-origin");
     }

@@ -17,13 +17,14 @@ const manifest = {
   "/acceleration.js": ["sw", 33],
   "/index.html": ["page", 100],
   "/embed.html": ["embed", 125],
+  "/dashboard-preview.html": ["preview", 160],
 };
 const source = (
   await readFile(new URL("./worker.mjs", import.meta.url), "utf8")
 ).replace(
   'import assets from "./assets.json";',
   "const assets=" + JSON.stringify(manifest) + ";",
-);
+).replace("../dashboard-preview-policy.mjs", new URL("../dashboard-preview-policy.mjs", import.meta.url).href);
 const { default: worker } = await import(
   "data:text/javascript;base64," + Buffer.from(source).toString("base64")
 );
@@ -141,4 +142,17 @@ test("a guest package cache miss verifies the complete release before serving a 
   assert.deepEqual(saved, toolBytes);
   assert.equal(await (await fetchRange()).text(), "est");
   assert.equal(upstream.mock.callCount(), 2);
+});
+
+
+test("dashboard preview allows only its configured parent and same origin resources", async () => {
+  const response = await head("/dashboard-preview.html");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cross-origin-resource-policy"), "cross-origin");
+  const csp = response.headers.get("content-security-policy");
+  assert.match(csp, /frame-ancestors https:\/\/parent\.example\.com$/);
+  assert.match(csp, /connect-src 'self';/);
+  assert.match(csp, /form-action 'none';/);
+  const unconfigured = await worker.fetch(new Request("https://console.example.org/dashboard-preview.html", {method: "HEAD"}), {}, {});
+  assert.match(unconfigured.headers.get("content-security-policy"), /frame-ancestors 'none'$/);
 });
