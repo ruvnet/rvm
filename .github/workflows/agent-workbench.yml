@@ -21,6 +21,7 @@ jobs:
           node-version: 24
       - run: sudo apt-get update && sudo apt-get install -y erofs-utils
       - run: npm ci
+      - run: node --test cloudflare/*.test.mjs
       - run: npm run prepare:guest
       - run: npx playwright install --with-deps chromium
       - run: npm test

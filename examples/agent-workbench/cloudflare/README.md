@@ -2,6 +2,8 @@
 
 [Open the workspace](https://rvm-agent-workbench.ruv.workers.dev/) or [open the embedded version](https://rvm-agent-workbench.ruv.workers.dev/embed).
 
+The [Swarm dashboard](https://rvm-agent-workbench.ruv.workers.dev/swarm), [Copilot studio](https://rvm-agent-workbench.ruv.workers.dev/copilot) and headless `/bridge` share this Worker. Deploy the combined Worker when updating either experience.
+
 A Worker serves the UI, WebAssembly and immutable ARM64 disk objects from a private R2 bucket. Linux, the agents and user data run in the browser. Only release files are public. There is no hosted model account or shared network proxy. The guest can use a trusted Wisp endpoint supplied before boot.
 
 ## Delivery

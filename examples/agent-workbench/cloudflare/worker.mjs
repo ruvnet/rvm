@@ -1,4 +1,7 @@
 import assets from "./assets.json";
+import { bridgeAssets } from "./bridge-release.mjs";
+import { handleLinuxMcp } from "./embedded-linux.mjs";
+import { frameAncestors } from "./plugin-frame.mjs";
 const isolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
@@ -26,17 +29,27 @@ function parseRange(header, size) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/mcp" || url.pathname === "/mcp/")
+      return handleLinuxMcp(request);
+    const pluginFrame = url.pathname === "/chatgpt/workspace";
     if (!["GET", "HEAD"].includes(request.method))
       return new Response(null, {
         status: 405,
         headers: { Allow: "GET, HEAD", ...isolation },
       });
+    if (url.pathname === "/swarm" || url.pathname === "/swarm/") {
+      url.pathname = "/";
+      url.searchParams.set("view", "swarm");
+      url.hash = "swarm";
+      return Response.redirect(url.toString(), 302);
+    }
     const path =
-      url.pathname === "/"
+      url.pathname === "/" || pluginFrame
         ? "/index.html"
         : url.pathname === "/embed"
           ? "/embed.html"
-          : url.pathname;
+          : url.pathname === "/bridge" ? "/bridge.html"
+          : url.pathname === "/copilot" ? "/copilot.html" : url.pathname;
     const pinned = /^\/ui\/([0-9a-f]{64})(\/.+)$/.exec(path);
     let manifest = assets,
       route = path;
@@ -60,19 +73,20 @@ export default {
         return new Response("Not found", { status: 404, headers: isolation });
       }
     }
-    const asset = Object.hasOwn(manifest, route) ? manifest[route] : null;
+    const asset = Object.hasOwn(manifest, route) ? manifest[route] :
+      !pinned && Object.hasOwn(bridgeAssets, route) ? bridgeAssets[route] : null;
     if (!asset)
       return new Response("Not found", { status: 404, headers: isolation });
     const [digest, size, source] = asset;
     const tag = '"' + digest + '"',
       headers = new Headers(isolation);
     if (path.endsWith(".html")) {
-      const parent = env.EMBED_ORIGIN ? new URL(env.EMBED_ORIGIN).origin : "";
       headers.set(
         "Content-Security-Policy",
-        "frame-ancestors 'self'" + (parent ? " " + parent : ""),
+        frameAncestors(pluginFrame, env.EMBED_ORIGIN),
       );
-      if (parent) headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+      if (pluginFrame || env.EMBED_ORIGIN)
+        headers.set("Cross-Origin-Resource-Policy", "cross-origin");
     }
     if (route === "/acceleration.js")
       headers.set("Service-Worker-Allowed", "/");

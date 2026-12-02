@@ -163,13 +163,13 @@ export function initEditor({ run, launchAgent, action, guest, ready }) {
     if (id === "changes") changes();
   });
   tabs.forEach((t, i) => {
-    t.onclick = () => navigate(t.getAttribute("aria-controls"));
+    t.onclick = () => navigate(t.id.slice("tab-".length));
     t.onkeydown = (e) => {
       let j = {
-        ArrowLeft: (i + 2) % 3,
-        ArrowRight: (i + 1) % 3,
+        ArrowLeft: (i + tabs.length - 1) % tabs.length,
+        ArrowRight: (i + 1) % tabs.length,
         Home: 0,
-        End: 2,
+        End: tabs.length - 1,
       }[e.key];
       if (j === undefined) return;
       e.preventDefault();

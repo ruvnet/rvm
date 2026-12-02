@@ -1,5 +1,7 @@
 {
   "name": "rvm-agent-workbench",
+  "workers_dev": true,
+  "routes": [{ "pattern": "rvm.cognitum.one", "custom_domain": true }],
   "main": "worker.mjs",
   "compatibility_date": "2026-11-30",
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "rvm-agent-workbench" }]

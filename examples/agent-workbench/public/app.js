@@ -1,5 +1,6 @@
 import { initToolLauncher } from "./terminal-tools.js";
 import { initWireguard } from "./wireguard.js";
+import { initSwarmPage } from "./swarm-page.js";
 import { initAgentTerminalPages } from "./agent-terminal-pages.js";
 import { initMemoryActivityPages } from "./memory-activity-pages.js";
 import { initNetworkPage } from "./network-page.js";
@@ -89,16 +90,31 @@ async function stop() {
   locked = true;
   controls();
   try {
-    await sessions.reset();
-    await previous?.stop();
+    try {
+      await swarm.stop();
+    } finally {
+      try {
+        await sessions.reset();
+      } finally {
+        await previous?.stop();
+      }
+    }
   } finally {
     locked = false;
     el("state").textContent = "Stopped";
     controls();
   }
 }
-el("boot").onclick = () =>
-  action(async () => {
+let pendingBoot;
+function bootWorkspace() {
+  if (ready()) return Promise.resolve();
+  pendingBoot ??= bootGuest().finally(() => {
+    pendingBoot = undefined;
+  });
+  return pendingBoot;
+}
+function bootGuest() {
+  return action(async () => {
     health.begin();
     health.next();
     booting = true;
@@ -115,10 +131,8 @@ el("boot").onclick = () =>
       }
       const support = await health.support;
       if (!support.ok) throw Error(support.problems.join(" "));
-      if (!globalThis.crossOriginIsolated || typeof Worker !== "function")
-        throw Error(
-          "Guest shared memory and Web Workers require an isolated browser context.",
-        );
+      if (typeof Worker !== "function")
+        throw Error("The guest needs Web Worker support in this browser.");
       el("state").textContent = "Booting";
       await sessions.reset();
       health.next();
@@ -141,6 +155,7 @@ el("boot").onclick = () =>
           net: { kind: "net", backend: { kind: "wisp", servers: netUrl } },
         }),
       });
+      health.transport(vm.transport);
       health.next();
       await run(
         "/bin/sh",
@@ -174,6 +189,8 @@ el("boot").onclick = () =>
       booting = false;
     }
   });
+}
+el("boot").onclick = bootWorkspace;
 el("stop").onclick = stop;
 el("probe").onclick = () =>
   action(async () => {
@@ -311,5 +328,53 @@ initAgentTerminalPages({
 initMemoryActivityPages({ ...pageServices, inspect });
 initNetworkPage(pageServices);
 initToolLauncher({ open: sessions.open, guestReady: ready, run });
-initWireguard({ sessions, guest: () => vm, ready, run });
+const swarm = initWireguard({ sessions, guest: () => vm, ready, run });
+el("page-swarm").append(
+  initSwarmPage({
+    swarm,
+    async boot() {
+      await bootWorkspace();
+      if (!ready())
+        throw Error(
+          el("notice").textContent || "The workspace is unavailable.",
+        );
+    },
+    openTerminal(terminalId) {
+      document.querySelector('nav a[href="#terminal"]').click();
+      if (terminalId !== undefined) sessions.activate(terminalId);
+    },
+  }),
+);
 controls();
+const embedded =
+  location.pathname === "/chatgpt/workspace" && parent !== window;
+const launchSwarm =
+  (embedded || (parent === window && location.pathname === "/")) &&
+  new URL(location.href).searchParams.get("intent") === "swarm";
+function report(type, state) {
+  if (embedded) parent.postMessage({ type, state }, "*");
+}
+if (embedded) {
+  const reportState = () =>
+    report("rvm:workspace-state", el("state").textContent);
+  new MutationObserver(reportState).observe(el("state"), { childList: true });
+}
+async function openWorkspace() {
+  // The boot action resolves after unlocking the workspace controls.
+  await bootWorkspace();
+  if (!launchSwarm || !ready()) return;
+  if (location.hash === "#swarm")
+    document.querySelector(".sw-desk-flow")?.scrollIntoView({ block: "start" });
+  else if (location.hash === "#terminal")
+    el("swarm-panel").scrollIntoView({ block: "start" });
+  report("rvm:swarm-state", "Starting");
+  try {
+    await swarm.startAndVerify();
+    if (location.hash === "#terminal")
+      el("swarm-result").scrollIntoView({ block: "start" });
+    report("rvm:swarm-state", "Verified");
+  } catch {
+    if (vm) report("rvm:swarm-state", "Failed");
+  }
+}
+if (embedded || launchSwarm) void openWorkspace();
