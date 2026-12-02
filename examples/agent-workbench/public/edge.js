@@ -1,3 +1,54 @@
+let pinnedManifest;
+
+function readManifest(release) {
+  if (pinnedManifest?.release === release) return pinnedManifest.promise;
+  const promise = fetch(release).then(async (response) => {
+    if (!response.ok) throw Error("Release manifest unavailable");
+    return response.json();
+  });
+  // Only content-addressed manifests can be reused across guest boots.
+  if (/^\/hot\/[a-f0-9]{64}\.json$/.test(release)) {
+    pinnedManifest = { release, promise };
+    promise.catch(() => {
+      if (pinnedManifest?.promise === promise) pinnedManifest = undefined;
+    });
+  }
+  return promise;
+}
+
+function packedReadsAvailable(release) {
+  let workers;
+  try {
+    workers = navigator.serviceWorker;
+  } catch {
+    // Embedded pages may be denied service worker access.
+    return false;
+  }
+  if (!workers) return false;
+  const script = new URL("./acceleration.js", import.meta.url);
+  script.searchParams.set("release", release);
+  const matches = () => workers.controller?.scriptURL === script.href;
+  if (matches()) return true;
+  // A stalled registration must never hold up direct disk reads.
+  return new Promise((resolve) => {
+    const finish = (available) => {
+      clearTimeout(timer);
+      workers.removeEventListener("controllerchange", changed);
+      resolve(available);
+    };
+    const changed = () => {
+      if (matches()) finish(true);
+    };
+    const timer = setTimeout(() => finish(matches()), 1200);
+    workers.addEventListener("controllerchange", changed);
+    try {
+      workers.register(script, { scope: "/" }).then(changed, () => finish(false));
+    } catch {
+      finish(false);
+    }
+  });
+}
+
 export async function disksForBoot() {
   const release = document.querySelector("meta[name=rvm-release]")?.content;
   if (!release)
@@ -6,47 +57,11 @@ export async function disksForBoot() {
       tools: "/images/tools.erofs",
       delivery: "Local disk images",
     };
-  const res = await fetch(release);
-  if (!res.ok) throw Error("Release manifest unavailable");
-  const cfg = await res.json(),
-    direct = new URLSearchParams(location.search).get("delivery") === "direct";
-  let accelerated = false;
-  if (!direct && navigator.serviceWorker) {
-    try {
-      const script = new URL("./acceleration.js", import.meta.url);
-      script.searchParams.set("release", release);
-      const registration = await navigator.serviceWorker.register(script, {
-        scope: "/",
-      });
-      const active = await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
-      ]);
-      if (!active) throw Error("Service worker activation timed out");
-      if (!navigator.serviceWorker.controller)
-        await new Promise((resolve) => {
-          const done = () => {
-            clearTimeout(timer);
-            navigator.serviceWorker.removeEventListener(
-              "controllerchange",
-              done,
-            );
-            resolve();
-          };
-          const timer = setTimeout(done, 3000);
-          navigator.serviceWorker.addEventListener("controllerchange", done, {
-            once: true,
-          });
-        });
-      const controller = navigator.serviceWorker.controller;
-      accelerated =
-        !!controller &&
-        controller === registration.active &&
-        controller.scriptURL === script.href;
-    } catch {
-      /* Unaccelerated reads use the same immutable images. */
-    }
-  }
+  const direct = new URLSearchParams(location.search).get("delivery") === "direct";
+  const [cfg, accelerated] = await Promise.all([
+    readManifest(release),
+    !direct && packedReadsAvailable(release),
+  ]);
   const suffix = accelerated ? "" : "?direct=1";
   return {
     debian: cfg.disks.debian.url + suffix,
