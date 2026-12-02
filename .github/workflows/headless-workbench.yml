@@ -27,11 +27,22 @@ jobs:
           cache: npm
           cache-dependency-path: examples/agent-workbench/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Select runner Chrome
+        id: browser
+        run: |
+          if executable=$(command -v google-chrome); then
+            "$executable" --version
+            echo "CHROMIUM_PATH=$executable" >> "$GITHUB_ENV"
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/cache@v4
+        if: steps.browser.outputs.installed != 'true'
         with:
           path: ~/.cache/ms-playwright
           key: headless-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('examples/agent-workbench/package-lock.json') }}
-      - run: npx --no-install playwright install --with-deps --only-shell chromium
+      - name: Install headless shell if Chrome is unavailable
+        if: steps.browser.outputs.installed != 'true'
+        run: npx --no-install playwright install --with-deps --only-shell chromium
       - name: Boot Debian and verify the Agents page
         run: |
           mkdir -p headless-results
