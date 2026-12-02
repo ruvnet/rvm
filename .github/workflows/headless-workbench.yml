@@ -1,0 +1,45 @@
+name: Headless workbench
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/headless-workbench.yml'
+      - 'examples/agent-workbench/headless-agents.mjs'
+      - 'examples/agent-workbench/public/headless.mjs'
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: examples/agent-workbench
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: examples/agent-workbench/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: headless-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('examples/agent-workbench/package-lock.json') }}
+      - run: npx --no-install playwright install --with-deps --only-shell chromium
+      - name: Boot Debian and verify the Agents page
+        run: |
+          mkdir -p headless-results
+          node public/headless.mjs --script headless-agents.mjs --screenshot headless-results/agents.png > headless-results/receipt.json
+          cat headless-results/receipt.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workbench-result
+          path: examples/agent-workbench/headless-results/
+          if-no-files-found: error
+          retention-days: 7

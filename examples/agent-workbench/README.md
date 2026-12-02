@@ -90,6 +90,8 @@ The tool disk is roughly 2 GB on the host. The browser reads it on demand using 
 
 ### Headless browser automation
 
+[Run the preconfigured hosted check](https://github.com/ruvnet/rvm/actions/workflows/headless-workbench.yml) from the Actions tab with **Run workflow** (requires repository write access). It boots the public workbench in Chromium, verifies Debian via the terminal and opens Agents. Download **workbench-result** for the screenshot and JSON receipt. The job installs the Chromium headless shell and reuses its browser and npm caches. It also runs automatically on main when the runner, preset or workflow changes.
+
 From this directory, run `npm ci`, `npx playwright install chromium`, then
 `npm run --silent headless -- --screenshot workbench.png`. Chromium runs on
 your machine or CI runner. It opens the hosted workbench in a fresh browser
