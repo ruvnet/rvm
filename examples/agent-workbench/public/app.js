@@ -360,7 +360,7 @@ if (new URLSearchParams(location.search).get("mcpfs") === "fixture") {
       const result = await current.verify();
       if (fixture === current) status.textContent = JSON.stringify({ ...result,
         startupMs: current.startupMs, deltaAvailableKiB: current.deltaAvailableKiB,
-        bytes: current.bytes, sha256: current.sha256 });
+        bytes: current.bytes, sha256: current.sha256, wasmSha256: current.wasmSha256 });
     } catch (error) {
       if (fixture === current) status.textContent = error.message;
     }

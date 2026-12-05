@@ -6,3 +6,7 @@ cloudflare/assets.json
 .wrangler/
 
 public/mcpfs/
+
+mcpfs/target/
+cloudflare/mcpfs-edge/target/
+cloudflare/mcpfs-edge/build/

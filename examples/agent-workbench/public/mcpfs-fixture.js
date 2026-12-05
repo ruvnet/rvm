@@ -20,8 +20,8 @@ export async function mountFixture(vm) {
   const base = new URL("./mcpfs/", import.meta.url);
   const manifest = await fetch(new URL("manifest.json", base));
   if (!manifest.ok) throw Error("The fixture package is unavailable in this release.");
-  const { revision: rev, sha256, bytes } = await manifest.json();
-  if (rev !== revision || !/^[a-f0-9]{64}$/.test(sha256) ||
+  const { revision: rev, sha256, bytes, runtime, wasmSha256 } = await manifest.json();
+  if (rev !== revision || runtime !== "rust-wasmi-wasip1" || !/^[a-f0-9]{64}$/.test(wasmSha256) || !/^[a-f0-9]{64}$/.test(sha256) ||
       !Number.isSafeInteger(bytes) || bytes < 1 || bytes > 16 * 1024 * 1024)
     throw Error("Invalid MCPFS package manifest");
   const response = await fetch(new URL(sha256 + ".tar.gz", base));
@@ -42,12 +42,13 @@ export async function mountFixture(vm) {
     cat > bundle.tmp
     printf '%s  bundle.tmp\\n' "$3" | sha256sum -c - >/dev/null
     tar -xzf bundle.tmp --no-same-owner
+    printf '%s  fixture.wasm\\n' "$4" | sha256sum -c - >/dev/null
     rm bundle.tmp
     chgrp user fusermount3
     chmod 4750 fusermount3
-  `, "fixture", root, mount, sha256], { user: "root", input: archive });
+  `, "fixture", root, mount, sha256, wasmSha256], { user: "root", input: archive });
   const proc = await vm.spawn(root + "/mcpfs-fusefs",
-    ["mount", "stdio://", mount, "--", "/opt/rvm/bin/node", root + "/fixture.mjs"], { env, pty: false });
+    ["mount", "stdio://", mount, "--", root + "/rvm-mcp-wasi"], { env, pty: false });
   let errors = "";
   proc.stdout.cancel().catch(() => {});
   proc.stderr.pipeThrough(new TextDecoderStream()).pipeTo(new WritableStream({
@@ -81,14 +82,14 @@ export async function mountFixture(vm) {
       ended.then(() => { throw Error(errors || "MCPFS exited before mounting"); }),
     ]);
     childPid = (await exec(vm, "/bin/sh", ["-ec",
-      'for f in /proc/"$1"/task/*/children; do for pid in $(cat "$f"); do if test "$(cat "/proc/$pid/comm")" = node; then echo "$pid"; fi; done; done',
+      'for f in /proc/"$1"/task/*/children; do for pid in $(cat "$f"); do if test "$(cat "/proc/$pid/comm")" = rvm-mcp-wasi; then echo "$pid"; fi; done; done',
       "fixture", String(proc.pid)])).trim();
     if (!/^[1-9][0-9]*$/.test(childPid)) throw Error("Cannot identify the fixture stdio process");
     const startupMs = performance.now() - start;
     const deltaAvailableKiB = before - await available(vm);
-    return { close, startupMs, deltaAvailableKiB, bytes, sha256,
+    return { close, startupMs, deltaAvailableKiB, bytes, sha256, wasmSha256,
       verify: async () => JSON.parse(await exec(vm, "/usr/bin/timeout",
-        ["-k", "2", "240", "/opt/rvm/bin/node", root + "/verify.mjs"])),
+        ["-k", "2", "240", root + "/rvm-mcp-verify"])),
     };
   } catch (e) {
     await close().catch(() => proc.close());

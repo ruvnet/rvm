@@ -1,6 +1,7 @@
 {
   "name": "rvm-mcpfs-preview",
-  "main": "mcpfs-preview.mjs",
+  "main": "mcpfs-edge/build/worker/shim.mjs",
+  "build": { "command": "cd cloudflare/mcpfs-edge && worker-build --release" },
   "compatibility_date": "2026-11-30",
   "workers_dev": true,
   "assets": { "directory": "../public", "binding": "ASSETS", "run_worker_first": true },

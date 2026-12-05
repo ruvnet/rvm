@@ -25,7 +25,7 @@ test("the opt in fixture reads, invokes, denies and tears down inside Debian", a
   await page.locator("#fixture-verify").click();
   await expect(status).toContainText('"calls":100', { timeout: 250000 });
   const result = JSON.parse(await status.textContent());
-  expect(result).toMatchObject({ calls: 100, resource: true, skill: true, denied: true });
+  expect(result).toMatchObject({ calls: 100, resource: true, skill: true, denied: true, runtime: "rust-wasmi-wasip1" });
   expect(result.p50Ms).toBeGreaterThan(0);
   expect(result.p95Ms).toBeGreaterThanOrEqual(result.p50Ms);
   await page.locator("#fixture-close").click();

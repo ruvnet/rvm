@@ -136,8 +136,13 @@ export function createTerminalSessions({ guest, env, ready, changed, notice }) {
     root.replaceChildren(host);
     term.open(host);
     select(tab);
+    // xterm can receive input before the asynchronous guest PTY attaches.
+    let pendingInput = "";
     term.onData((data) => {
-      if (tab.pty && !tab.ended) tab.pty.write(data).catch(writeNotice);
+      if (tab.ended) return;
+      if (tab.pty) tab.pty.write(data).catch(writeNotice);
+      else if (pendingInput.length + data.length <= 32768) pendingInput += data;
+      else writeNotice(Error("Terminal is starting. Wait before pasting more input."));
     });
     async function attach(program, argv, spawnOptions) {
       const pty = await vm.spawn(program, argv, {
@@ -151,6 +156,11 @@ export function createTerminalSessions({ guest, env, ready, changed, notice }) {
         throw Error("Terminal closed during startup.");
       }
       tab.pty = pty;
+      if (pendingInput) {
+        const input = pendingInput;
+        pendingInput = "";
+        pty.write(input).catch(writeNotice);
+      }
       pty.output
         .pipeTo(
           new WritableStream({
