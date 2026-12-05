@@ -5,6 +5,12 @@ const pages = {
       "Launch a coding client, inspect its installation, and verify its Ruflo connection.",
     cards: ["agents", "tools"],
   },
+  swarm: {
+    title: "Swarm",
+    description:
+      "Manage the Linux kernels and follow a search from dispatch to verified result.",
+    cards: [],
+  },
   terminal: {
     title: "Terminal",
     description:
@@ -64,11 +70,12 @@ export function initWorkspacePages(onView) {
     previous = id;
     for (const name of Object.keys(pages))
       get("page-" + name).hidden = name !== id;
+    const activeTab = tabs.find((t) => t.id === "tab-" + id);
     for (const t of tabs) {
       const panel = t.getAttribute("aria-controls");
-      const selected = panel === id;
+      const selected = t === activeTab;
       t.setAttribute("aria-selected", String(selected));
-      t.tabIndex = selected || (dedicated && panel === "operations") ? 0 : -1;
+      t.tabIndex = selected || (!activeTab && panel === "operations") ? 0 : -1;
       get(panel).hidden = !selected;
     }
     for (const link of nav) {
@@ -84,6 +91,7 @@ export function initWorkspacePages(onView) {
     subtitle.textContent = dedicated ? pages[id].description : homeDescription;
     document.title = label + " · RVM Studio";
     onView(id);
+    document.dispatchEvent(new CustomEvent("workspaceview", { detail: id }));
   }
   function navigate(id) {
     const hash = "#" + (id === "operations" ? "overview" : id);

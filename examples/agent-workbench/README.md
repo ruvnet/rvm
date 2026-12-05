@@ -111,3 +111,34 @@ export default async function ({ page }) {
   return { heading: await heading.innerText() };
 }
 ```
+
+## Shared MCP filesystem
+
+1. Open [Agents](https://rvm-mcpfs-preview.ruv.workers.dev/#agents), boot Debian and select **Mount local MCPFS fixture**. Launch Codex or Claude Code. New clients receive a process scoped MCP server called `cognitum` alongside Ruflo. In a connected session, ask it to read the demo episode with sequence 7. The expected result is `episode:demo:7`.
+2. Open [Swarm](https://rvm-mcpfs-preview.ruv.workers.dev/#swarm) **in the same tab**. Select **Start swarm**, then **Run mounted episode**. The leader reads the episode and skill once and invokes a distinct bounded read for each worker. Two independent Debian kernels check the results over WireGuard. Open **Inspect episode receipt** for the three guest boot IDs, worker results, traffic counters and MetaHarness receipts.
+3. Select **Unmount** to end the session. Each mount has its own generation. Previously launched coding clients lose access and must be relaunched to use a new mount. Stopping the workspace closes the swarm and the mount.
+
+The Debian workspace reserves 1 GiB for the leader and 256 MiB for each of the two optional workers. Only the leader installs the guest package. Ordinary boots do not fetch it. Remounting in the same guest verifies the installed executables and Wasm against the package checksums and fetches the archive again if a file has changed. The Rust adapter checks both the session generation and the opened file's Linux mount ID before invoking the FUSE driver.
+
+Every guest process with the workspace user's permissions, including Ruflo, can also use the mounted files directly. [Open the terminal fixture](https://rvm-mcpfs-preview.ruv.workers.dev/?mcpfs=fixture#terminal) and run these commands after mounting.
+
+```sh
+cat /mnt/cognitum/resources/episode/fixture/demo
+cat /mnt/cognitum/skills/fixture/inspect/SKILL.md
+/mnt/cognitum/tools/read_episode --id=demo --sequence=7
+```
+
+The fixture is a Rust stdio server compiled to WASI Preview 1. A native Rust Wasmi interpreter starts the fixed module with standard streams. It passes no environment, preopened directories or network handles. The module serves one synthetic episode, one skill and one scoped read tool. The process checks the requested episode on every call. The native Rust verifier checks distinct responses, requires an explicit denial for a private episode and reports nearest rank p50 and p95. Mount startup includes the optional package download, digest verification, guest installation and discovery. Memory is the change in guest `MemAvailable` across activation, including cache. **Unmount** waits for the mount process and its stdio child to exit. **Stop** also tears down the guest.
+
+To build the optional package on Debian 13 ARM64, install Rust with the `aarch64-unknown-linux-gnu` and `wasm32-wasip1` targets, a C compiler, OpenSSL development headers, pkg-config, Git, curl, binutils and dpkg. Run the following from the workbench directory after preparing the normal workbench and Chromium.
+
+```sh
+bash mcpfs/package.sh
+MCPFS_E2E=1 npx playwright test tests/mcpfs.spec.js tests/agent-mount.spec.js tests/swarm-mcpfs.spec.js
+```
+
+The package pins MCPFS to `48b359f59fb58b7d679594d42dadaa205fd2e62c` and verifies Debian's ARM64 fuse3 archive before extracting its helper. The driver also serves as the invocation helper. The shipped guest provides Bash, glibc and OpenSSL. The mount and verification path runs entirely from the packaged Rust executables, the Wasm module and the Debian FUSE helper. The fixture requires no guest relay or host filesystem driver. Build output stays outside both EROFS images.
+
+For a local session, open `/#agents`, `/#swarm` or `/?mcpfs=fixture#terminal`. The coding client tests drive the packaged Codex app server directly and give the packaged Claude Code client a deterministic loopback provider. Both use the guest FUSE path. The Cloudflare preview handler is a separate Rust crate compiled to WebAssembly. To publish with a configured account, install the `wasm32-unknown-unknown` target and `cargo install --locked worker-build --version 0.9.0`, then run `npx --yes wrangler@4.169.1 deploy --config cloudflare/wrangler.mcpfs.jsonc` after packaging. The preview serves the feature files and reuses the existing workbench's immutable runtime and disk release through a read only service binding. Remove the preview route or roll back its Worker version to withdraw the experiment.
+
+A production Cognitum mount requires a server side broker that authenticates the workspace, limits each tool and resource to its scope, audits decisions and revokes the session. The fixture carries no service credentials.

@@ -19,6 +19,7 @@
     "express": "5.2.1"
   },
   "devDependencies": {
+    "@metaharness/harness": "0.2.1",
     "@playwright/test": "1.65.1"
   }
 }

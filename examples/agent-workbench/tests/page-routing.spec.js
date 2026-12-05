@@ -7,6 +7,7 @@ test("Sidebar pages keep the live shell while navigating, reloading and followin
   await expect(page.locator("#page-terminal")).toBeVisible();
   for (const [slug, title] of [
     ["agents", "Agents"],
+    ["swarm", "Swarm"],
     ["memory", "Memory"],
     ["activity", "Activity"],
     ["network", "Network"],

@@ -20,7 +20,9 @@ import loadRvf from "/rvf/rvf_wasm.mjs";
 const el = (id) => document.getElementById(id);
 const health = createRuntimeHealth(checkSupport);
 let booting = false;
-let ruflo;
+let ruflo, swarm;
+let fixture, mounting;
+let syncFixture = () => {};
 let vm,
   locked = false,
   epoch = 0;
@@ -46,6 +48,7 @@ function controls() {
   for (const id of ["launch", "probe", "file", "save", "checkpoint", "agent"])
     el(id).disabled = !ready();
   sessions.sync();
+  syncFixture();
 }
 async function action(fn) {
   if (locked) return;
@@ -85,12 +88,23 @@ async function stop() {
   const previous = vm;
   ruflo?.close();
   ruflo = undefined;
+  const pendingMount = mounting;
+  const mounted = fixture;
+  fixture = undefined;
+  mounting = undefined;
   vm = undefined;
   locked = true;
   controls();
   try {
-    await sessions.reset();
-    await previous?.stop();
+    for (const cleanup of [
+      () => swarm?.stop(),
+      () => sessions.reset(),
+      async () => (mounted || await pendingMount)?.close(),
+      () => previous?.stop(),
+    ]) {
+      try { await cleanup(); }
+      catch (error) { el("notice").textContent = "Workspace cleanup: " + error.message; }
+    }
   } finally {
     locked = false;
     el("state").textContent = "Stopped";
@@ -201,15 +215,18 @@ el("probe").onclick = () =>
     el("notice").textContent = "Ruflo tool call verified";
   });
 async function launchAgent(agent, args = []) {
+  const owner = vm;
+  const mounted = fixture;
   el("notice").textContent = "Connecting " + agent + " to Ruflo…";
   // Use a fresh guest home per boot. Register only once across interactive restarts.
-  const lookup = await vm.exec(
+  const lookup = await owner.exec(
     "/opt/rvm/bin/" + agent,
     ["mcp", "get", "ruflo"],
     { env },
   );
-  if (lookup.exitCode !== 0)
-    await run("/opt/rvm/bin/" + agent, [
+  if (vm !== owner) throw Error("Workspace stopped during agent launch.");
+  if (lookup.exitCode !== 0) {
+    const added = await owner.exec("/opt/rvm/bin/" + agent, [
       "mcp",
       "add",
       "ruflo",
@@ -217,12 +234,19 @@ async function launchAgent(agent, args = []) {
       "/opt/rvm/bin/ruflo",
       "mcp",
       "start",
-    ]);
-  await sessions.open("/opt/rvm/bin/" + agent, args, {
+    ], { env });
+    if (added.exitCode !== 0) throw Error(added.stderr || "Ruflo registration failed");
+  }
+  const prefix = mounted
+    ? (await import("./agent-mount.js")).agentMountArgs(agent, mounted)
+    : [];
+  if (vm !== owner || fixture !== mounted || (mounted && !mounted.active))
+    throw Error("Workspace changed during agent launch.");
+  await sessions.open("/opt/rvm/bin/" + agent, [...prefix, ...args], {
     label: agent,
     restoreShell: true,
   });
-  el("notice").textContent = agent + " terminal connected";
+  if (vm === owner) el("notice").textContent = agent + " terminal connected" + (mounted ? " with the scoped Cognitum mount" : "");
 }
 el("launch").onclick = () =>
   action(async () => {
@@ -311,5 +335,100 @@ initAgentTerminalPages({
 initMemoryActivityPages({ ...pageServices, inspect });
 initNetworkPage(pageServices);
 initToolLauncher({ open: sessions.open, guestReady: ready, run });
-initWireguard({ sessions, guest: () => vm, ready, run });
+function initMountPanel() {
+  const terminalPilot = new URLSearchParams(location.search).get("mcpfs") === "fixture";
+  const panel = document.createElement("section");
+  panel.className = "card mount-card";
+  panel.setAttribute("aria-label", "Shared agent filesystem");
+  panel.innerHTML = `<div class="card-head"><h2>Shared agent filesystem</h2></div>
+    <div class="pad"><p>Mount a local demo episode and skill for new coding sessions and the swarm.</p>
+    <div class="actions"><button id="fixture-mount">Mount local MCPFS fixture</button>
+    <button id="fixture-verify">Verify 100 calls</button><button id="fixture-close">Unmount</button></div>
+    <output id="fixture-status" role="status"></output></div>`;
+  const mountButton = panel.querySelector("#fixture-mount");
+  const verifyButton = panel.querySelector("#fixture-verify");
+  const closeButton = panel.querySelector("#fixture-close");
+  const status = panel.querySelector("output");
+  function place(view) {
+    if (view === "agents") el("agents-extra").prepend(panel);
+    else if (view === "swarm") {
+      el("page-swarm").append(panel);
+      void openSwarmPage().then(desk => {
+        if (panel.parentNode === el("page-swarm")) desk.querySelector(".sw-desk-session").after(panel);
+      }).catch(error => { status.textContent = error.message; });
+    } else if (["terminal", "console", "operations", "overview", ""].includes(view) && (terminalPilot || fixture))
+      el("terminal-tools").after(panel);
+    else panel.remove();
+  }
+  document.addEventListener("workspaceview", event => place(event.detail));
+  place(location.hash.slice(1));
+  syncFixture = () => {
+    mountButton.disabled = !ready() || !!fixture;
+    verifyButton.disabled = closeButton.disabled = !ready() || !fixture;
+    if (!vm) status.textContent = "";
+  };
+  syncFixture();
+  mountButton.onclick = () => action(async () => {
+    const owner = vm;
+    status.textContent = "Mounting the local fixture…";
+    const request = import("./mcpfs-fixture.js").then(({ mountFixture }) => mountFixture(owner));
+    mounting = request;
+    try {
+      const result = await request;
+      if (vm === owner) {
+        fixture = result;
+        status.textContent = "Mounted at /mnt/cognitum";
+      }
+    } catch (error) {
+      if (vm === owner) status.textContent = error.message;
+    } finally {
+      if (mounting === request) mounting = undefined;
+    }
+  }).finally(() => swarm.refresh());
+  verifyButton.onclick = () => action(async () => {
+    const current = fixture;
+    status.textContent = "Checking the resource, skill and tool calls…";
+    try {
+      const result = await current.verify();
+      if (fixture === current) status.textContent = JSON.stringify({ ...result,
+        startupMs: current.startupMs, deltaAvailableKiB: current.deltaAvailableKiB,
+        packageReused: current.packageReused, bytes: current.bytes, sha256: current.sha256, wasmSha256: current.wasmSha256 });
+    } catch (error) {
+      if (fixture === current) status.textContent = error.message;
+    }
+  });
+  closeButton.onclick = () => action(async () => {
+    const current = fixture;
+    try {
+      await current.close();
+      if (fixture === current) {
+        fixture = undefined;
+        status.textContent = "Unmounted. Fixture session ended.";
+      }
+    } catch (error) {
+      if (fixture === current) status.textContent = error.message;
+    }
+  }).finally(() => swarm.refresh());
+}
+swarm = initWireguard({ sessions, guest: () => vm, ready, getFixture: () => fixture });
+let swarmPage;
+function openSwarmPage() {
+  swarmPage ??= import("./swarm-page.js").then(({ initSwarmPage }) => {
+    const desk = initSwarmPage({
+      swarm,
+      async boot() {
+        if (!vm) await el("boot").onclick();
+        if (!ready()) throw Error(el("notice").textContent || "The workspace is unavailable.");
+      },
+      openTerminal(terminalId) {
+        document.querySelector('nav a[href="#terminal"]').click();
+        if (terminalId !== undefined) sessions.activate(terminalId);
+      },
+    });
+    el("page-swarm").prepend(desk);
+    return desk;
+  }).catch(error => { swarmPage = undefined; throw error; });
+  return swarmPage;
+}
+initMountPanel();
 controls();

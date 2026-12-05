@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "rvm-mcpfs-pilot"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wasmi = { version = "=2.0.5", default-features = false, features = ["std", "validate"] }
+wasmi_wasi = "=2.0.5"
+
+[profile.release]
+strip = "symbols"

@@ -5,7 +5,9 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 
-let agents,
+const mountArgs = process.argv[2] && JSON.parse(process.argv[2]);
+const toolName = mountArgs ? "mcp__cognitum__read_episode" : "mcp__ruflo__agent_list";
+let episode, agents,
   sawWrite = false;
 const server = http.createServer(async (req, res) => {
   try {
@@ -17,7 +19,7 @@ const server = http.createServer(async (req, res) => {
     for await (const part of req) body += part;
     const input = JSON.parse(body);
     const tools = input.tools ?? [];
-    const list = tools.find((t) => t.name === "mcp__ruflo__agent_list");
+    const list = tools.find((t) => t.name === toolName);
     let block = { type: "text", text: "Complete" };
     const results = input.messages
       .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
@@ -26,29 +28,33 @@ const server = http.createServer(async (req, res) => {
     if (list && !last)
       block = {
         type: "tool_use",
-        id: "call_agents",
+        id: "call_read",
         name: list.name,
-        input: {},
+        input: mountArgs ? { id: "demo", sequence: 7 } : {},
       };
-    if (last?.tool_use_id === "call_agents") {
+    if (last?.tool_use_id === "call_read") {
       assert.ok(!last.is_error, JSON.stringify(last));
       const content = Array.isArray(last.content)
         ? last.content.find((x) => x.type === "text")?.text
         : last.content;
-      let parsed = JSON.parse(content);
-      if (Array.isArray(parsed) && parsed[0]?.text)
-        parsed = JSON.parse(parsed[0].text);
-      agents = parsed;
-      assert.ok(Array.isArray(agents.agents));
-      block = {
-        type: "tool_use",
-        id: "call_write",
-        name: "Write",
-        input: {
-          file_path: "/home/user/agents.json",
-          content: JSON.stringify(agents),
-        },
-      };
+      if (mountArgs) {
+        episode = content;
+      } else {
+        let parsed = JSON.parse(content);
+        if (Array.isArray(parsed) && parsed[0]?.text)
+          parsed = JSON.parse(parsed[0].text);
+        agents = parsed;
+        assert.ok(Array.isArray(agents.agents));
+        block = {
+          type: "tool_use",
+          id: "call_write",
+          name: "Write",
+          input: {
+            file_path: "/home/user/agents.json",
+            content: JSON.stringify(agents),
+          },
+        };
+      }
     }
     if (last?.tool_use_id === "call_write") sawWrite = !last.is_error;
     const message = {
@@ -117,15 +123,14 @@ const cli = spawn(
   "/opt/rvm/bin/claude",
   [
     "-p",
-    "List agents with Ruflo and save the exact result to agents.json.",
+    mountArgs ? "Read the demo episode using Cognitum." : "List agents with Ruflo and save the exact result to agents.json.",
     "--model",
     "claude-sonnet-4-6",
     "--strict-mcp-config",
-    "--mcp-config",
-    config,
+    ...(mountArgs || ["--mcp-config", config]),
     "--allowedTools",
-    "mcp__ruflo__agent_list",
-    "Write",
+    toolName,
+    ...(mountArgs ? [] : ["Write"]),
     "--max-turns",
     "5",
   ],
@@ -150,12 +155,17 @@ try {
     cli.once("exit", resolve);
   });
   assert.equal(code, 0);
-  assert.equal(sawWrite, true);
-  assert.deepEqual(
-    JSON.parse(await readFile("/home/user/agents.json", "utf8")),
-    agents,
-  );
-  console.log("Verified Claude → Ruflo → agents.json");
+  if (mountArgs) {
+    assert.equal(episode?.trimEnd(), "episode:demo:7");
+    console.log("Verified Claude mounted tool");
+  } else {
+    assert.equal(sawWrite, true);
+    assert.deepEqual(
+      JSON.parse(await readFile("/home/user/agents.json", "utf8")),
+      agents,
+    );
+    console.log("Verified Claude → Ruflo → agents.json");
+  }
 } finally {
   clearTimeout(timeout);
   server.closeAllConnections();
