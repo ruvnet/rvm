@@ -21,6 +21,8 @@ const el = (id) => document.getElementById(id);
 const health = createRuntimeHealth(checkSupport);
 let booting = false;
 let ruflo;
+let fixture, mounting;
+let syncFixture = () => {};
 let vm,
   locked = false,
   epoch = 0;
@@ -46,6 +48,7 @@ function controls() {
   for (const id of ["launch", "probe", "file", "save", "checkpoint", "agent"])
     el(id).disabled = !ready();
   sessions.sync();
+  syncFixture();
 }
 async function action(fn) {
   if (locked) return;
@@ -85,12 +88,22 @@ async function stop() {
   const previous = vm;
   ruflo?.close();
   ruflo = undefined;
+  const pendingMount = mounting;
+  const mounted = fixture;
+  fixture = undefined;
+  mounting = undefined;
   vm = undefined;
   locked = true;
   controls();
   try {
-    await sessions.reset();
-    await previous?.stop();
+    try {
+      await sessions.reset();
+      await (mounted || await pendingMount)?.close();
+    } catch (error) {
+      el("notice").textContent = "Fixture cleanup: " + error.message;
+    } finally {
+      await previous?.stop();
+    }
   } finally {
     locked = false;
     el("state").textContent = "Stopped";
@@ -311,5 +324,59 @@ initAgentTerminalPages({
 initMemoryActivityPages({ ...pageServices, inspect });
 initNetworkPage(pageServices);
 initToolLauncher({ open: sessions.open, guestReady: ready, run });
+if (new URLSearchParams(location.search).get("mcpfs") === "fixture") {
+  const panel = document.createElement("section");
+  panel.setAttribute("aria-label", "MCPFS local fixture");
+  panel.innerHTML = '<button id="fixture-mount">Mount local MCPFS fixture</button> <button id="fixture-verify">Verify 100 calls</button> <button id="fixture-close">Unmount</button> <output id="fixture-status" role="status"></output>';
+  el("terminal-tools").after(panel);
+  const status = el("fixture-status");
+  syncFixture = () => {
+    el("fixture-mount").disabled = !ready() || !!fixture;
+    el("fixture-verify").disabled = el("fixture-close").disabled = !ready() || !fixture;
+    if (!vm) status.textContent = "";
+  };
+  syncFixture();
+  el("fixture-mount").onclick = () => action(async () => {
+    const owner = vm;
+    status.textContent = "Mounting the local fixture…";
+    const request = import("./mcpfs-fixture.js").then(({ mountFixture }) => mountFixture(owner));
+    mounting = request;
+    try {
+      const result = await request;
+      if (vm === owner) {
+        fixture = result;
+        status.textContent = "Mounted at /mnt/cognitum";
+      }
+    } catch (error) {
+      if (vm === owner) status.textContent = error.message;
+    } finally {
+      if (mounting === request) mounting = undefined;
+    }
+  });
+  el("fixture-verify").onclick = () => action(async () => {
+    const current = fixture;
+    status.textContent = "Checking the resource, skill and tool calls…";
+    try {
+      const result = await current.verify();
+      if (fixture === current) status.textContent = JSON.stringify({ ...result,
+        startupMs: current.startupMs, deltaAvailableKiB: current.deltaAvailableKiB,
+        bytes: current.bytes, sha256: current.sha256 });
+    } catch (error) {
+      if (fixture === current) status.textContent = error.message;
+    }
+  });
+  el("fixture-close").onclick = () => action(async () => {
+    const current = fixture;
+    try {
+      await current.close();
+      if (fixture === current) {
+        fixture = undefined;
+        status.textContent = "Unmounted. Fixture session ended.";
+      }
+    } catch (error) {
+      if (fixture === current) status.textContent = error.message;
+    }
+  });
+}
 initWireguard({ sessions, guest: () => vm, ready, run });
 controls();

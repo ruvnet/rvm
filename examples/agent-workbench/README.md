@@ -111,3 +111,28 @@ export default async function ({ page }) {
   return { heading: await heading.innerText() };
 }
 ```
+
+## MCPFS fixture
+
+[Open the Cloudflare fixture preview](https://rvm-mcpfs-preview.ruv.workers.dev/?mcpfs=fixture#terminal). Boot Debian, select **Mount local MCPFS fixture**, then **Verify 100 calls**. Every ordinary terminal, Ruflo process and coding client in that guest can access the same mount. Try these commands from another terminal.
+
+```sh
+cat /mnt/cognitum/resources/episode/fixture/demo
+cat /mnt/cognitum/skills/fixture/inspect/SKILL.md
+/mnt/cognitum/tools/read_episode --id=demo --sequence=7
+```
+
+The fixture is local stdio with one synthetic episode, one skill and one scoped read tool. The process checks the requested episode on every call. The verifier checks distinct responses, requires an explicit denial for a private episode and reports nearest rank p50 and p95. Mount startup includes the optional package download, digest verification, guest installation and discovery. Memory is the change in guest `MemAvailable` across activation, including cache. **Unmount** waits for the mount process and its stdio child to exit. **Stop** also tears down the guest.
+
+To build the optional package on Debian 13 ARM64, install Rust with the `aarch64-unknown-linux-gnu` target, a C compiler, OpenSSL development headers, pkg-config, Git, curl, binutils and dpkg. Run the following from the workbench directory after preparing the normal workbench and Chromium.
+
+```sh
+bash mcpfs/package.sh
+MCPFS_E2E=1 npx playwright test tests/mcpfs.spec.js
+```
+
+The package pins MCPFS to `48b359f59fb58b7d679594d42dadaa205fd2e62c` and verifies Debian's ARM64 fuse3 archive before extracting its helper. The driver also serves as the invocation helper. The shipped guest provides Bash, glibc and OpenSSL, and the tools disk provides Node. The fixture requires no guest relay or host filesystem driver. Build output stays outside both EROFS images.
+
+For a local session, open `/?mcpfs=fixture#terminal`. To publish the separate preview with a configured Cloudflare account, run `npx --yes wrangler@4.169.1 deploy --config cloudflare/wrangler.mcpfs.jsonc` after packaging. The preview serves the feature files and reuses the existing workbench's immutable runtime and disk release through a read only service binding. Remove the preview route or roll back its Worker version to withdraw the experiment.
+
+A production Cognitum mount requires a server side broker that authenticates the workspace, limits each tool and resource to its scope, audits decisions and revokes the session. The fixture carries no service credentials.

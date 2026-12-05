@@ -1,0 +1,8 @@
+{
+  "name": "rvm-mcpfs-preview",
+  "main": "mcpfs-preview.mjs",
+  "compatibility_date": "2026-11-30",
+  "workers_dev": true,
+  "assets": { "directory": "../public", "binding": "ASSETS", "run_worker_first": true },
+  "services": [{ "binding": "WORKBENCH", "service": "rvm-agent-workbench" }]
+}
