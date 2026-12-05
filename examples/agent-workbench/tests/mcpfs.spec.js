@@ -38,3 +38,63 @@ test("the opt in fixture reads, invokes, denies and tears down inside Debian", a
   console.log(JSON.stringify({ ...result, unmounted: true, stoppedAfterRemount: true }));
   await info.attach("fixture.json", { body: JSON.stringify(result), contentType: "application/json" });
 });
+
+test("one verified installation serves concurrent callers and rotated mount generations", async ({ page }, info) => {
+  test.skip(process.env.MCPFS_E2E !== "1", "Requires the optional ARM64 package");
+  let rejectFirst = true;
+  let downloads = 0;
+  await page.route("**/mcpfs/manifest.json", async route => {
+    if (rejectFirst) {
+      rejectFirst = false;
+      await route.fulfill({ status: 503 });
+    } else await route.continue();
+  });
+  page.on("request", request => {
+    if (/\/mcpfs\/[a-f0-9]{64}\.tar\.gz$/.test(new URL(request.url()).pathname)) downloads++;
+  });
+  await page.goto("/?delivery=direct");
+  const result = await page.evaluate(async () => {
+    const { createKernel } = await import("/kernel/web.mjs");
+    const { disksForBoot } = await import("/edge.js");
+    const { mountFixture } = await import("/mcpfs-fixture.js");
+    const disks = await disksForBoot();
+    const vm = await createKernel({ worker: true, memoryMiB: 1024, distro: disks.debian,
+      disks: [{ kind: "http", url: new URL(disks.tools, location.href).href, readOnly: true, prefetch: false }] });
+    const shell = async (command, opts) => {
+      const r = await vm.exec("/bin/sh", ["-ec", command], opts);
+      if (r.exitCode !== 0) throw Error(r.stderr || "Guest shell check failed");
+      return r.stdout.trim();
+    };
+    try {
+      const failure = await mountFixture(vm).then(() => "", e => e.message);
+      const [first, duplicate] = await Promise.all([mountFixture(vm), mountFixture(vm)]);
+      const firstToken = await shell("cat /usr/local/lib/rvm-mcpfs/current-generation");
+      const firstId = await shell("awk '$5 == \"/mnt/cognitum\" { print $1 }' /proc/self/mountinfo");
+      const closing = first.close();
+      const [second, concurrentRemount] = await Promise.all([mountFixture(vm), mountFixture(vm)]);
+      await closing;
+      const secondToken = await shell("cat /usr/local/lib/rvm-mcpfs/current-generation");
+      const expired = await first.verify().then(() => false, () => true);
+      await first.close();
+      const stillMounted = await shell("cat /mnt/cognitum/resources/episode/fixture/demo");
+      await second.close();
+      await shell("test ! -e /usr/local/lib/rvm-mcpfs/current-generation");
+      // A damaged install is repaired from a freshly verified archive on the next mount.
+      await shell("printf X >> /usr/local/lib/rvm-mcpfs/fixture.wasm", { user: "root" });
+      const repaired = await mountFixture(vm);
+      const repairedResource = await shell("cat /mnt/cognitum/resources/episode/fixture/demo");
+      await repaired.close();
+      return { failure, shared: first === duplicate && second === concurrentRemount, expired,
+        identitiesValid: firstToken === first.generation && firstId === first.mountId &&
+          secondToken === second.generation && firstToken !== secondToken,
+        coldMs: first.startupMs, warmMs: second.startupMs, reused: second.packageReused,
+        repaired: !repaired.packageReused && repairedResource === stillMounted, stillMounted };
+    } finally { await vm.stop(); }
+  });
+  expect(result).toMatchObject({ failure: "The fixture package is unavailable in this release.",
+    shared: true, expired: true, identitiesValid: true, reused: true, repaired: true,
+    stillMounted: "RVM fixture episode 1" });
+  expect(downloads).toBe(2);
+  console.log(JSON.stringify({ fixtureLifecycle: result, downloads }));
+  await info.attach("mount-lifecycle.json", { body: JSON.stringify({ ...result, downloads }), contentType: "application/json" });
+});

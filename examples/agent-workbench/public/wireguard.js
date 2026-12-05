@@ -1,11 +1,12 @@
 import { ensureWireguard } from "./guest-assets.js";
+import { initSwarmPanel } from "./swarm-panel.js";
 
 const peers = [
   { namespace: "rvm-peer-a", name: "Peer A" },
   { namespace: "rvm-peer-b", name: "Peer B" },
 ];
 
-export function initWireguard({ sessions, guest, ready }) {
+export function initWireguard({ sessions, guest, ready, getFixture }) {
   const panel = document.createElement("section");
   panel.className = "card";
   panel.innerHTML = `<div class="card-head"><h2>WireGuard peers</h2></div>
@@ -218,4 +219,5 @@ export function initWireguard({ sessions, guest, ready }) {
   };
   controls();
   report("Boot the workspace to open peers.");
+  return initSwarmPanel({ sessions, guest, ready, getFixture });
 }
