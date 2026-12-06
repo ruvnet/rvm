@@ -81,3 +81,17 @@ The reported interval resamples whole evaluation seeds across all four environme
 ## Cloudflare blackout drill
 
 The [offline kit](blackout/README.md) stages 72 pinned assets including both full guest disks. The browser drill boots Debian, checks MCPFS, and releases the mount with the Cloudflare preview explicitly blocked. The [recorded local drill](blackout/verified-drill.json) is independent evidence. The canonical GitHub ledger and its existing publisher are separate. Ordinary CI checks the static server, recovery and corrupt input behavior; the full drill needs the 2.38 GB offline kit.
+
+## Continuity trial and evolutionary acceptance
+
+The [isolated guest recovery workflow](../../.github/workflows/release-recovery-proof.yml) reconstructs the pinned release before disconnecting the hosted runner. Its receipt records the remaining network interfaces, guest boot and fixture results. A hosted VM supplies independent execution. Steward enrollment requires control of an independently verified signing key.
+
+The [signed succession protocol](succession/README.md) retires a source store and transfers its paused state and verified history to a successor. Run the handoff test before designating a replacement authority. During a partition, unaccepted observations remain local. The current public receipt branch is authoritative until a steward explicitly cuts over.
+
+Use `node scheduled.mjs --events PRIOR.json NEXT.json RGI_POLICY.ts` when measuring delivery. Each completed diagnostic emits one NDJSON event. The final checkpoint proposal follows completion of both checks. Receivers can measure when a correct finding actually reaches them; a diagnostic event alone does not commit a canonical receipt.
+
+The [strategy transfer workflow](../../.github/workflows/strategy-transfer.yml) isolates training and evaluation on distinct jobs. Fixture keys and controlled fault traces test the transport and decision process. The shipped strategy remains the baseline until an independently enrolled steward supplies qualifying field evidence.
+
+The [90 day trial](trial/README.md) begins 2026-12-06 at 06:00 UTC. Report the observed days, service costs, funding coverage and independently attested disruptions. Preserve unknown costs as unknown. Use the public ledger and the private enrollment issue ruvnet/core-memory#289 to locate the accepted evidence.
+
+The optional [Rust/Wasm rolling solver](solver/README.md) maintains the deployed policy's sufficient statistics in constant work per encoded observation. When `RVM_SOLVER_WASM` names a trusted local module, the scheduled CLI reconstructs the latest window and checks the solver against the authoritative ledger ordering before either diagnostic runs. Cold recovery still reads the window. Benchmarks record separate timings for classified inputs and receipts that require hashing.

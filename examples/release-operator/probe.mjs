@@ -57,7 +57,7 @@ async function boot() {
     throw Error("Unexpected Debian release");
   return { debianVersion: result.debianVersion, bootMs: result.bootMs };
 }
-export async function probe(order, checks = { archive, boot }) {
+export async function probe(order, checks = { archive, boot }, onDiagnostic) {
   const evidence = { order };
   for (const name of order) {
     try {
@@ -71,6 +71,7 @@ export async function probe(order, checks = { archive, boot }) {
             : "Guest boot verification failed",
       };
     }
+    if (onDiagnostic) await onDiagnostic(name, structuredClone(evidence[name]));
   }
   evidence.passed =
     order.length === 2 &&

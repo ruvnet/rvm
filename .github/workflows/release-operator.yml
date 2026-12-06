@@ -24,9 +24,13 @@ jobs:
       - run: npm ci --prefix ../agent-workbench --ignore-scripts --no-audit --no-fund
       - name: Test published Wasm and source rebuild
         run: |
-          node --test operator.test.mjs merchant.test.mjs genesis/genesis.test.mjs
+          node --test operator.test.mjs merchant.test.mjs diagnostic-delivery.test.mjs genesis/genesis.test.mjs succession/ledger.test.mjs trial/report.test.mjs
           rustup target add wasm32-unknown-unknown
           sh build.sh
+          export RVM_SOLVER_WASM="$RUNNER_TEMP/rolling.wasm"
+          sh solver/build.sh "$RVM_SOLVER_WASM"
+          node --test solver/rolling.test.mjs
+          node solver/benchmark.mjs | tee "$RUNNER_TEMP/solver-benchmark.json"
           node --test operator.test.mjs merchant.test.mjs
       - name: Verify a sandbox order and recover on a replacement ledger
         run: |
@@ -50,11 +54,12 @@ jobs:
         run: |
           npm ci --prefix review --ignore-scripts --no-audit --no-fund
           export RGI_POLICY="$GITHUB_WORKSPACE/upstream-rgi/src/policy.ts"
-          node --test review/review.test.mjs review/simulation.test.mjs
+          node --test review/review.test.mjs review/simulation.test.mjs review/lineage.test.mjs
           node review/simulation.mjs > "$RUNNER_TEMP/simulation.json"
           export CHROMIUM_PATH="$(command -v google-chrome)"
           echo '{"schema":1,"generation":0,"paused":false,"lastSlot":-1,"receipts":[]}' > prior.json
-          node scheduled.mjs prior.json reviewed.json "$RGI_POLICY"
+          export RVM_SOLVER_WASM="$RUNNER_TEMP/rolling.wasm"
+          node scheduled.mjs --events prior.json reviewed.json "$RGI_POLICY" | tee "$RUNNER_TEMP/diagnostic-events.ndjson"
           node --input-type=commonjs -e 'const e=require("./reviewed.json").receipts[0].evidence; if (require("./reviewed.json").receipts[0].purposeSha256 !== require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("PURPOSE.md")).digest("hex") || !e.passed || e.review.steps.length !== 2) process.exit(1); console.log(JSON.stringify(e))'
 
       - name: Drill offline continuity and export source and receipt history
@@ -68,6 +73,7 @@ jobs:
           git -C "$RUNNER_TEMP/continuity.git" fetch --no-tags https://github.com/ruvnet/rvm.git "$OPERATOR_COMMIT:refs/heads/operator" "refs/heads/mission/release-receipts:refs/heads/receipts"
           mkdir -p "$RUNNER_TEMP/continuity-export"
           python3 continuity.py pack "$RUNNER_TEMP/continuity.git" "$RUNNER_TEMP/continuity-export/rvm.bundle" > "$RUNNER_TEMP/continuity-export/anchors.json"
+          node trial/report.mjs "$RUNNER_TEMP/continuity.git" "$(git -C "$RUNNER_TEMP/continuity.git" rev-parse refs/heads/receipts)" > "$RUNNER_TEMP/continuity-export/trial.json"
           cp continuity.py PURPOSE.md "$RUNNER_TEMP/continuity-export/"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
@@ -78,5 +84,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: rvm-internal-simulation
-          path: ${{ runner.temp }}/simulation.json
+          path: |
+            ${{ runner.temp }}/simulation.json
+            ${{ runner.temp }}/solver-benchmark.json
+            ${{ runner.temp }}/diagnostic-events.ndjson
           if-no-files-found: error

@@ -97,10 +97,13 @@ export async function publishProposal(output, next) {
 }
 
 if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [input, output, policySource, ...extra] = process.argv.slice(2);
+  const emit = process.argv[2] === "--events";
+  const [input, output, policySource, ...extra] = process.argv.slice(
+    emit ? 3 : 2,
+  );
   if (!input || !output || input === output || extra.length)
     throw Error(
-      "Usage: node scheduled.mjs PRIOR.json NEXT.json [PINNED_RGI_POLICY.ts]",
+      "Usage: node scheduled.mjs [--events] PRIOR.json NEXT.json [PINNED_RGI_POLICY.ts]",
     );
   const prior = JSON.parse(await readFile(input, "utf8"));
   const { instance } = await WebAssembly.instantiate(
@@ -109,11 +112,38 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const reviewer = policySource
     ? await (await import("./review/index.mjs")).loadReviewer(policySource)
     : undefined;
+  const slot = Math.floor(Date.now() / 21600000);
+  const receive = (diagnostic, evidence) =>
+    new Promise((resolve, reject) => {
+      const event = {
+        type: "diagnostic",
+        id: "audit-" + slot,
+        diagnostic,
+        evidence,
+      };
+      process.stdout.write(JSON.stringify(event) + "\n", (error) =>
+        error ? reject(error) : resolve(),
+      );
+    });
+  // A fresh scheduled process must rebuild its index from acknowledged receipts.
+  // The established reference and the reviewer retain decision authority.
+  const rolling =
+    process.env.RVM_SOLVER_WASM && !prior.paused && slot > prior.lastSlot
+      ? await (await import("./solver/rolling.mjs")).openRollingSolver()
+      : undefined;
+  const verifyOrder = async (order) => {
+    if (rolling) {
+      for (const receipt of prior.receipts) rolling.push(receipt);
+      if (rolling.plan()[0] !== order[0])
+        throw Error("Rolling solver disagrees with the ledger");
+    }
+    return probe(order, undefined, emit ? receive : undefined);
+  };
   const next = await advance(
     prior,
-    Math.floor(Date.now() / 21600000),
+    slot,
     instance.exports,
-    probe,
+    verifyOrder,
     reviewer,
   );
   await publishProposal(output, next);
