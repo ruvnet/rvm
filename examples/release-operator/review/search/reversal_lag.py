@@ -26,6 +26,13 @@ def limits(width, prior):
         "prior": prior,
         "archive_after_boot": archive_lag if archive_lag <= width else None,
         "boot_after_archive": boot_lag,
+        # Excess time until the first failure report over the first width
+        # incidents after reversal. An incorrect first check adds its full
+        # modeled duration. An unreachable switch loses on every incident.
+        "first_window_excess_ms": {
+            "archive_after_boot": 5 * min(width, archive_lag),
+            "boot_after_archive": 24 * boot_lag,
+        },
         "max_shared_failures_for_archive_first": shared_limit if shared_limit >= 0 else None,
     }
 

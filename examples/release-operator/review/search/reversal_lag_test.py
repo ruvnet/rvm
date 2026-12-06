@@ -17,6 +17,24 @@ def first_switch(width, prior, target):
 
 
 class ReversalTests(unittest.TestCase):
+    def test_excess_delay_against_direct_v1_replay(self):
+        costs = {"archive": 24, "boot": 5}
+        for width in WIDTHS:
+            for prior in PRIORS:
+                for target, old in [("archive", "boot"), ("boot", "archive")]:
+                    history = [old] * width
+                    elapsed = 0
+                    for _ in range(width):
+                        a = prior + history.count("archive")
+                        b = prior + history.count("boot")
+                        first = "archive" if 5 * a >= 24 * b else "boot"
+                        elapsed += costs[first] if first == target else sum(costs.values())
+                        history = history[1:] + [target]
+                    expected = elapsed - width * costs[target]
+                    report = limits(width, prior)["first_window_excess_ms"]
+                    with self.subTest(width=width, prior=prior, target=target):
+                        self.assertEqual(report[f"{target}_after_{old}"], expected)
+
     def test_entire_grid_in_both_directions(self):
         for width in WIDTHS:
             for prior in PRIORS:
