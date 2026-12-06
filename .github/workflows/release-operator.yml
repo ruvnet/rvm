@@ -54,4 +54,22 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           echo '{"schema":1,"generation":0,"paused":false,"lastSlot":-1,"receipts":[]}' > prior.json
           node scheduled.mjs prior.json reviewed.json "$RGI_POLICY"
-          node --input-type=commonjs -e 'const e=require("./reviewed.json").receipts[0].evidence; if (!e.passed || e.review.steps.length !== 2) process.exit(1); console.log(JSON.stringify(e))'
+          node --input-type=commonjs -e 'const e=require("./reviewed.json").receipts[0].evidence; if (require("./reviewed.json").receipts[0].purposeSha256 !== require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("PURPOSE.md")).digest("hex") || !e.passed || e.review.steps.length !== 2) process.exit(1); console.log(JSON.stringify(e))'
+
+      - name: Drill offline continuity and export source and receipt history
+        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          OPERATOR_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 -m unittest continuity_test
+          git init --bare "$RUNNER_TEMP/continuity.git"
+          git -C "$RUNNER_TEMP/continuity.git" fetch --no-tags https://github.com/ruvnet/rvm.git "$OPERATOR_COMMIT:refs/heads/operator" "refs/heads/mission/release-receipts:refs/heads/receipts"
+          mkdir -p "$RUNNER_TEMP/continuity-export"
+          python3 continuity.py pack "$RUNNER_TEMP/continuity.git" "$RUNNER_TEMP/continuity-export/rvm.bundle" > "$RUNNER_TEMP/continuity-export/anchors.json"
+          cp continuity.py PURPOSE.md "$RUNNER_TEMP/continuity-export/"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          name: rvm-continuity
+          path: ${{ runner.temp }}/continuity-export/
+          if-no-files-found: error

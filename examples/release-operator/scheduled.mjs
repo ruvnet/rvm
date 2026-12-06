@@ -2,10 +2,14 @@
 // revision. Its owner publishes that revision using the prior Git blob SHA.
 import { readFile, open, link, unlink } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { openLedger, reserve, finish, checkOrder } from "./ledger.mjs";
 import { probe } from "./probe.mjs";
+
+const purposeSha256 = createHash("sha256")
+  .update(await readFile(new URL("./PURPOSE.md", import.meta.url)))
+  .digest("hex");
 
 export async function advance(prior, slot, policy, verify = probe, reviewer) {
   if (
@@ -61,7 +65,7 @@ export async function advance(prior, slot, policy, verify = probe, reviewer) {
       paused: false,
       generation: prior.generation + 1,
       lastSlot: slot,
-      receipts: [...prior.receipts.slice(-63), receipt],
+      receipts: [...prior.receipts.slice(-63), { ...receipt, purposeSha256 }],
     };
   } finally {
     db.close();
