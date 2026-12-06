@@ -24,7 +24,7 @@ jobs:
       - run: npm ci --prefix ../agent-workbench --ignore-scripts --no-audit --no-fund
       - name: Test published Wasm and source rebuild
         run: |
-          node --test operator.test.mjs merchant.test.mjs
+          node --test operator.test.mjs merchant.test.mjs genesis/genesis.test.mjs
           rustup target add wasm32-unknown-unknown
           sh build.sh
           node --test operator.test.mjs merchant.test.mjs

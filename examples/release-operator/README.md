@@ -65,3 +65,9 @@ On another offline machine with Git and Python 3.10 or newer run `python3 contin
 ## Independent read only observer
 
 A steward can invoke `python3 steward.py /absolute/path/to/pinned/rgi/src/policy.ts proposal.json` from a Linux timer. It reads the canonical public ledger, honors pauses and completed slots, and runs the reviewed diagnostics using the same locked dependencies and Chromium. It records the result in a new local file with the base commit and discards it if the canonical tip changed during the audit. The observer has no push operation and needs no write credential. Only the designated publisher advances the public ledger. If the canonical service disappears, archives remain available for offline inspection until a successor establishes current authority.
+
+## Cloudflare genesis record
+
+The public origin record is available at https://rvm-genesis.ruv.workers.dev/v1/genesis.json. Version 1 fixes the first audit checkpoint, the later stewardship charter, their Git revisions and the SHA256 of each exact file. Its manifest SHA256 is `79cfe85092072e658517088562c1e2ca8fdf8e2fc868c4d064982cd30d78af48`. The current ledger remains the source for pause and progress. The Worker only serves static GET and HEAD responses.
+
+Run `node genesis/build.mjs > genesis-worker.mjs` from this directory to reproduce the Cloudflare ES module. Deploy this generated file as the main module of the dedicated `rvm-genesis` Worker, compatibility date 2026-12-01, with no bindings. Keep the v1 bytes stable and use a distinct version for a subsequent manifest.
