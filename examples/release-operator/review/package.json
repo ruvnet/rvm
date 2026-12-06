@@ -1,9 +1,0 @@
-{
-  "name": "rvm-release-review",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "@metaharness/harness": "0.2.1",
-    "autogenous": "0.1.0"
-  }
-}
