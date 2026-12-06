@@ -27,3 +27,18 @@ test("partial and duplicate datasets cannot produce a score",()=>{
     assert.throws(()=>run(partial),/paired/);
   }
 });
+test("incomplete history reports timing coverage across all rows without publishing a partial score", () => {
+  const rows = Array.from({length: 4}, (_, i) => ({
+    ...receipt("boot", true, true), id: "audit-" + i
+  }));
+  delete rows[1].evidence.archive.elapsedMs;
+  delete rows[2].evidence.boot.elapsedMs;
+  delete rows[3].evidence.archive.elapsedMs;
+  delete rows[3].evidence.boot.elapsedMs;
+  assert.throws(() => run(...rows), error => {
+    assert.deepEqual(error.coverage, {total: 4, complete: 1, missingArchive: 2, missingBoot: 2});
+    return true;
+  });
+  rows[3].evidence.boot.elapsedMs = -1;
+  assert.throws(() => run(...rows), error => error.coverage === undefined && /paired/.test(error.message));
+});
