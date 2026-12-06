@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 export function replay(checkpoint) {
   if (checkpoint?.schema !== 1 || !Array.isArray(checkpoint.receipts) ||
@@ -53,6 +54,27 @@ export function replay(checkpoint) {
   return {model:"observed-cost-replay-v1", cases:checkpoint.receipts.length,
     observedDelayMs, v1ModeledDelayMs};
 }
+// Each snapshot must pass the single-checkpoint sequence and outcome checks.
+// Defer only timing coverage so that overlapping snapshots report unique cases.
+export function replayHistory(snapshots) {
+  const byId = new Map();
+  for (const snapshot of snapshots) {
+    try {
+      replay(snapshot);
+    } catch (error) {
+      if (!error.coverage) throw error;
+    }
+    for (const receipt of snapshot.receipts) {
+      if (byId.has(receipt.id) && !isDeepStrictEqual(byId.get(receipt.id), receipt))
+        throw Error("Conflicting copies of receipt " + receipt.id);
+      byId.set(receipt.id, receipt);
+      if (byId.size > 64) throw Error("Expected at most 64 unique receipts");
+    }
+  }
+  const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
+  return replay({schema: 1, receipts});
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   if (process.argv.length !== 3) throw Error("Usage: node observed-cost.mjs CHECKPOINT.json");
   const input = readFileSync(process.argv[2]);

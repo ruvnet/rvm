@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {replay} from "./observed-cost.mjs";
+import {replay, replayHistory} from "./observed-cost.mjs";
+test("overlapping snapshots count identical receipts once and reject conflicts", () => {
+  const a = receipt("archive", true, false);
+  const b = {...receipt("boot", false, true), id: "audit-10"};
+  const c = {...receipt("archive", false, true), id: "audit-11"};
+  const checkpoint = (...receipts) => ({schema: 1, receipts});
+  const left = checkpoint(a, b), right = checkpoint(structuredClone(b), c);
+  assert.deepEqual(replayHistory([right, left]), replay(checkpoint(a, b, c)));
+  assert.throws(() => replayHistory([checkpoint(b, b)]), /sequence/);
+  delete b.evidence.archive.elapsedMs;
+  assert.throws(() => replayHistory([left, right]), /Conflicting/);
+  delete right.receipts[0].evidence.archive.elapsedMs;
+  assert.throws(() => replayHistory([left, right]), error => {
+    assert.deepEqual(error.coverage, {total: 3, complete: 2, missingArchive: 1, missingBoot: 0});
+    return true;
+  });
+});
 test("a recorded overall verdict must agree with the individual diagnostics", () => {
   for (const archiveOK of [false, true]) {
     for (const bootOK of [false, true]) {
