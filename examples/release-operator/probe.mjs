@@ -62,10 +62,13 @@ export async function probe(order, checks = { archive, boot }) {
   for (const name of order) {
     try {
       evidence[name] = { ok: true, ...(await checks[name]()) };
-    } catch (error) {
+    } catch {
       evidence[name] = {
         ok: false,
-        error: String(error.message).slice(0, 400),
+        error:
+          name === "archive"
+            ? "Archive verification failed"
+            : "Guest boot verification failed",
       };
     }
   }

@@ -7,6 +7,7 @@ export function openLedger(path) {
     PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS control (singleton INTEGER PRIMARY KEY CHECK(singleton=1), paused INTEGER NOT NULL);
     INSERT OR IGNORE INTO control VALUES(1,0);
+    CREATE TABLE IF NOT EXISTS merchant_events (id TEXT PRIMARY KEY, digest TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY, mode TEXT NOT NULL, net INTEGER NOT NULL,
       state TEXT NOT NULL DEFAULT 'queued', provider TEXT, quoted INTEGER NOT NULL DEFAULT 0,
@@ -32,36 +33,39 @@ function requireRunning(db) {
   if (db.prepare("SELECT paused FROM control").get().paused)
     throw Error("Operator paused");
 }
-function totals(db, omit) {
+function totals(db, omit, mode) {
   return db
     .prepare(
       `SELECT coalesce(sum(net),0) net,
     coalesce(sum(CASE WHEN id<>? AND state IN ('reserved','delivered') THEN quoted ELSE 0 END),0) committed
-    FROM jobs WHERE mode='demo'`,
+    FROM jobs WHERE mode=?`,
     )
-    .get(omit);
+    .get(omit, mode);
 }
 
 export function reserve(db, policy, id, mode, now = Date.now()) {
   if (
+    typeof id !== "string" ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(id) ||
-    !["audit", "demo"].includes(mode)
+    !["audit", "demo", "merchant-test"].includes(mode)
   )
     throw Error("Invalid job");
   return transaction(db, () => {
     requireRunning(db);
-    db.prepare("INSERT OR IGNORE INTO jobs(id,mode,net) VALUES(?,?,?)").run(
-      id,
-      mode,
-      mode === "demo" ? 2400 : 0,
-    );
+    if (mode !== "merchant-test")
+      db.prepare("INSERT OR IGNORE INTO jobs(id,mode,net) VALUES(?,?,?)").run(
+        id,
+        mode,
+        mode === "demo" ? 2400 : 0,
+      );
     const row = lookup(db, id);
+    if (!row) throw Error("No settled order");
     if (row.mode !== mode)
       throw Error("Job ID already belongs to a different mode");
     if (row.receipt) return { receipt: JSON.parse(row.receipt) };
-    if (mode === "demo" && row.net === 0) throw Error("Test order refunded");
+    if (mode !== "audit" && row.net === 0) throw Error("Test order refunded");
     if (row.lease && row.expires > now) throw Error("Job is leased");
-    const { net, committed } = totals(db, id);
+    const { net, committed } = totals(db, id, mode);
     if (
       ![net, committed].every(
         (n) => Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff,
@@ -92,7 +96,7 @@ export function finish(db, job, evidence, now = Date.now()) {
   return transaction(db, () => {
     requireRunning(db);
     const row = lookup(db, job.id);
-    if (row?.lease !== job.lease || row.expires <= now)
+    if (!row || !job.lease || row.lease !== job.lease || row.expires <= now)
       throw Error("Expired lease");
     const receipt = {
       version: 1,
@@ -157,4 +161,46 @@ export function checkOrder(db, policy) {
   return policy.boot_first(...counts)
     ? ["boot", "archive"]
     : ["archive", "boot"];
+}
+
+// Only called after the loopback test adapter has verified the signed raw event.
+export function recordMerchantEvent(db, event, digest) {
+  const validId = (value) =>
+    typeof value === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(value);
+  if (
+    event?.livemode !== false ||
+    !validId(event.id) ||
+    !validId(event.order) ||
+    event.currency !== "USD" ||
+    !["available", "refunded"].includes(event.type) ||
+    event.grossCents !== 2500 ||
+    event.feesCents !== 100
+  )
+    throw Error("Invalid test event");
+  return transaction(db, () => {
+    const seen = db
+      .prepare("SELECT digest FROM merchant_events WHERE id=?")
+      .get(event.id);
+    if (seen) {
+      if (seen.digest !== digest) throw Error("Conflicting event replay");
+      return "duplicate";
+    }
+    const row = lookup(db, event.order);
+    if (row && row.mode !== "merchant-test") throw Error("Conflicting order");
+    // A refund creates a tombstone even if its settlement arrives late.
+    if (!row)
+      db.prepare(
+        "INSERT INTO jobs(id,mode,net) VALUES(?, 'merchant-test', ?)",
+      ).run(event.order, event.type === "available" ? 2400 : 0);
+    if (row && event.type === "refunded") {
+      db.prepare("UPDATE jobs SET net=0 WHERE id=?").run(event.order);
+      if (row.lease) release(db, { id: row.id, lease: row.lease });
+    }
+    db.prepare("INSERT INTO merchant_events(id,digest) VALUES(?,?)").run(
+      event.id,
+      digest,
+    );
+    return "recorded";
+  });
 }

@@ -24,13 +24,14 @@ jobs:
       - run: npm ci --prefix ../agent-workbench --ignore-scripts --no-audit --no-fund
       - name: Test published Wasm and source rebuild
         run: |
-          node --test operator.test.mjs
+          node --test operator.test.mjs merchant.test.mjs
           rustup target add wasm32-unknown-unknown
           sh build.sh
-          node --test operator.test.mjs
+          node --test operator.test.mjs merchant.test.mjs
       - name: Verify a sandbox order and recover on a replacement ledger
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome)"
+          RVM_LIVE_PREVIEW=1 node --test merchant.test.mjs
           node run.mjs demo --db first.sqlite --id fixture-1 > first.json
           cp first.sqlite second.sqlite
           node run.mjs demo --db second.sqlite --id fixture-1 > second.json

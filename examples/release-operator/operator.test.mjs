@@ -87,7 +87,7 @@ test("evidence requires both real checks and records a failed diagnostic", async
     archive: async () => ({ bytes: 12 }),
   });
   assert.equal(evidence.passed, false);
-  assert.equal(evidence.boot.error, "offline");
+  assert.equal(evidence.boot.error, "Guest boot verification failed");
   assert.equal(evidence.archive.bytes, 12);
 });
 test("update ordering only when independent cohorts support it", () => {

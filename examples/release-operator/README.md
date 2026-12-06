@@ -2,7 +2,7 @@
 
 This pilot verifies the pinned MCPFS archive against its recorded SHA256 and boots Debian in the public RVM preview. The browser must return a unique terminal challenge and the Debian release. The operator delivers a diagnostic report even when a check fails.
 
-The Rust spending policy runs as Wasm. An internal audit costs zero in the ledger. The demo creates a synthetic settled order with USD 24.00 net proceeds, compares two fixture quotes and reserves the cheapest eligible quote. Its cumulative ceiling is the lesser of USD 5.00 and 20% of net fixture proceeds. Each reservation has a five minute lease. SQLite transactions fence late workers, refunds and pauses. A durable report is keyed by order ID. Replaying an order returns the original report. No payment or vendor API is connected.
+The Rust spending policy runs as Wasm. An internal audit costs zero in the ledger. The demo creates a synthetic settled order with USD 24.00 net proceeds, compares two fixture quotes and reserves the cheapest eligible quote. Its cumulative ceiling is the lesser of USD 5.00 and 20% of net fixture proceeds. Each reservation has a five minute lease. SQLite transactions fence late workers, refunds and pauses. A durable report is keyed by order ID. Replaying an order returns the original report. Each sandbox ledger mode has a separate allowance. All amounts are simulated.
 
 The scheduled audit learns which diagnostic to run first from the last 64 paired observations. It estimates time to the first failure using fixed work costs and requires improvement on two cohorts partitioned by order ID. Both diagnostics always run. This is a bounded Rust policy experiment. It does not invoke an LLM, modify its implementation or provision infrastructure.
 
@@ -14,7 +14,7 @@ Use Node 24, curl, and desktop Chromium with Wasm JSPI. The checked-in Wasm runs
 npm ci --prefix ../agent-workbench --ignore-scripts --no-audit --no-fund
 rustup target add wasm32-unknown-unknown
 sh build.sh
-node --test operator.test.mjs
+node --test operator.test.mjs merchant.test.mjs
 CHROMIUM_PATH=/path/to/chrome node run.mjs demo --db pilot.sqlite --id test-order-1
 node run.mjs status --db pilot.sqlite
 node run.mjs pause --db pilot.sqlite
@@ -29,3 +29,17 @@ Use `audit` for a real release check with no synthetic settlement. Use `resume` 
 Read the owner's checkpoint and its Git blob SHA. Run the pinned operator and publish the new revision only if the old SHA still matches. On conflict, reread the latest revision, honor pauses, and check whether the slot already completed. This allows duplicate read-only probes across disconnected runners but only one canonical report for a slot. Git history retains earlier checkpoint versions. Set `paused` to true to stop advancement, or disable the external schedule.
 
 The worker has no customer data or payment credentials.
+
+## Signed sandbox order fulfillment
+
+Run `node merchant.mjs pilot.sqlite` with distinct random secrets of at least 32 characters in `RVM_TEST_SIGNING_KEY` and `RVM_TEST_REPORT_TOKEN`. The service prints its loopback HTTP address. Set `PORT` to select a stable local port. An authenticated settlement creates an order. A polling worker reserves a quote, verifies the release and stores the report, including diagnostic failures. Restarting the service with the same database recovers eligible unfinished orders.
+
+POST the raw JSON to `/sandbox/events` with `x-rvm-timestamp` (Unix seconds) and `x-rvm-signature` (hex HMAC SHA256 over the timestamp, a period and the raw request bytes). The five minute freshness window and event ID prevent conflicting replays. Use this test envelope:
+
+```json
+{"id":"evt-1","order":"order-1","type":"available","livemode":false,"currency":"USD","grossCents":2500,"feesCents":100}
+```
+
+A `refunded` event for the order cancels any unfinished reservation, including when the settlement arrives later. A completed report is retained with the refunded flag. Read the report with `GET /sandbox/orders/order-1` and the test report token as a Bearer credential. This is a local merchant fixture with an operator level report token. Production would need merchant verified settlement data, tenant scoped access and an authorized supplier.
+
+Run the real browser acceptance over HTTP with `CHROMIUM_PATH=/path/to/chrome RVM_LIVE_PREVIEW=1 node --test merchant.test.mjs`. It signs a fixture order, waits for automatic fulfillment, checks the report, and replays the signed event.
