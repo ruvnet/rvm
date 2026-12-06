@@ -1,0 +1,38 @@
+name: Release operator acceptance
+on:
+  pull_request:
+    paths:
+      - 'examples/release-operator/**'
+      - '.github/workflows/release-operator.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: examples/release-operator
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix ../agent-workbench --ignore-scripts --no-audit --no-fund
+      - name: Test published Wasm and source rebuild
+        run: |
+          node --test operator.test.mjs
+          rustup target add wasm32-unknown-unknown
+          sh build.sh
+          node --test operator.test.mjs
+      - name: Verify a sandbox order and recover on a replacement ledger
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node run.mjs demo --db first.sqlite --id fixture-1 > first.json
+          cp first.sqlite second.sqlite
+          node run.mjs demo --db second.sqlite --id fixture-1 > second.json
+          cmp first.json second.json
+          cat second.json
