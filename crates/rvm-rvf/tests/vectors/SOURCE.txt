@@ -1,3 +1,0 @@
-source: ruvnet/RuVector branch feat/ofer-runtime, head 82d5ba746
-path:   crates/rvf/tests/vectors/rvsd-v1-vectors.json (+ README.md, forge_signed_rvm0.rvf, runtime_signed_wire.rvf, runtime_wire_dialect.rvf)
-sha256: 9d331d28dd370da5f65102abf512d0f85a7e9feb78bb44c477c19f90a36309fe
