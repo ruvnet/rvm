@@ -22,6 +22,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Replay the offline policy search and check its hourly controls
+        working-directory: examples/release-operator/review/search
+        run: python3 cycle_test.py
       - name: Learn and sign on the trainer
         working-directory: examples/release-operator
         run: |
