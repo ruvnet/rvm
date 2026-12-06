@@ -63,6 +63,7 @@ jobs:
           OPERATOR_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 -m unittest continuity_test steward_test
+          python3 -m unittest discover -s blackout
           git init --bare "$RUNNER_TEMP/continuity.git"
           git -C "$RUNNER_TEMP/continuity.git" fetch --no-tags https://github.com/ruvnet/rvm.git "$OPERATOR_COMMIT:refs/heads/operator" "refs/heads/mission/release-receipts:refs/heads/receipts"
           mkdir -p "$RUNNER_TEMP/continuity-export"
