@@ -1,0 +1,64 @@
+name: Independent RVM offline recovery
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feat/release-operator-sandbox]
+    paths:
+      - '.github/workflows/release-recovery-proof.yml'
+      - 'examples/release-operator/blackout/**'
+permissions:
+  contents: read
+concurrency:
+  group: recovery-proof-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ruvnet/rvm
+          ref: c135fb2019c4051ffb3e07921d2e514eb5675fd1
+          sparse-checkout: examples/agent-workbench
+          path: pinned-guest
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Stage and verify public release bytes
+        run: |
+          set -euo pipefail
+          workbench="$PWD/pinned-guest/examples/agent-workbench"
+          npm ci --prefix "$workbench" --ignore-scripts --no-audit --no-fund
+          python3 examples/release-operator/blackout/prepare_runner.py "$workbench" "$RUNNER_TEMP/rvm-offline"
+      - name: Boot and verify with loopback as the only network interface
+        run: |
+          set -euo pipefail
+          drill="$PWD/examples/release-operator/blackout/drill.mjs"
+          workbench="$PWD/pinned-guest/examples/agent-workbench"
+          proof="$RUNNER_TEMP/offline-proof"
+          mkdir "$proof"
+          sudo unshare --net -- bash -euo pipefail -c '
+            ip link set lo up
+            ip -j link show | jq -e "[.[].ifname] == [\"lo\"]" >/dev/null
+            ip -j route show table main | jq -e "length == 0" >/dev/null
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              env -i HOME="$3" PATH="$4" CHROMIUM_PATH="$5" \
+              "$6" "$7" "$8" "$9"
+          ' drill "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$(command -v google-chrome)" \
+            "$(command -v node)" "$drill" "$RUNNER_TEMP/rvm-offline" "$workbench" > "$proof/drill.json"
+          jq -e '.assets == 72 and .bytes == 2382784734 and .fixture.calls == 100 and .fixture.denied and .unmounted and .stopped and .offOriginRequests == 0 and .cloudflareControlBlocked' "$proof/drill.json"
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
+            --arg attempt "$GITHUB_RUN_ATTEMPT" --arg chrome "$(google-chrome --version)" \
+            --arg utc "$(date -u +%FT%TZ)" --slurpfile drill "$proof/drill.json" \
+            '{schema:1,repository:$repo,commit:$commit,run:$run,attempt:$attempt,completedAt:$utc,chrome:$chrome,executor:"github-hosted-ubuntu-24.04",interfaces:["lo"],mainRoutes:[],independentHumanStewardVerified:false,drill:$drill[0]}' > "$proof/runner.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: independent-offline-proof
+          path: ${{ runner.temp }}/offline-proof/
+          if-no-files-found: error
