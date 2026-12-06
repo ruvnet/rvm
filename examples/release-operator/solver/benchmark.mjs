@@ -3,6 +3,40 @@
 import { openRollingSolver, loadKernel } from "./rolling.mjs";
 import { performance } from "node:perf_hooks";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
+// Optional, unprivileged package counters for the entire benchmark interval.
+// Return null for missing, reset or wrapped counters instead of estimating.
+function packageEnergy() {
+  const counters = new Map();
+  const base = "/sys/class/powercap";
+  try {
+    for (const name of readdirSync(base).filter((n) =>
+      /^intel-rapl:\d+$/.test(n),
+    )) {
+      const dir = join(base, name);
+      const label = readFileSync(join(dir, "name"), "utf8").trim();
+      if (!/^package-\d+$/.test(label)) continue;
+      const raw = readFileSync(join(dir, "energy_uj"), "utf8").trim();
+      if (!/^\d+$/.test(raw)) return null;
+      counters.set(label, BigInt(raw));
+    }
+  } catch {
+    return null;
+  }
+  return counters.size ? counters : null;
+}
+function energyDelta(before, after) {
+  if (!before || !after || before.size !== after.size) return null;
+  const microjoules = {};
+  for (const [label, initial] of before) {
+    const end = after.get(label);
+    if (end === undefined || end < initial) return null;
+    microjoules[label] = (end - initial).toString();
+  }
+  return microjoules;
+}
 
 const wasm = await loadKernel();
 class Scan {
@@ -25,6 +59,32 @@ class Scan {
     return recent < 2 ? wasm.boot_first(c[0], c[1], c[2], c[3], c[4], c[5]) : 0;
   }
 }
+// Same rolling algorithm, including the decision rule, in plain JavaScript.
+class RollingJs {
+  samples = new Uint8Array(64).fill(6);
+  counts = new Uint32Array(6);
+  next = 0;
+  push(code) {
+    const old = this.samples[this.next];
+    if (old < 6) this.counts[old]--;
+    if (code < 6) this.counts[code]++;
+    this.samples[this.next] = code;
+    this.next = (this.next + 1) & 63;
+    let recent = 0;
+    for (let age = 1; age <= 3; age++) {
+      const sample = this.samples[(this.next - age) & 63];
+      if (sample === 0 || sample === 3) recent++;
+    }
+    const c = this.counts;
+    return Number(
+      recent < 2 &&
+        c[1] >= 3 &&
+        c[4] >= 2 &&
+        c[1] > 5 * c[0] + 4 * c[2] &&
+        c[4] > 5 * c[3] + 4 * c[5],
+    );
+  }
+}
 const size = 8192;
 const codes = Uint8Array.from({ length: size }, (_, i) => {
   const phase = Math.floor(i / 40) % 3;
@@ -33,7 +93,12 @@ const codes = Uint8Array.from({ length: size }, (_, i) => {
   return i % 7;
 });
 const scan = new Scan();
-for (const code of codes) assert.equal(wasm.push_decide(code), scan.push(code));
+const jsParity = new RollingJs();
+for (const code of codes) {
+  const expected = scan.push(code);
+  assert.equal(wasm.push_decide(code), expected);
+  assert.equal(jsParity.push(code), expected);
+}
 const batch = 1024,
   blocks = 96;
 function measure(push, sequence) {
@@ -54,7 +119,11 @@ function measure(push, sequence) {
   };
 }
 wasm.reset();
+const energyStart = packageEnergy();
 const fast = measure((code) => wasm.push_decide(code), codes);
+const incrementalJs = new RollingJs();
+const js = measure((code) => incrementalJs.push(code), codes);
+assert.equal(js.checksum, fast.checksum);
 const baseline = new Scan();
 const full = measure((code) => baseline.push(code), codes);
 assert.equal(fast.checksum, full.checksum);
@@ -83,7 +152,9 @@ console.log(
       measuredBatches: blocks,
       syntheticTrace: true,
       window: 64,
+      packageEnergyMicrojoules: energyDelta(energyStart, packageEnergy()),
       rolling: fast,
+      incrementalJs: js,
       fullRescan: full,
       rollingFromReceipt: withReceipt,
     },

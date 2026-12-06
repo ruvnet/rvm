@@ -21,3 +21,9 @@ The CLI reads local files and writes only the selected local ledger or explicitl
 5. On the destination, run `node succession/cli.mjs verify history.json ANCHOR HANDOFF_TIP` for offline replay and `node succession/cli.mjs receive new.sqlite history.json HOME ANCHOR HANDOFF_TIP` to import into an empty local ledger. Run `node succession/cli.mjs status new.sqlite` and inspect the carried pause before any successor operation.
 
 The CLI operates independently of GitHub, ChatGPT, Cloudflare and any model. Enrolling an actual independent steward and migrating the production ledger remain distinct operational steps.
+
+## One local scheduler tick
+
+After a steward has explicitly initialized or received the local ledger, run `node succession/tick.mjs EXISTING_LEDGER.sqlite PUBLISHER_PRIVATE.pem /absolute/path/to/pinned/rgi/src/policy.ts` from the release operator directory. Use the existing workbench browser dependencies and the locked `review` packages as described in the parent README. This process runs once and exits. It only records at the designated local home. Its two diagnostic reads target the existing RVM preview; it has no remote ledger connector, registration or scheduler installation step.
+
+A wrong key, retired home, pause or completed UTC slot prevents execution. Each eligible tick loads the hash checked rGi policy and requires the standard review, runs both diagnostics, then signs the exact slot proposal against the original head. A pause, transfer, competing receipt, or other intervening state change fences a stale result. Duplicate read only diagnostics are possible during simultaneous starts; SQLite accepts at most one receipt. A failed diagnostic is an observed result and is recorded as such.

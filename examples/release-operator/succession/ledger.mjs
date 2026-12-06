@@ -279,14 +279,18 @@ export class SuccessionLedger {
     check(row, "Uninitialized ledger");
     return JSON.parse(row.state);
   }
+  activeState() {
+    const row = this.db
+      .prepare("SELECT home,state FROM authority WHERE id=1")
+      .get();
+    check(row, "Uninitialized ledger");
+    const state = JSON.parse(row.state);
+    check(state.home === row.home, "Source home retired");
+    return state;
+  }
   apply(envelope) {
     return this.transaction(() => {
-      const state = this.state();
-      check(
-        state.home ===
-          this.db.prepare("SELECT home FROM authority WHERE id=1").get().home,
-        "Source home retired",
-      );
+      const state = this.activeState();
       const next = transition(state, envelope);
       this.db
         .prepare("INSERT INTO events VALUES(?,?)")

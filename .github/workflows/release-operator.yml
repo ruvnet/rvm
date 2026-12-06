@@ -22,9 +22,13 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --prefix ../agent-workbench --ignore-scripts --no-audit --no-fund
+      - name: Verify enrolled discovery and release status relays on loopback
+        run: |
+          npm ci --prefix mesh --ignore-scripts --no-audit --no-fund
+          node --test mesh/*.test.mjs
       - name: Test published Wasm and source rebuild
         run: |
-          node --test operator.test.mjs merchant.test.mjs diagnostic-delivery.test.mjs genesis/genesis.test.mjs succession/ledger.test.mjs trial/report.test.mjs
+          node --test operator.test.mjs merchant.test.mjs diagnostic-delivery.test.mjs genesis/genesis.test.mjs succession/*.test.mjs trial/report.test.mjs
           rustup target add wasm32-unknown-unknown
           sh build.sh
           export RVM_SOLVER_WASM="$RUNNER_TEMP/rolling.wasm"
