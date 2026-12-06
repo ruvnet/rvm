@@ -20,6 +20,13 @@ function receipt(first, archiveOK, bootOK) {
     archive:{ok:archiveOK,elapsedMs:13.25},boot:{ok:bootOK,elapsedMs:45.75}}};
 }
 const run = (...receipts) => replay({schema:1,receipts});
+test("only canonical string receipt IDs contribute to replay", () => {
+  const row = receipt("archive", true, true);
+  for (const id of [["audit-1"], [["audit-1"]], null, 1, "audit-01", "audit-9007199254740992"]) {
+    assert.throws(() => run({...row, id}), /sequence/);
+  }
+  assert.equal(run({...row, id: "audit-0"}, row).cases, 2);
+});
 test("all eight recorded outcomes reproduce the v1 score alongside measured delay",()=>{
   for (const first of ["archive","boot"]) for (const a of [false,true]) for(const b of [false,true]) {
     const row=receipt(first,a,b);

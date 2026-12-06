@@ -13,7 +13,8 @@ export function replay(checkpoint) {
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = -1;
   const coverage = { total: checkpoint.receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
   for (const receipt of checkpoint.receipts) {
-    const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt?.id)?.[1]);
+    if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
+    const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);
     if (!Number.isSafeInteger(slot) || slot <= previous || receipt.mode !== "audit" ||
         receipt.actualMoneyMovedCents !== 0) throw Error("Invalid audit sequence");
     previous = slot;
