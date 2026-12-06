@@ -11,7 +11,7 @@ const purposeSha256 = createHash("sha256")
   .update(await readFile(new URL("./PURPOSE.md", import.meta.url)))
   .digest("hex");
 
-export async function advance(prior, slot, policy, verify = probe, reviewer) {
+export async function advance(prior, slot, policy, verify = probe, reviewer, channel) {
   if (
     prior?.schema !== 1 ||
     !Number.isSafeInteger(prior.generation) ||
@@ -52,9 +52,13 @@ export async function advance(prior, slot, policy, verify = probe, reviewer) {
     );
     for (const r of prior.receipts) insert.run(r.id, JSON.stringify(r));
     const job = reserve(db, policy, "audit-" + slot, "audit");
-    const order = checkOrder(db, policy);
+    const baseline = checkOrder(db, policy);
+    const { order, delivery } = channel
+      ? (await import("./delivery/order.mjs")).select(channel, prior.receipts, baseline)
+      : { order: baseline };
     const review = reviewer?.(job.id, order, Math.floor(Date.now() / 1000));
     const evidence = await verify(order);
+    if (delivery) evidence.delivery = delivery;
     const receipt = finish(
       db,
       job,
@@ -109,12 +113,16 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const reviewer = policySource
     ? await (await import("./review/index.mjs")).loadReviewer(policySource)
     : undefined;
+  const channel = process.env.RVM_ORDER_MANIFEST
+    ? (await import("./delivery/order.mjs")).readChannel(process.env.RVM_ORDER_MANIFEST, process.env.RVM_ORDER_CONFIRMATION)
+    : undefined;
   const next = await advance(
     prior,
     Math.floor(Date.now() / 21600000),
     instance.exports,
     probe,
     reviewer,
+    channel,
   );
   await publishProposal(output, next);
   console.log(
