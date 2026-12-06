@@ -1,0 +1,88 @@
+name: RVM strategy transfer
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'examples/release-operator/review/**'
+      - 'examples/release-operator/probe.mjs'
+      - 'examples/release-operator/scheduled.mjs'
+      - '.github/workflows/strategy-transfer.yml'
+permissions:
+  contents: read
+jobs:
+  train:
+    outputs:
+      enrollment: ${{ steps.pin.outputs.enrollment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Replay the offline policy search and check its hourly controls
+        working-directory: examples/release-operator/review/search
+        run: python3 cycle_test.py
+      - name: Learn and sign on the trainer
+        working-directory: examples/release-operator
+        run: |
+          npm ci --prefix review --ignore-scripts --no-audit --no-fund
+          node review/lineage-drill.mjs train "$RUNNER_TEMP/transfer"
+      - name: Pin the training identity outside the transferred files
+        id: pin
+        run: |
+          pin=$(sha256sum "$RUNNER_TEMP/transfer/trainer.json" | cut -d' ' -f1)
+          echo "enrollment=$pin" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enrolled-training
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/transfer/trainer.json
+            ${{ runner.temp }}/transfer/training.json
+            ${{ runner.temp }}/transfer/candidate.json
+  evaluate:
+    needs: train
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ruvnet/rGi
+          ref: d9382800618cd3cd1caaa735cde852949a3ceb84
+          path: upstream-rgi
+          sparse-checkout: src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: enrolled-training
+          path: ${{ runner.temp }}/transfer
+      - name: Reconstruct the lesson in an independent Python runtime
+        working-directory: examples/release-operator
+        env:
+          TRAINER_PIN: ${{ needs.train.outputs.enrollment }}
+        run: |
+          python3 -I review/successor.py "$RUNNER_TEMP/transfer" "$TRAINER_PIN" > "$RUNNER_TEMP/transfer/successor-report.json"
+      - name: Freeze the challenge and time independent receiver observations
+        working-directory: examples/release-operator
+        run: |
+          npm ci --prefix review --ignore-scripts --no-audit --no-fund
+          export RGI_POLICY="$GITHUB_WORKSPACE/upstream-rgi/src/policy.ts"
+          node review/lineage-drill.mjs evaluate "$RUNNER_TEMP/transfer"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: independent-lineage-evaluation
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/transfer/successor-report.json
+            ${{ runner.temp }}/transfer/lineage-report.json
+            ${{ runner.temp }}/transfer/lineage-enrollment.json
+            ${{ runner.temp }}/transfer/lineage-export.json
