@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { openLedger, reserve, finish, checkOrder } from "./ledger.mjs";
 import { probe } from "./probe.mjs";
 
-export async function advance(prior, slot, policy, verify = probe) {
+export async function advance(prior, slot, policy, verify = probe, reviewer) {
   if (
     prior?.schema !== 1 ||
     !Number.isSafeInteger(prior.generation) ||
@@ -48,7 +48,14 @@ export async function advance(prior, slot, policy, verify = probe) {
     );
     for (const r of prior.receipts) insert.run(r.id, JSON.stringify(r));
     const job = reserve(db, policy, "audit-" + slot, "audit");
-    const receipt = finish(db, job, await verify(checkOrder(db, policy)));
+    const order = checkOrder(db, policy);
+    const review = reviewer?.(job.id, order, Math.floor(Date.now() / 1000));
+    const evidence = await verify(order);
+    const receipt = finish(
+      db,
+      job,
+      review ? { ...evidence, review } : evidence,
+    );
     return {
       schema: 1,
       paused: false,
@@ -86,17 +93,24 @@ export async function publishProposal(output, next) {
 }
 
 if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [input, output] = process.argv.slice(2);
-  if (!input || !output || input === output)
-    throw Error("Usage: node scheduled.mjs PRIOR.json NEXT.json");
+  const [input, output, policySource, ...extra] = process.argv.slice(2);
+  if (!input || !output || input === output || extra.length)
+    throw Error(
+      "Usage: node scheduled.mjs PRIOR.json NEXT.json [PINNED_RGI_POLICY.ts]",
+    );
   const prior = JSON.parse(await readFile(input, "utf8"));
   const { instance } = await WebAssembly.instantiate(
     await readFile(new URL("./policy.wasm", import.meta.url)),
   );
+  const reviewer = policySource
+    ? await (await import("./review/index.mjs")).loadReviewer(policySource)
+    : undefined;
   const next = await advance(
     prior,
     Math.floor(Date.now() / 21600000),
     instance.exports,
+    probe,
+    reviewer,
   );
   await publishProposal(output, next);
   console.log(

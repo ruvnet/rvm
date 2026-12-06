@@ -37,3 +37,21 @@ jobs:
           node run.mjs demo --db second.sqlite --id fixture-1 > second.json
           cmp first.json second.json
           cat second.json
+
+      - name: Load pinned rGi audit policy
+        uses: actions/checkout@v4
+        with:
+          repository: ruvnet/rGi
+          ref: d9382800618cd3cd1caaa735cde852949a3ceb84
+          path: upstream-rgi
+          sparse-checkout: src
+          persist-credentials: false
+      - name: Exercise reviewed release plans and live browser diagnostics
+        run: |
+          npm ci --prefix review --ignore-scripts --no-audit --no-fund
+          export RGI_POLICY="$GITHUB_WORKSPACE/upstream-rgi/src/policy.ts"
+          node --test review/review.test.mjs
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          echo '{"schema":1,"generation":0,"paused":false,"lastSlot":-1,"receipts":[]}' > prior.json
+          node scheduled.mjs prior.json reviewed.json "$RGI_POLICY"
+          node --input-type=commonjs -e 'const e=require("./reviewed.json").receipts[0].evidence; if (!e.passed || e.review.steps.length !== 2) process.exit(1); console.log(JSON.stringify(e))'

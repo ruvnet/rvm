@@ -47,3 +47,9 @@ Run the real browser acceptance over HTTP with `CHROMIUM_PATH=/path/to/chrome RV
 A replacement runner resumes from the last acknowledged checkpoint after an interrupted diagnostic. On Linux the CLI flushes its complete proposal to a temporary file in the output directory and publishes it using an exclusive hard link. A process interruption can leave an unused temporary file. Recovery reads only the canonical checkpoint. Two competing publishers cannot overwrite the same proposal. Remote publication still uses the original Git blob SHA.
 
 Two archive only failures in the last three reports restore archive first ordering, even when the longer history favors guest boot first. The next audit still runs both diagnostics. The spending policy and operator pause apply to every ordering.
+
+## Reviewed diagnostic plans
+
+Pass a third argument to the scheduled CLI to opt into upstream plan review. Install the two locked review dependencies using `npm ci --prefix review --ignore-scripts`. Supply `src/policy.ts` from ruvnet/rGi commit `d9382800618cd3cd1caaa735cde852949a3ceb84`. The loader checks its SHA256 before importing the same bytes. This uses the portable rGi evaluator; the rGi supervisor is unnecessary.
+
+Before either diagnostic starts, rGi checks the two permitted capabilities against a zero spend budget. When the existing Rust learner selects boot first, Autogenous 0.1.0 runs its Rust Wasm mutation admission for a reversible routing change. MetaHarness 0.2.1 records the review decisions as one hash chain per plan. A review error stops the run before a probe executes. Approval describes the diagnostic plan; the separate archive and boot results describe the release. GitHub CI exercises the reviewed CLI against the public guest. Existing installations can keep using the two argument CLI.
