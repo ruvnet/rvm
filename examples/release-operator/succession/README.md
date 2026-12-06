@@ -27,3 +27,17 @@ The CLI operates independently of GitHub, ChatGPT, Cloudflare and any model. Enr
 After a steward has explicitly initialized or received the local ledger, run `node succession/tick.mjs EXISTING_LEDGER.sqlite PUBLISHER_PRIVATE.pem /absolute/path/to/pinned/rgi/src/policy.ts` from the release operator directory. Use the existing workbench browser dependencies and the locked `review` packages as described in the parent README. This process runs once and exits. It only records at the designated local home. Its two diagnostic reads target the existing RVM preview; it has no remote ledger connector, registration or scheduler installation step.
 
 A wrong key, retired home, pause or completed UTC slot prevents execution. Each eligible tick loads the hash checked rGi policy and requires the standard review, runs both diagnostics, then signs the exact slot proposal against the original head. A pause, transfer, competing receipt, or other intervening state change fences a stale result. Duplicate read only diagnostics are possible during simultaneous starts; SQLite accepts at most one receipt. A failed diagnostic is an observed result and is recorded as such.
+
+If the acknowledgement is lost after commit, the next invocation for that UTC slot returns `already recorded` and the original receipt from the persisted checkpoint. This path does not start a diagnostic. If the clock points to a slot at or below the cursor and its receipt is absent from the 64 retained records, the response is `slot superseded` with the latest slot. Consult verified history for older records. A paused or retired publisher still stops before returning a receipt.
+
+### Reproduce a lost acknowledgement with a real guest
+
+With the [prepared offline kit](../blackout/README.md), Node 24, and the pinned review dependencies installed, run this single local drill from the release operator directory. It creates a temporary authority and fixture keys, runs the original archive and guest checks from the kit, and terminates the publisher immediately after its first commit and before emitting its receipt. A second process opens the same ledger and checks that recovery uses no diagnostic.
+
+```sh
+CHROMIUM_PATH=/path/to/chromium node succession/recovery-drill.mjs /path/to/kit/public /path/to/kit /path/to/pinned/rGi/src/policy.ts > proof.json
+jq '.history' proof.json > history.json
+node succession/cli.mjs verify history.json "$(jq -r .anchorDigest proof.json)" "$(jq -r .tipDigest proof.json)"
+```
+
+The proof contains the signed event history and public keys. The temporary ledger and ephemeral private keys are discarded. The included digests support integrity checks, and independent attribution requires a trusted copy of the anchor. This measures recovery from a process failure on one host. Physical host loss and elapsed service days need separate evidence.

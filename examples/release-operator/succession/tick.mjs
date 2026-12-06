@@ -37,8 +37,17 @@ export async function tick(
   const base = authorized();
   const slot = Math.floor(clock() / 21600000);
   if (base.checkpoint.paused) return { status: "paused", slot };
-  if (base.checkpoint.lastSlot >= slot)
-    return { status: "already recorded", slot };
+  if (base.checkpoint.lastSlot >= slot) {
+    const receipt = base.checkpoint.receipts.find(
+      (r) => r.id === "audit-" + slot,
+    );
+    if (receipt) return { status: "already recorded", slot, receipt };
+    return {
+      status: "slot superseded",
+      slot,
+      lastSlot: base.checkpoint.lastSlot,
+    };
+  }
   const { reviewer, policy } = await runtime(policySource);
   if (typeof reviewer !== "function") throw Error("Plan reviewer required");
   if (authorized().tip !== base.tip)

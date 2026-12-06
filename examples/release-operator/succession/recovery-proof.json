@@ -1,0 +1,230 @@
+{
+  "study": "local post-commit crash",
+  "creator": "rUv",
+  "acceptedReceipts": 1,
+  "primaryExit": "SIGKILL",
+  "recoveryMs": 0.8427489999994577,
+  "elapsedMs": 13204.193227000002,
+  "status": "already recorded",
+  "receipt": {
+    "actualMoneyMovedCents": 0,
+    "evidence": {
+      "archive": {
+        "bytes": 4459466,
+        "ok": true,
+        "sha256": "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
+      },
+      "boot": {
+        "bootMs": 926,
+        "debianVersion": "13.7",
+        "ok": true
+      },
+      "offlineDrill": {
+        "assets": 72,
+        "bootMs": 926,
+        "bytes": 2382784734,
+        "cloudflareControlBlocked": true,
+        "debian": "13.7",
+        "fixture": {
+          "bytes": 4459466,
+          "calls": 100,
+          "deltaAvailableKiB": 14772,
+          "denied": true,
+          "p50Ms": 59.9,
+          "p95Ms": 97.16,
+          "packageReused": false,
+          "resource": true,
+          "runtime": "rust-wasmi-wasip1",
+          "sha256": "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382",
+          "skill": true,
+          "startupMs": 1511.375,
+          "wasmSha256": "31e3170999782ce803a6709317f3f34fcf1dca3e28dfbee9ad99a359c7f3eb6b"
+        },
+        "offOriginRequests": 0,
+        "package": {
+          "bytes": 4459466,
+          "sha256": "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
+        },
+        "schema": 1,
+        "stopped": true,
+        "unmounted": true
+      },
+      "order": [
+        "archive",
+        "boot"
+      ],
+      "passed": true,
+      "review": {
+        "planHash": "f4cf451de17290f09f9fe0a8617ea0c958110ab775a196c2530cb8cc1c26023f",
+        "policyDigest": "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
+        "steps": [
+          {
+            "agent": "rGi",
+            "costUsd": 0,
+            "inputHash": "43f021c2063178af9bd6156b005cd906715cc4c48cf7510a6bdaa792996fb012",
+            "latencyMs": 0.21271099999998455,
+            "model": "deterministic",
+            "outputHash": "360eeedd54cda227947ec77e3e196f4bce9e7377b8f85e289cfe7a0256f0c1f3",
+            "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "runId": "audit-83172",
+            "step": "archive",
+            "thisHash": "060bafe0e26c4c43ee3a5a3c19e6b12a2afe7da1573f67f6e0050fbfa88cc3dc",
+            "verdict": "pass"
+          },
+          {
+            "agent": "rGi",
+            "costUsd": 0,
+            "inputHash": "1a84bc693836cc61244d08938d05dce2390d80299eb9814f6d0b8636bc5e9277",
+            "latencyMs": 0.011347000000000662,
+            "model": "deterministic",
+            "outputHash": "360eeedd54cda227947ec77e3e196f4bce9e7377b8f85e289cfe7a0256f0c1f3",
+            "prevHash": "060bafe0e26c4c43ee3a5a3c19e6b12a2afe7da1573f67f6e0050fbfa88cc3dc",
+            "runId": "audit-83172",
+            "step": "boot",
+            "thisHash": "c9cac33b7e9f8f6b87066c4bb6363df36901d79848a27f39de558ddc9ee18daf",
+            "verdict": "pass"
+          }
+        ],
+        "version": 1
+      }
+    },
+    "id": "audit-83172",
+    "mode": "audit",
+    "provider": "internal",
+    "purposeSha256": "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec",
+    "simulatedCostCents": 0,
+    "simulatedNetCents": 0,
+    "verifiedAt": "2026-12-06T03:58:20.016Z",
+    "version": 1
+  },
+  "anchorDigest": "549281703145657bc80b3f20b6d4d6b15e767e94c8c069eb6b109b11fbc24088",
+  "tipDigest": "c0e052efc5734d0c0700e13ecf57b62d52efe9bfb7ed5c3f99a5aed2017fe431",
+  "history": {
+    "anchor": {
+      "charter": "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec",
+      "checkpoint": {
+        "generation": 0,
+        "lastSlot": -1,
+        "paused": false,
+        "receipts": [],
+        "schema": 1
+      },
+      "genesis": "79cfe85092072e658517088562c1e2ca8fdf8e2fc868c4d064982cd30d78af48",
+      "home": "82d3f8c7-b54a-41f7-846d-95f404bb0af2",
+      "id": "2c5dad77-c26e-4db7-8720-786f5a9cef4b",
+      "publisher": "MCowBQYDK2VwAyEA9Xo6lKfZC5pG2o8sS8Hsx7zMuo5hlVqO6nmc7D0rx8M=",
+      "scope": "rvm.release-audit/v1",
+      "steward": "MCowBQYDK2VwAyEARN5AsrUkswgavS9KDh+2n7a1La7atMWmPPJjkYBsKpg="
+    },
+    "events": [
+      {
+        "body": {
+          "epoch": 0,
+          "home": "82d3f8c7-b54a-41f7-846d-95f404bb0af2",
+          "id": "2c5dad77-c26e-4db7-8720-786f5a9cef4b",
+          "operation": {
+            "receipt": {
+              "actualMoneyMovedCents": 0,
+              "evidence": {
+                "archive": {
+                  "bytes": 4459466,
+                  "ok": true,
+                  "sha256": "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
+                },
+                "boot": {
+                  "bootMs": 926,
+                  "debianVersion": "13.7",
+                  "ok": true
+                },
+                "offlineDrill": {
+                  "assets": 72,
+                  "bootMs": 926,
+                  "bytes": 2382784734,
+                  "cloudflareControlBlocked": true,
+                  "debian": "13.7",
+                  "fixture": {
+                    "bytes": 4459466,
+                    "calls": 100,
+                    "deltaAvailableKiB": 14772,
+                    "denied": true,
+                    "p50Ms": 59.9,
+                    "p95Ms": 97.16,
+                    "packageReused": false,
+                    "resource": true,
+                    "runtime": "rust-wasmi-wasip1",
+                    "sha256": "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382",
+                    "skill": true,
+                    "startupMs": 1511.375,
+                    "wasmSha256": "31e3170999782ce803a6709317f3f34fcf1dca3e28dfbee9ad99a359c7f3eb6b"
+                  },
+                  "offOriginRequests": 0,
+                  "package": {
+                    "bytes": 4459466,
+                    "sha256": "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
+                  },
+                  "schema": 1,
+                  "stopped": true,
+                  "unmounted": true
+                },
+                "order": [
+                  "archive",
+                  "boot"
+                ],
+                "passed": true,
+                "review": {
+                  "planHash": "f4cf451de17290f09f9fe0a8617ea0c958110ab775a196c2530cb8cc1c26023f",
+                  "policyDigest": "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
+                  "steps": [
+                    {
+                      "agent": "rGi",
+                      "costUsd": 0,
+                      "inputHash": "43f021c2063178af9bd6156b005cd906715cc4c48cf7510a6bdaa792996fb012",
+                      "latencyMs": 0.21271099999998455,
+                      "model": "deterministic",
+                      "outputHash": "360eeedd54cda227947ec77e3e196f4bce9e7377b8f85e289cfe7a0256f0c1f3",
+                      "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                      "runId": "audit-83172",
+                      "step": "archive",
+                      "thisHash": "060bafe0e26c4c43ee3a5a3c19e6b12a2afe7da1573f67f6e0050fbfa88cc3dc",
+                      "verdict": "pass"
+                    },
+                    {
+                      "agent": "rGi",
+                      "costUsd": 0,
+                      "inputHash": "1a84bc693836cc61244d08938d05dce2390d80299eb9814f6d0b8636bc5e9277",
+                      "latencyMs": 0.011347000000000662,
+                      "model": "deterministic",
+                      "outputHash": "360eeedd54cda227947ec77e3e196f4bce9e7377b8f85e289cfe7a0256f0c1f3",
+                      "prevHash": "060bafe0e26c4c43ee3a5a3c19e6b12a2afe7da1573f67f6e0050fbfa88cc3dc",
+                      "runId": "audit-83172",
+                      "step": "boot",
+                      "thisHash": "c9cac33b7e9f8f6b87066c4bb6363df36901d79848a27f39de558ddc9ee18daf",
+                      "verdict": "pass"
+                    }
+                  ],
+                  "version": 1
+                }
+              },
+              "id": "audit-83172",
+              "mode": "audit",
+              "provider": "internal",
+              "purposeSha256": "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec",
+              "simulatedCostCents": 0,
+              "simulatedNetCents": 0,
+              "verifiedAt": "2026-12-06T03:58:20.016Z",
+              "version": 1
+            },
+            "slot": 83172,
+            "type": "audit"
+          },
+          "parent": "549281703145657bc80b3f20b6d4d6b15e767e94c8c069eb6b109b11fbc24088",
+          "revision": 1,
+          "scope": "rvm.release-audit/v1"
+        },
+        "signatures": {
+          "publisher": "t63InX3WZq4MJpXh/muNlwZFZl2m7R1x2dvMHsQInu2NV8pjhnzmhGzG715gNX4iBtnIDaOf9IwWxZ0lsy6hBw=="
+        }
+      }
+    ]
+  }
+}

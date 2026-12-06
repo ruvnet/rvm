@@ -144,3 +144,41 @@ test("two local invocations generate a single accepted slot", async () => {
     db.close();
   }
 });
+
+test("retry returns the original receipt and never claims a missing slot", async () => {
+  const db = new SuccessionLedger(":memory:");
+  const steward = keys(),
+    publisher = keys();
+  const run = (slot, options) =>
+    tick(db, publisher.priv, null, {
+      ...options,
+      clock: () => slot * 21600000,
+    });
+  try {
+    db.bootstrap(
+      createAnchor({ steward: steward.pub, publisher: publisher.pub }),
+    );
+    const failed = async (order) => ({
+      order,
+      passed: false,
+      archive: { ok: false, error: "Archive verification failed" },
+      boot: { ok: true },
+    });
+    const original = await run(1, { runtime, verify: failed });
+    assert.equal(original.receipt.evidence.passed, false);
+    const latest = await run(3, { runtime, verify });
+    for (const result of [original, latest]) {
+      const retry = await run(result.slot, { runtime: fail, verify: fail });
+      assert.equal(retry.status, "already recorded");
+      assert.deepEqual(retry.receipt, result.receipt);
+    }
+    assert.deepEqual(await run(2, { runtime: fail, verify: fail }), {
+      status: "slot superseded",
+      slot: 2,
+      lastSlot: 3,
+    });
+    assert.equal(db.state().checkpoint.generation, 2);
+  } finally {
+    db.close();
+  }
+});
