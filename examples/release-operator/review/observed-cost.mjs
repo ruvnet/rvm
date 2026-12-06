@@ -35,6 +35,8 @@ export function replay(checkpoint) {
           result.elapsedMs < 0 || result.elapsedMs > 86400000)
         throw Error("Full paired check durations and outcomes required");
     }
+    if (Object.hasOwn(e, "passed") && e.passed !== (e.archive.ok && e.boot.ok))
+      throw Error("Recorded verdict disagrees with diagnostic outcomes");
     if (!complete) continue;
     coverage.complete++;
     const [first, second] = e.order;

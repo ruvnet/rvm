@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {replay} from "./observed-cost.mjs";
+test("a recorded overall verdict must agree with the individual diagnostics", () => {
+  for (const archiveOK of [false, true]) {
+    for (const bootOK of [false, true]) {
+      const row = receipt("archive", archiveOK, bootOK);
+      row.evidence.passed = archiveOK && bootOK;
+      assert.equal(run(row).cases, 1);
+      for (const invalid of [!row.evidence.passed, "true", null]) {
+        row.evidence.passed = invalid;
+        assert.throws(() => run(row), /verdict/);
+      }
+    }
+  }
+});
 function receipt(first, archiveOK, bootOK) {
   return {id:"audit-1",mode:"audit",actualMoneyMovedCents:0,evidence:{
     order:first==="boot"?["boot","archive"]:["archive","boot"],
