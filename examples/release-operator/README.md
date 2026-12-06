@@ -43,3 +43,7 @@ POST the raw JSON to `/sandbox/events` with `x-rvm-timestamp` (Unix seconds) and
 A `refunded` event for the order cancels any unfinished reservation, including when the settlement arrives later. A completed report is retained with the refunded flag. Read the report with `GET /sandbox/orders/order-1` and the test report token as a Bearer credential. This is a local merchant fixture with an operator level report token. Production would need merchant verified settlement data, tenant scoped access and an authorized supplier.
 
 Run the real browser acceptance over HTTP with `CHROMIUM_PATH=/path/to/chrome RVM_LIVE_PREVIEW=1 node --test merchant.test.mjs`. It signs a fixture order, waits for automatic fulfillment, checks the report, and replays the signed event.
+
+A replacement runner resumes from the last acknowledged checkpoint after an interrupted diagnostic. On Linux the CLI flushes its complete proposal to a temporary file in the output directory and publishes it using an exclusive hard link. A process interruption can leave an unused temporary file. Recovery reads only the canonical checkpoint. Two competing publishers cannot overwrite the same proposal. Remote publication still uses the original Git blob SHA.
+
+Two archive only failures in the last three reports restore archive first ordering, even when the longer history favors guest boot first. The next audit still runs both diagnostics. The spending policy and operator pause apply to every ordering.

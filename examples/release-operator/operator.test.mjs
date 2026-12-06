@@ -131,3 +131,98 @@ test("portable scheduler checkpoints survive handoff and repeated or late wakes"
     /cursor/,
   );
 });
+
+test("recent archive regressions reverse a previously learned boot-first order", () => {
+  const db = openLedger(":memory:");
+  try {
+    function record(id, archive, boot) {
+      finish(db, reserve(db, policy, id, "audit"), {
+        passed: archive && boot,
+        archive: { ok: archive },
+        boot: { ok: boot },
+      });
+    }
+    for (let i = 0; i < 60; i++) record("boot-regression-" + i, true, false);
+    assert.deepEqual(checkOrder(db, policy), ["boot", "archive"]);
+    assert.deepEqual(checkOrder(db, policy, "merchant-test"), [
+      "archive",
+      "boot",
+    ]);
+    record("new-1", false, true);
+    assert.deepEqual(checkOrder(db, policy), ["boot", "archive"]);
+    record("new-2", false, true);
+    assert.deepEqual(checkOrder(db, policy), ["archive", "boot"]);
+  } finally {
+    db.close();
+  }
+});
+
+import { publishProposal } from "./scheduled.mjs";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, writeFileSync } from "node:fs";
+test(
+  "replacement runner preserves the prior checkpoint and concurrent publishers cannot overwrite a receipt",
+  { timeout: 15000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rvm-crash-"));
+    let child;
+    try {
+      const prior = join(dir, "prior.json"),
+        next = join(dir, "next.json");
+      const seed = {
+        schema: 1,
+        generation: 0,
+        lastSlot: -1,
+        paused: false,
+        receipts: [],
+      };
+      writeFileSync(prior, JSON.stringify(seed));
+      const worker = join(dir, "worker.mjs");
+      const scheduledURL = new URL("./scheduled.mjs", import.meta.url).href;
+      writeFileSync(
+        worker,
+        `
+      import {advance,publishProposal} from ${JSON.stringify(scheduledURL)};
+      import {readFile} from "node:fs/promises";
+      const seed=JSON.parse(await readFile(process.argv[2],"utf8"));
+      const next=await advance(seed,1,{authorize:()=>1,boot_first:()=>0},async()=>{
+        process.send("probe-started");
+        await new Promise(()=>setInterval(()=>{},1000));
+      });
+      await publishProposal(process.argv[3],next);
+    `,
+      );
+      child = fork(worker, [prior, next], { execArgv: [], silent: true });
+      assert.deepEqual((await once(child, "message"))[0], "probe-started");
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+      assert.equal(existsSync(next), false);
+      const original = JSON.parse(readFileSync(prior, "utf8"));
+      assert.deepEqual(original, seed);
+      const recovered = await advance(original, 1, policy, async () => pass);
+      const attempts = await Promise.allSettled([
+        publishProposal(next, recovered),
+        publishProposal(next, recovered),
+      ]);
+      assert.equal(attempts.filter((r) => r.status === "fulfilled").length, 1);
+      assert.equal(
+        attempts.find((r) => r.status === "rejected").reason.code,
+        "EEXIST",
+      );
+      const saved = JSON.parse(readFileSync(next, "utf8"));
+      assert.deepEqual(saved, recovered);
+      const held = { ...saved, paused: true };
+      assert.equal(
+        await advance(held, 2, policy, () =>
+          assert.fail("paused runner executed"),
+        ),
+        held,
+      );
+    } finally {
+      child?.kill();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

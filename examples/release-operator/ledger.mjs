@@ -137,13 +137,14 @@ export function refund(db, id) {
   });
 }
 
-export function checkOrder(db, policy) {
+export function checkOrder(db, policy, mode = "audit") {
   const samples = db
     .prepare(
-      "SELECT receipt FROM jobs WHERE receipt IS NOT NULL ORDER BY rowid DESC LIMIT 64",
+      "SELECT receipt FROM jobs WHERE mode=? AND receipt IS NOT NULL ORDER BY rowid DESC LIMIT 64",
     )
-    .all();
+    .all(mode);
   const counts = [0, 0, 0, 0, 0, 0];
+  let recentArchiveFailures = 0;
   for (let i = 0; i < samples.length; i++) {
     const { id, evidence } = JSON.parse(samples[i].receipt);
     // Only complete paired observations can change the running policy.
@@ -152,13 +153,17 @@ export function checkOrder(db, policy) {
       typeof evidence.boot?.ok !== "boolean"
     )
       continue;
+    // Revert quickly when two of the last three paired results indicate an
+    // archive-only failure, even if historical cohorts still favor boot.
+    if (i < 3 && !evidence.archive.ok && evidence.boot.ok)
+      recentArchiveFailures++;
     const offset =
       createHash("sha256").update(id).digest()[0] % 4 === 0 ? 3 : 0;
     if (!evidence.archive.ok && evidence.boot.ok) counts[offset]++;
     if (evidence.archive.ok && !evidence.boot.ok) counts[offset + 1]++;
     if (!evidence.archive.ok && !evidence.boot.ok) counts[offset + 2]++;
   }
-  return policy.boot_first(...counts)
+  return recentArchiveFailures < 2 && policy.boot_first(...counts)
     ? ["boot", "archive"]
     : ["archive", "boot"];
 }

@@ -43,7 +43,7 @@ try {
     let result = job.receipt;
     if (!result) {
       try {
-        result = finish(db, job, await probe(checkOrder(db, policy)));
+        result = finish(db, job, await probe(checkOrder(db, policy, job.mode)));
       } catch (error) {
         release(db, job);
         throw error;

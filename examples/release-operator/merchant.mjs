@@ -53,7 +53,7 @@ export async function startMerchant({
     }
     if (job.receipt) return;
     try {
-      finish(db, job, await verify(checkOrder(db, policy)));
+      finish(db, job, await verify(checkOrder(db, policy, job.mode)));
     } catch (error) {
       release(db, job);
       if (!["Operator paused", "Expired lease"].includes(error.message))

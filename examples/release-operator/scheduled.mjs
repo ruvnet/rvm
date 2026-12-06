@@ -1,8 +1,9 @@
 // A scheduled runner reads a trusted mission checkpoint and proposes the next
 // revision. Its owner publishes that revision using the prior Git blob SHA.
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, open, link, unlink } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { dirname, resolve } from "node:path";
 import { openLedger, reserve, finish, checkOrder } from "./ledger.mjs";
 import { probe } from "./probe.mjs";
 
@@ -60,6 +61,30 @@ export async function advance(prior, slot, policy, verify = probe) {
   }
 }
 
+// Publish only a complete, flushed proposal. The caller retains the prior
+// checkpoint until its compare-and-swap update is acknowledged.
+export async function publishProposal(output, next) {
+  const scratch = output + "." + randomUUID() + ".tmp";
+  const file = await open(scratch, "wx", 0o600);
+  try {
+    try {
+      await file.writeFile(JSON.stringify(next) + "\n");
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await link(scratch, output);
+    const directory = await open(dirname(output), "r");
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  } finally {
+    await unlink(scratch);
+  }
+}
+
 if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [input, output] = process.argv.slice(2);
   if (!input || !output || input === output)
@@ -73,7 +98,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
     Math.floor(Date.now() / 21600000),
     instance.exports,
   );
-  await writeFile(output, JSON.stringify(next) + "\n", { flag: "wx" });
+  await publishProposal(output, next);
   console.log(
     JSON.stringify({
       generation: next.generation,
