@@ -14,7 +14,7 @@ export function createMeshPublisher(publicKey) {
   const catalogPath = "/v1/services";
   const bootstrap = {
     schema: "rvm.mesh.bootstrap.v1",
-    creator: { name: "Reuven Cohen", handle: "rUv" },
+    creator: { name: "rUv", handle: "rUv" },
     enrollment: { mesh, members: [{ peer, publicKey, services: [grant] }] },
     catalog: origin + catalogPath,
   };

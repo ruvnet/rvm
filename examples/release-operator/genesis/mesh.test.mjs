@@ -31,7 +31,7 @@ async function stage() {
 test("genesis publishes a fixed grant, creator credit and a fresh independently verifiable signature", async () => {
   const worker = await stage();
   const meta = await (await worker.fetch("/.well-known/rvm-mesh.json")).json();
-  assert.deepEqual(meta.creator, { name: "Reuven Cohen", handle: "rUv" });
+  assert.deepEqual(meta.creator, { name: "rUv", handle: "rUv" });
   assert.equal(meta.catalog, seed);
   const grant = {
     service: "release-origin",

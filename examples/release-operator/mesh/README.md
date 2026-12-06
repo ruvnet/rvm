@@ -42,7 +42,7 @@ A normal browser tab can participate over an outbound connection to a configured
 
 ## Public Genesis service
 
-Reuven Cohen (rUv) created RVM. The public bootstrap credits the creator and identifies the Genesis publisher's verification key. The publisher's key authorizes one service record for the historical release origin. The creator credit conveys no signing or financial authority.
+rUv created RVM. The public bootstrap credits the creator and identifies the Genesis publisher's verification key. The publisher's key authorizes one service record for the historical release origin. The creator credit conveys no signing or financial authority.
 
 * [Public bootstrap and creator credit](https://rvm-genesis.ruv.workers.dev/.well-known/rvm-mesh.json)
 * [Live signed catalog](https://rvm-genesis.ruv.workers.dev/v1/services)

@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "startedAt": "2026-12-06T03:44:22.330Z",
+  "startedAt": "2026-12-06T03:47:26.205Z",
   "origin": "https://rvm-genesis.ruv.workers.dev",
   "publicRequests": 28,
   "publicGets": 26,
@@ -18,9 +18,9 @@
     "bytes": 718
   },
   "bootstrap": {
-    "bytes": 413,
+    "bytes": 404,
     "creator": {
-      "name": "Reuven Cohen",
+      "name": "rUv",
       "handle": "rUv"
     },
     "publicKeySha256": "b69292155b490c7616450574340622eae4eef60df0bbb33155e9f9897feda32f"
@@ -30,29 +30,29 @@
     "warmupGets": 1,
     "sample": "One sequential Node fetch from this client to the public catalog, no redirect. HTTP time ends after the full body. Verified time also includes JSON parsing, Ed25519 verification and in-memory SQLite acceptance. Nearest-rank percentiles, no warmup sample.",
     "httpMs": {
-      "p50": 28.98,
-      "p95": 54.89
+      "p50": 28.38,
+      "p95": 50.01
     },
     "verifiedMs": {
-      "p50": 29.39,
-      "p95": 55.27
+      "p50": 28.72,
+      "p95": 50.35
     },
     "minBodyBytes": 394,
     "maxBodyBytes": 394,
-    "firstSequence": 29942145,
-    "lastSequence": 29942145
+    "firstSequence": 29942148,
+    "lastSequence": 29942148
   },
   "propagation": {
     "hops": 2,
     "publicOrigins": 1,
     "localReceiverInstances": 2,
-    "sequence": 29942145
+    "sequence": 29942148
   },
-  "finishedAt": "2026-12-06T03:44:42.718Z",
+  "finishedAt": "2026-12-06T03:47:36.044Z",
   "deployment": {
     "worker": "rvm-genesis",
-    "version": "8d4ca522-ddbe-4a56-be7f-7ddf20166338",
+    "version": "ef437116-b4dd-4683-b5d4-80e8fa8e9b07",
     "rollbackVersion": "825995e0-4025-40f6-a94c-93dae8888720",
-    "sourceSha256": "5c7213f78dfe371f5766a3bb85c4bac6909c58d5834ea595416dfc59b292bb72"
+    "sourceSha256": "cf6f8d28d795ff0b26dbc06686a68b43dae89629c315e127bed75e96001274c8"
   }
 }

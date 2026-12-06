@@ -23,7 +23,7 @@ const grant = {
 const mesh = "rvm-release",
   peer = "rvm-genesis",
   samples = 20;
-const creator = { name: "Reuven Cohen", handle: "rUv" };
+const creator = { name: "rUv", handle: "rUv" };
 const report = {
   startedAt: new Date().toISOString(),
   origin,
