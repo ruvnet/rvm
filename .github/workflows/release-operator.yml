@@ -50,7 +50,8 @@ jobs:
         run: |
           npm ci --prefix review --ignore-scripts --no-audit --no-fund
           export RGI_POLICY="$GITHUB_WORKSPACE/upstream-rgi/src/policy.ts"
-          node --test review/review.test.mjs
+          node --test review/review.test.mjs review/simulation.test.mjs
+          node review/simulation.mjs > "$RUNNER_TEMP/simulation.json"
           export CHROMIUM_PATH="$(command -v google-chrome)"
           echo '{"schema":1,"generation":0,"paused":false,"lastSlot":-1,"receipts":[]}' > prior.json
           node scheduled.mjs prior.json reviewed.json "$RGI_POLICY"
@@ -72,4 +73,9 @@ jobs:
         with:
           name: rvm-continuity
           path: ${{ runner.temp }}/continuity-export/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rvm-internal-simulation
+          path: ${{ runner.temp }}/simulation.json
           if-no-files-found: error
