@@ -18,11 +18,15 @@ def limits(width, prior):
     archive_lag = (24 * width + 19 * prior + 28) // 29
     # In the reverse direction boot needs a strict inequality.
     boot_lag = max(0, (5 * width - 19 * prior) // 29 + 1)
+    # Every observation contains an archive failure. If k also contain boot
+    # failures, archive remains first while 5*(prior+width) >= 24*(prior+k).
+    shared_limit = (5 * width - 19 * prior) // 24
     return {
         "width": width,
         "prior": prior,
         "archive_after_boot": archive_lag if archive_lag <= width else None,
         "boot_after_archive": boot_lag,
+        "max_shared_failures_for_archive_first": shared_limit if shared_limit >= 0 else None,
     }
 
 

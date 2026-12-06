@@ -29,6 +29,19 @@ class ReversalTests(unittest.TestCase):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
 
+    def test_shared_failures_in_an_otherwise_archive_only_window(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                bound = limits(width, prior)["max_shared_failures_for_archive_first"]
+                for shared in range(width + 1):
+                    history = [(True, i < shared) for i in range(width)]
+                    archive = prior + sum(a for a, _ in history)
+                    boot = prior + sum(b for _, b in history)
+                    with self.subTest(width=width, prior=prior, shared=shared):
+                        self.assertEqual(bound is not None and shared <= bound,
+                                         5 * archive >= 24 * boot)
+        self.assertEqual(limits(16, 1)["max_shared_failures_for_archive_first"], 2)
+
     def test_unreachable_archive_even_at_maximum_archive_count(self):
         for width in WIDTHS:
             for prior in PRIORS:
