@@ -1,0 +1,397 @@
+{
+  "schema": 1,
+  "baselineCommit": "d70a2585bf3a56d7d18dc4b031dc4fbf9eb873d7",
+  "registrySourceSha256": {
+    "before": "f200c0d9fcde70fd18efb6fc205b505f8b80e89ef754435cf191cecaab463797",
+    "after": "f8d82f8ed6ffd77500af0ee983dd7c25f9efd81a7faaed816673ca8eec3b8076"
+  },
+  "relaySourceSha256": "ae82f48c05964b4bf9146984270e294a0bb782e5262d4741ad799dd51c827321",
+  "environment": {
+    "runtime": "v24.22.3",
+    "platform": "linux",
+    "arch": "x64",
+    "release": "6.18.64",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "transport": "loopback HTTP, three enrolled nodes in one process",
+    "storage": "one temporary SQLite registry and replay ledger per peer",
+    "timing": "performance.now; serial requests; alternating direct and one-hop order",
+    "warmupPerPath": 40,
+    "clock": "fixture advances 61 seconds every 24 paired queries, outside timed sections; descriptors renewed, normal replay and rate checks enabled"
+  },
+  "payloadBytes": 119,
+  "pairs": 5,
+  "samplesPerPathPerRun": 240,
+  "method": "Five alternating-order pairs of fresh Node processes, no connections to external hosts. Summary uses median of the five within-run quantiles; full per-run metrics follow.",
+  "summary": {
+    "direct": {
+      "p50Ms": {
+        "before": 2.1660499999999274,
+        "after": 1.0213390000000118,
+        "reductionPercent": 52.847856697673365
+      },
+      "p95Ms": {
+        "before": 2.772866000000022,
+        "after": 1.775669999999991,
+        "reductionPercent": 35.96264659020749
+      }
+    },
+    "oneHop": {
+      "p50Ms": {
+        "before": 4.294993000000204,
+        "after": 2.0335959999999886,
+        "reductionPercent": 52.65193680176215
+      },
+      "p95Ms": {
+        "before": 5.96897899999999,
+        "after": 3.1435430000000224,
+        "reductionPercent": 47.3353315533523
+      }
+    }
+  },
+  "runs": {
+    "before": [
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.1660499999999274,
+            "p95Ms": 2.875750000000039,
+            "meanMs": 2.302726774999999
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 1.2728609999996934,
+            "p95Ms": 1.4955970000003163,
+            "meanMs": 1.308430116666672
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.5682090167500105
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 4.294993000000204,
+            "p95Ms": 6.067397999999912,
+            "meanMs": 4.6313046958333395
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 2.5433180000006814,
+            "p95Ms": 2.903915999999981,
+            "meanMs": 2.5929009833333216
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.5598640455822492
+        }
+      },
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.1276319999999487,
+            "p95Ms": 2.5200739999999087,
+            "meanMs": 2.2235814750000005
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 1.2689070000001266,
+            "p95Ms": 1.4086970000000747,
+            "meanMs": 1.2794776791666773
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.5754129963538561
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 4.232729000000063,
+            "p95Ms": 5.844691999999895,
+            "meanMs": 4.464249100000001
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 2.5108690000004117,
+            "p95Ms": 2.802891000000045,
+            "meanMs": 2.5537828416666764
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.5720520482754146
+        }
+      },
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.203055000000063,
+            "p95Ms": 2.772866000000022,
+            "meanMs": 2.3046108375000114
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 1.281125999999972,
+            "p95Ms": 1.4906169999999292,
+            "meanMs": 1.3105310541666717
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.5686561187867648
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 4.406983999999966,
+            "p95Ms": 5.847747000000027,
+            "meanMs": 4.596874616666674
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 2.5883029999999962,
+            "p95Ms": 2.9129190000005565,
+            "meanMs": 2.6287693791666507
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.5718601437671682
+        }
+      },
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.2352699999999004,
+            "p95Ms": 2.83131800000001,
+            "meanMs": 2.455236216666671
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 1.2927290000002358,
+            "p95Ms": 1.5319199999999,
+            "meanMs": 1.3443833249999892
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.5475576304528365
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 4.469507999999905,
+            "p95Ms": 6.477855999999974,
+            "meanMs": 4.740398320833331
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 2.5934379999994235,
+            "p95Ms": 3.0385609999993903,
+            "meanMs": 2.678626558333323
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.5650636037400415
+        }
+      },
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.1340680000000702,
+            "p95Ms": 2.5791580000000067,
+            "meanMs": 2.286828858333329
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 1.2565750000001117,
+            "p95Ms": 1.4112060000001065,
+            "meanMs": 1.295347091666675
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.5664381429097152
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 4.242907000000059,
+            "p95Ms": 5.96897899999999,
+            "meanMs": 4.562897937500003
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 2.5172549999999774,
+            "p95Ms": 2.790565999999899,
+            "meanMs": 2.5826981958333475
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.566021469515577
+        }
+      }
+    ],
+    "after": [
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 1.0053480000000263,
+            "p95Ms": 1.775669999999991,
+            "meanMs": 1.1507171916666616
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.0946240000000671,
+            "p95Ms": 0.21113800000000538,
+            "meanMs": 0.1292375500000123
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.11231043642689373
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.005777999999964,
+            "p95Ms": 3.0661380000000236,
+            "meanMs": 2.16918070416667
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.1939119999999548,
+            "p95Ms": 0.34583100000031664,
+            "meanMs": 0.23705412499998094
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.10928279259751646
+        }
+      },
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 1.058528000000024,
+            "p95Ms": 1.8575940000000628,
+            "meanMs": 1.1779657458333357
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.09581399999990481,
+            "p95Ms": 0.19206900000006044,
+            "meanMs": 0.13205428749999443
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.1121036736145281
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.152048000000036,
+            "p95Ms": 3.5386419999999816,
+            "meanMs": 2.3456865416666677
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.20655100000010407,
+            "p95Ms": 0.39893900000004123,
+            "meanMs": 0.25343216666667606
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.1080417874106087
+        }
+      },
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 1.0213390000000118,
+            "p95Ms": 1.651179999999954,
+            "meanMs": 1.1163975541666653
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.09417200000007142,
+            "p95Ms": 0.20995700000003126,
+            "meanMs": 0.13246758333332356
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.11865628228843976
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.0335959999999886,
+            "p95Ms": 3.028987000000029,
+            "meanMs": 2.1748458750000026
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.19302099999981692,
+            "p95Ms": 0.32851299999998673,
+            "meanMs": 0.24081874999999778
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.11072911086170531
+        }
+      },
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 1.1133679999998094,
+            "p95Ms": 1.9604460000000472,
+            "meanMs": 1.2741914541666617
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.10062000000039006,
+            "p95Ms": 0.34664399999974194,
+            "meanMs": 0.1462815041666682
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.11480339448857652
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.155599999999936,
+            "p95Ms": 3.482328999999993,
+            "meanMs": 2.3857086708333384
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.2153849999999693,
+            "p95Ms": 0.3482839999999783,
+            "meanMs": 0.25623002500002223
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.10740205966159312
+        }
+      },
+      {
+        "direct": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 1.0092830000000959,
+            "p95Ms": 1.6304100000000403,
+            "meanMs": 1.0934597083333337
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.09392100000025039,
+            "p95Ms": 0.18954699999994773,
+            "meanMs": 0.1288319333333225
+          },
+          "resolvesPerRequest": 8,
+          "registryTimeFraction": 0.11782046686447176
+        },
+        "oneHop": {
+          "latency": {
+            "n": 240,
+            "p50Ms": 2.017914000000019,
+            "p95Ms": 3.1435430000000224,
+            "meanMs": 2.16016090833333
+          },
+          "registryResolveMs": {
+            "n": 240,
+            "p50Ms": 0.18908399999986614,
+            "p95Ms": 0.34917399999994814,
+            "meanMs": 0.2356861541666781
+          },
+          "resolvesPerRequest": 16,
+          "registryTimeFraction": 0.10910583246713854
+        }
+      }
+    ]
+  }
+}

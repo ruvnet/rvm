@@ -5,8 +5,9 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
-export async function build() {
+export async function build({ publicKey } = {}) {
   const read = (name) => readFile(new URL(name, import.meta.url), "utf8");
+  publicKey ??= JSON.parse(await read("mesh-public-key.json")).publicKey;
   const checkpoint = await read("first-checkpoint.json");
   const purpose = await read("../PURPOSE.md");
   assert.equal(
@@ -49,6 +50,10 @@ export async function build() {
       "const routes = " +
       JSON.stringify(routes) +
       ";\n" +
+      (await read("mesh.mjs")) +
+      "\nconst publishMesh = createMeshPublisher(" +
+      JSON.stringify(publicKey) +
+      ");\n" +
       (await read("handler.mjs")),
   };
 }

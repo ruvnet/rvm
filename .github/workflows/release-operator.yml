@@ -26,9 +26,18 @@ jobs:
         run: |
           npm ci --prefix mesh --ignore-scripts --no-audit --no-fund
           node --test mesh/*.test.mjs
+      - name: Verify the deployed genesis catalog from an independent runner
+        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+        run: node mesh/verify-genesis.mjs > "$RUNNER_TEMP/mesh-live.json"
+      - uses: actions/upload-artifact@v4
+        if: always() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+        with:
+          name: rvm-genesis-network-receipt
+          path: ${{ runner.temp }}/mesh-live.json
+          if-no-files-found: warn
       - name: Test published Wasm and source rebuild
         run: |
-          node --test operator.test.mjs merchant.test.mjs diagnostic-delivery.test.mjs genesis/genesis.test.mjs succession/*.test.mjs trial/report.test.mjs
+          node --test operator.test.mjs merchant.test.mjs diagnostic-delivery.test.mjs genesis/*.test.mjs succession/*.test.mjs trial/report.test.mjs
           rustup target add wasm32-unknown-unknown
           sh build.sh
           export RVM_SOLVER_WASM="$RUNNER_TEMP/rolling.wasm"

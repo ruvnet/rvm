@@ -4,6 +4,10 @@ import { createPublicKey, sign, verify } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 const MAX_TTL = 300;
+// Static descriptors are smaller than this even at the maximum endpoint length.
+const MAX_RECORD_BYTES = 8192;
+const storedColumns = `sequence,revoked,CASE WHEN length(CAST(envelope AS BLOB)) <= ${MAX_RECORD_BYTES}
+  THEN envelope ELSE NULL END AS envelope`;
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const domain = "rvm-enrolled-mesh/service/v1";
 
@@ -176,6 +180,9 @@ export class ServiceRegistry {
   #members = new Map();
   #grants = new Map();
   #db;
+  #lookup;
+  #scan;
+  #verified = new Map();
   constructor(config, { database = ":memory:" } = {}) {
     fields(config, ["mesh", "members"]);
     id(config.mesh);
@@ -221,6 +228,12 @@ export class ServiceRegistry {
         sequence INTEGER NOT NULL,revoked INTEGER NOT NULL,envelope TEXT,
         PRIMARY KEY(mesh,peer,service)
       );`);
+    this.#lookup = this.#db.prepare(
+      `SELECT ${storedColumns} FROM mesh_services WHERE mesh=? AND peer=? AND service=?`,
+    );
+    this.#scan = this.#db.prepare(
+      `SELECT peer,service,${storedColumns} FROM mesh_services WHERE mesh=? AND revoked=0 ORDER BY peer,service`,
+    );
   }
   publicKey(peer) {
     const k = this.#members.get(peer);
@@ -242,6 +255,10 @@ export class ServiceRegistry {
       "Service outside static enrollment",
     );
     requireValue(
+      d.issuedAt <= now && now < d.expiresAt,
+      "Announcement expired or not yet valid",
+    );
+    requireValue(
       encoded(env.signature, 64) &&
         verify(
           null,
@@ -250,10 +267,6 @@ export class ServiceRegistry {
           Buffer.from(env.signature, "base64"),
         ),
       "Invalid announcement signature",
-    );
-    requireValue(
-      d.issuedAt <= now && now < d.expiresAt,
-      "Announcement expired or not yet valid",
     );
     return d;
   }
@@ -266,7 +279,8 @@ export class ServiceRegistry {
       if (row && row.sequence === d.sequence) {
         // Same signed canonical message can be delivered through multiple seeds.
         requireValue(
-          JSON.parse(row.envelope).signature === envelope.signature,
+          this.#stored(d.peer, d.service, row, now).env.signature ===
+            envelope.signature,
           "Sequence collision",
         );
       } else {
@@ -292,11 +306,7 @@ export class ServiceRegistry {
     return Object.freeze({ ...d });
   }
   #row(peer, service) {
-    return this.#db
-      .prepare(
-        "SELECT sequence,revoked,envelope FROM mesh_services WHERE mesh=? AND peer=? AND service=?",
-      )
-      .get(this.#mesh, peer, service);
+    return this.#lookup.get(this.#mesh, peer, service);
   }
   revoke(peer, service) {
     requireValue(this.#grants.has(rowId(peer, service)), "Unenrolled service");
@@ -307,35 +317,68 @@ export class ServiceRegistry {
       )
       .run(this.#mesh, peer, service);
   }
-  resolve(peer, service, now = utcSeconds()) {
-    const row = this.#row(peer, service);
+  #stored(peer, service, row, now) {
+    const name = rowId(peer, service);
     requireValue(
-      row && !row.revoked && row.envelope,
+      this.#grants.has(name) && row && !row.revoked && row.envelope,
       "Unannounced or revoked service",
     );
-    return Object.freeze({ ...this.#verify(JSON.parse(row.envelope), now) });
+    const cached = this.#verified.get(name);
+    if (
+      cached &&
+      cached.encoded === row.envelope &&
+      cached.env.descriptor.sequence === row.sequence
+    ) {
+      const d = cached.env.descriptor;
+      requireValue(
+        d.issuedAt <= now && now < d.expiresAt,
+        "Announcement expired or not yet valid",
+      );
+      return cached;
+    }
+    const env = JSON.parse(row.envelope);
+    const d = this.#verify(env, now);
+    requireValue(
+      d.peer === peer && d.service === service && d.sequence === row.sequence,
+      "Stored descriptor does not match its row",
+    );
+    // No mutable objects or arrays inside the descriptor. These are the exact
+    // bytes verified for this instance's immutable out-of-band enrollment.
+    Object.freeze(d);
+    Object.freeze(env);
+    const result = {
+      encoded: row.envelope,
+      env,
+      byteLength: Buffer.byteLength(JSON.stringify(env)),
+    };
+    this.#verified.set(name, result);
+    return result;
   }
-  listEnvelopes(now = utcSeconds()) {
+  resolve(peer, service, now = utcSeconds()) {
     seconds(now);
-    const rows = this.#db
-      .prepare(
-        `SELECT peer,service,envelope FROM mesh_services
-      WHERE mesh=? AND revoked=0 ORDER BY peer,service`,
-      )
-      .all(this.#mesh);
+    return this.#stored(peer, service, this.#row(peer, service), now).env
+      .descriptor;
+  }
+  listEnvelopes(now = utcSeconds(), maxBytes = Infinity) {
+    seconds(now);
+    requireValue(
+      maxBytes === Infinity ||
+        (Number.isSafeInteger(maxBytes) && maxBytes >= 0),
+      "Invalid catalog byte budget",
+    );
     const active = [];
-    for (const { peer, service, envelope } of rows) {
-      if (!this.#grants.has(rowId(peer, service))) continue;
-      const env = JSON.parse(envelope);
-      if (env.descriptor.issuedAt > now || env.descriptor.expiresAt <= now)
-        continue;
-      // Revalidate against today's static enrollment on every read.
+    let bytes = 2; // JSON array delimiters; the HTTP/MCP adapter budgets its own wrapper.
+    requireValue(bytes <= maxBytes, "Catalog too large");
+    for (const row of this.#scan.iterate(this.#mesh)) {
+      let entry;
       try {
-        this.#verify(env, now);
+        entry = this.#stored(row.peer, row.service, row, now);
       } catch {
         continue;
       }
-      active.push(env);
+      bytes += entry.byteLength + (active.length ? 1 : 0);
+      requireValue(bytes <= maxBytes, "Catalog too large");
+      active.push(entry.env);
     }
     return active;
   }

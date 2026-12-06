@@ -206,3 +206,77 @@ test("reject ambiguous enrollment before any peer advertisement can be accepted"
     /URL/,
   );
 });
+
+import { DatabaseSync } from "node:sqlite";
+test("verified cache checks database contents, time, current enrollment and revocation across connections", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rvm-verified-cache-")),
+    database = join(dir, "r.sqlite");
+  const a = pair(),
+    cfg = { mesh: "local-test", members: [member(a, [api, mcp])] };
+  const r = new ServiceRegistry(cfg, { database }),
+    writer = new ServiceRegistry(cfg, { database }),
+    raw = new DatabaseSync(database);
+  try {
+    const e = signDescriptor(d(api), a.privateKey),
+      other = signDescriptor(d(mcp), a.privateKey);
+    writer.accept(e, now);
+    writer.accept(other, now);
+    const snapshot = r.listEnvelopes(now);
+    assert.equal(snapshot.length, 2);
+    assert.throws(() => {
+      snapshot[0].descriptor.sequence = 400;
+    }, TypeError);
+    assert.throws(() => {
+      snapshot[0].signature = "garbage";
+    }, TypeError);
+    const budget = Buffer.byteLength(JSON.stringify(snapshot));
+    assert.deepEqual(r.listEnvelopes(now, budget), snapshot);
+    assert.throws(() => r.listEnvelopes(now, budget - 1), /too large/);
+    assert.deepEqual(r.list(now + 60), []);
+    assert.deepEqual(r.list(now - 1), []);
+    assert.deepEqual(r.list(now).length, 2);
+    const rawUpdate = raw.prepare(
+      "UPDATE mesh_services SET envelope=?,sequence=? WHERE peer='alice' AND service=?",
+    );
+    rawUpdate.run(JSON.stringify(other), 1, api.service);
+    assert.throws(() => r.resolve("alice", api.service, now), /row/); // Signed bytes for a different enrolled service.
+    assert.equal(r.listEnvelopes(now).length, 1);
+    rawUpdate.run(
+      JSON.stringify({
+        ...e,
+        descriptor: { ...e.descriptor, expiresAt: now + 59 },
+      }),
+      1,
+      api.service,
+    );
+    assert.throws(() => r.resolve("alice", api.service, now), /signature/);
+    rawUpdate.run(" ".repeat(9000) + JSON.stringify(e), 1, api.service);
+    assert.throws(() => r.resolve("alice", api.service, now)); // Oversized stored values discarded before JSON decoding.
+    rawUpdate.run(JSON.stringify(e), 2, api.service);
+    assert.throws(() => r.resolve("alice", api.service, now), /row/);
+    rawUpdate.run(JSON.stringify(e), 1, api.service);
+    const replacement = signDescriptor(d(api, { sequence: 2 }), a.privateKey);
+    writer.accept(replacement, now);
+    assert.equal(r.resolve("alice", api.service, now).sequence, 2);
+    const newIdentity = new ServiceRegistry(
+      { mesh: "local-test", members: [member(pair(), [api])] },
+      { database },
+    );
+    try {
+      assert.deepEqual(newIdentity.list(now), []);
+    } finally {
+      newIdentity.close();
+    }
+    writer.revoke("alice", api.service);
+    assert.throws(() => r.resolve("alice", api.service, now), /revoked/);
+    assert.deepEqual(
+      r.list(now).map((x) => x.service),
+      [mcp.service],
+    );
+  } finally {
+    raw.close();
+    writer.close();
+    r.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

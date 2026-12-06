@@ -12,8 +12,12 @@ const maxBytes = 262144;
 const schema = "rvm.mesh.services.v1";
 // Enrollment allows at most 256 members with 32 services each.
 const maxEntries = 256 * 32;
+const wrapperBytes = Buffer.byteLength(JSON.stringify({ schema, services: [] })) - 2;
 function catalog(registry) {
-  const entries = registry.listEnvelopes(now());
+  const entries = registry.listEnvelopes(
+    now(),
+    maxBytes - wrapperBytes,
+  );
   if (entries.length > maxEntries) throw Error("Catalog too large");
   const data = JSON.stringify({ schema, services: entries });
   if (Buffer.byteLength(data) > maxBytes) throw Error("Catalog too large");
