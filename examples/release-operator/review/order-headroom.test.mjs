@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { orderHeadroom, orderHeadroomHistory } from "./order-headroom.mjs";
+import { fixedOrderHoldout, orderHeadroom, orderHeadroomHistory } from "./order-headroom.mjs";
 
 function fixture(first, archiveOK, bootOK) {
   const order = first === "archive" ? ["archive", "boot"] : ["boot", "archive"];
@@ -63,4 +63,24 @@ test("hindsight can clear the target when neither fixed order improves the repla
   assert.deepEqual(result.fixedOrderDelayMs, {archiveFirst: 30, bootFirst: 30});
   assert.equal(result.minimumDelayMs, 20);
   assert.ok(result.maximumGainFraction > 0.25);
+});
+
+test("order learned from earlier receipts stays fixed across a reversal", () => {
+  const early = fixture("boot", false, true);
+  const late = fixture("boot", true, false);
+  late.receipts[0].id = "audit-10";
+  const compare = () => fixedOrderHoldout([early, early], [late]);
+  assert.deepEqual(compare(), {
+    model: "fixed-order-holdout-v1", selected: "archiveFirst",
+    trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
+    selectedDelayMs: 15, recordedDelayMs: 3, v1ModeledDelayMs: 5
+  });
+  assert.throws(() => fixedOrderHoldout([early], [early, late]), /follow/);
+  assert.throws(() => fixedOrderHoldout([late], [early]), /follow/);
+  early.receipts[0].evidence.archive.ok = true;
+  assert.equal(compare().selected, "archiveFirst");
+  early.receipts[0].evidence.boot.ok = false;
+  assert.equal(compare().selected, "bootFirst");
+  delete late.receipts[0].evidence.archive.elapsedMs;
+  assert.throws(compare, /paired/);
 });
