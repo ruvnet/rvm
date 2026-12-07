@@ -71,7 +71,7 @@ function replayReceipts(receipts) {
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
 // Defer only timing coverage so that overlapping snapshots report unique cases.
-export function replayHistory(snapshots) {
+export function replayHistoryWithReceipts(snapshots) {
   const byId = new Map();
   for (const snapshot of snapshots) {
     try {
@@ -89,7 +89,11 @@ export function replayHistory(snapshots) {
   }
   const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
   if (!receipts.length) throw Error("Expected at least one retained audit receipt");
-  return replayReceipts(receipts);
+  return {receipts, score: replayReceipts(receipts)};
+}
+
+export function replayHistory(snapshots) {
+  return replayHistoryWithReceipts(snapshots).score;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { orderHeadroom } from "./order-headroom.mjs";
+import { orderHeadroom, orderHeadroomHistory } from "./order-headroom.mjs";
 
 function fixture(first, archiveOK, bootOK) {
   const order = first === "archive" ? ["archive", "boot"] : ["boot", "archive"];
@@ -29,4 +29,24 @@ test("gain is pooled across receipts and undefined for zero total delay", () => 
   assert.equal(orderHeadroom(data).maximumGainFraction, null);
   delete data.receipts[1].evidence.boot.elapsedMs;
   assert.throws(() => orderHeadroom(data), /paired/);
+});
+
+test("overlapping snapshots cannot inflate headroom past the 25 percent target", () => {
+  const healthy = fixture("archive", true, true).receipts[0];
+  const failure = {...fixture("archive", false, false).receipts[0], id: "audit-2"};
+  const left = {schema: 1, receipts: [healthy, failure]};
+  const right = {schema: 1, receipts: [structuredClone(failure), {...healthy, id: "audit-3"}]};
+  const separate = [left, right].map(orderHeadroom);
+  const naive = 1 - separate.reduce((sum, x) => sum + x.minimumDelayMs, 0) /
+                    separate.reduce((sum, x) => sum + x.observedDelayMs, 0);
+  assert.ok(naive > 0.25);
+  const pooled = orderHeadroomHistory([right, left]);
+  assert.equal(pooled.cases, 3);
+  assert.equal(pooled.failingCases, 1);
+  assert.equal(pooled.maximumGainFraction, 1 - 33 / 42);
+  right.receipts[0].evidence.boot.elapsedMs = 4;
+  assert.throws(() => orderHeadroomHistory([left, right]), /Conflicting/);
+  right.receipts[0].evidence.boot.elapsedMs = 3;
+  delete healthy.evidence.boot.elapsedMs;
+  assert.throws(() => orderHeadroomHistory([left, right]), e => e.coverage.complete === 1);
 });
