@@ -76,14 +76,21 @@ export function replayHistory(snapshots) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  if (process.argv.length !== 3) throw Error("Usage: node observed-cost.mjs CHECKPOINT.json");
-  const input = readFileSync(process.argv[2]);
-  const inputSha256 = createHash("sha256").update(input).digest("hex");
+  const paths = process.argv.slice(2);
+  if (!paths.length) throw Error("Usage: node observed-cost.mjs CHECKPOINT.json [CHECKPOINT.json ...]");
+  const hashes = [];
+  const snapshots = paths.map(path => {
+    const bytes = readFileSync(path);
+    hashes.push(createHash("sha256").update(bytes).digest("hex"));
+    return JSON.parse(bytes);
+  });
+  const provenance = paths.length === 1 ? {inputSha256: hashes[0]} : {inputSha256s: hashes};
   try {
-    console.log(JSON.stringify({...replay(JSON.parse(input)), inputSha256}));
+    const result = snapshots.length === 1 ? replay(snapshots[0]) : replayHistory(snapshots);
+    console.log(JSON.stringify({...result, ...provenance}));
   } catch (error) {
     if (!error.coverage) throw error;
-    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, inputSha256}));
+    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, ...provenance}));
     process.exitCode = 1;
   }
 }
