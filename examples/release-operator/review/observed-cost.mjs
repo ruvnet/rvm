@@ -17,6 +17,7 @@ export function replay(checkpoint) {
 function replayReceipts(receipts) {
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = -1;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
+  const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);
@@ -43,9 +44,18 @@ function replayReceipts(receipts) {
     }
     if (Object.hasOwn(e, "passed") && e.passed !== (e.archive.ok && e.boot.ok))
       throw Error("Recorded verdict disagrees with diagnostic outcomes");
+    const [first, second] = e.order;
+    // Count actual outcomes even when the elapsed time for a check is missing.
+    if (e[first].ok) {
+      if (e[second].ok) outcomes.bothPassed++;
+      else outcomes.onlySecondFailed++;
+    } else if (e[second].ok) {
+      outcomes.onlyFirstFailed++;
+    } else {
+      outcomes.bothFailed++;
+    }
     if (!complete) continue;
     coverage.complete++;
-    const [first, second] = e.order;
     const fixed = { archive: 24, boot: 5 };
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
     v1ModeledDelayMs += fixed[first] + (e[first].ok ? fixed[second] : 0);
@@ -53,6 +63,7 @@ function replayReceipts(receipts) {
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    error.outcomes = outcomes;
     throw error;
   }
   return {model:"observed-cost-replay-v1", cases:receipts.length,
@@ -96,7 +107,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(JSON.stringify({...result, ...provenance}));
   } catch (error) {
     if (!error.coverage) throw error;
-    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, ...provenance}));
+    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, outcomes: error.outcomes, ...provenance}));
     process.exitCode = 1;
   }
 }

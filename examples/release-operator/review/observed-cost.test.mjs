@@ -95,3 +95,30 @@ test("incomplete history reports timing coverage across all rows without publish
   rows[3].evidence.boot.elapsedMs = -1;
   assert.throws(() => run(...rows), error => error.coverage === undefined && /paired/.test(error.message));
 });
+
+test("incomplete timing coverage identifies which outcomes could benefit from reordering", () => {
+  const rows = [];
+  for (const first of ["archive", "boot"]) {
+    for (const archiveOK of [false, true]) {
+      for (const bootOK of [false, true]) {
+        const row = receipt(first, archiveOK, bootOK);
+        row.id = "audit-" + rows.length;
+        delete row.evidence.archive.elapsedMs;
+        rows.push(row);
+      }
+    }
+  }
+  const bootFirst = receipt("boot", false, true);
+  bootFirst.id = "audit-8";
+  rows.push(bootFirst);
+  const snapshots = [rows.slice(0, 5), rows.slice(3)].map(receipts => ({schema: 1, receipts}));
+  assert.throws(() => replayHistory(snapshots), error => {
+    assert.deepEqual(error.outcomes, {
+      bothPassed: 2, onlyFirstFailed: 2, onlySecondFailed: 3, bothFailed: 2
+    });
+    assert.equal(error.coverage.total, 9);
+    assert.equal(error.coverage.complete, 1);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
