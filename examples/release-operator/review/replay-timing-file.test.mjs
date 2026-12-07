@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {replayTimingFile} from "./replay-timing-file.mjs";
+import {replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
 
 test("join full durations to exact checkpoint bytes and distinct audit IDs", () => {
   const receipt = id => ({id, mode: "audit", actualMoneyMovedCents: 0,
@@ -17,6 +17,17 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
   const score = run(rows);
   assert.equal(score.observedDelayMs, 10);
   assert.equal(score.v1ModeledDelayMs, 48);
+  const later = JSON.stringify({schema: 1, receipts: [receipt("audit-2"), receipt("audit-3")]});
+  const laterTimings = {...timings, checkpointSha256: createHash("sha256").update(later).digest("hex"),
+    rows: [pair("audit-2", 3), pair("audit-3", 11)]};
+  const pooled = () => replayTimingHistory([[bytes, JSON.stringify(timings)], [later, JSON.stringify(laterTimings)]]);
+  const history = pooled();
+  assert.equal(history.cases, 3);
+  assert.equal(history.observedDelayMs, 21);
+  assert.equal(history.v1ModeledDelayMs, 72);
+  assert.deepEqual(history.sources.map(s => s.checkpointSha256), [timings.checkpointSha256, laterTimings.checkpointSha256]);
+  laterTimings.rows[0].archiveElapsedMs++;
+  assert.throws(pooled, /Conflicting/);
   assert.throws(() => run(rows, bytes + "\n"), /digest/);
   assert.throws(() => run([rows[0], rows[0]]), /pair/);
   assert.throws(() => run([rows[0]]), /pair/);

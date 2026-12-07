@@ -3,11 +3,11 @@ import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-import {replay} from "./observed-cost.mjs";
+import {replay, replayHistory} from "./observed-cost.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
-export function replayTimingFile(checkpointBytes, timingBytes) {
+function joinTimingFile(checkpointBytes, timingBytes) {
   const checkpoint = JSON.parse(checkpointBytes);
   const timings = JSON.parse(timingBytes);
   const checkpointSha256 = digest(checkpointBytes);
@@ -31,11 +31,24 @@ export function replayTimingFile(checkpointBytes, timingBytes) {
       result.elapsedMs = duration;
     }
   }
-  return {...replay(checkpoint), checkpointSha256, timingsSha256: digest(timingBytes)};
+  return {checkpoint, source: {checkpointSha256, timingsSha256: digest(timingBytes)}};
+}
+
+export function replayTimingFile(checkpointBytes, timingBytes) {
+  const {checkpoint, source} = joinTimingFile(checkpointBytes, timingBytes);
+  return {...replay(checkpoint), ...source};
+}
+
+export function replayTimingHistory(pairs) {
+  const joined = pairs.map(([checkpoint, timings]) => joinTimingFile(checkpoint, timings));
+  return {...replayHistory(joined.map(row => row.checkpoint)), sources: joined.map(row => row.source)};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [checkpoint, timings, ...extra] = process.argv.slice(2);
-  if (!checkpoint || !timings || extra.length) throw Error("Expected CHECKPOINT.json TIMINGS.json");
-  console.log(JSON.stringify(replayTimingFile(readFileSync(checkpoint), readFileSync(timings))));
+  const paths = process.argv.slice(2);
+  if (!paths.length || paths.length % 2) throw Error("Expected pairs of CHECKPOINT.json TIMINGS.json");
+  const pairs = [];
+  for (let i = 0; i < paths.length; i += 2)
+    pairs.push([readFileSync(paths[i]), readFileSync(paths[i + 1])]);
+  console.log(JSON.stringify(pairs.length === 1 ? replayTimingFile(...pairs[0]) : replayTimingHistory(pairs)));
 }
