@@ -67,8 +67,24 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 };
   const first = selected === "archiveFirst" ? "archive" : "boot";
   let reorderedCases = 0;
-  for (const { evidence } of holdout.receipts) {
-    if (evidence.order[0] !== first) reorderedCases++;
+  const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
+  for (const { id, evidence } of holdout.receipts) {
+    const [recordedFirst, recordedSecond] = evidence.order;
+    if (recordedFirst !== first) {
+      reorderedCases++;
+      // A successful first check requires waiting for both. Only the time
+      // omitted by an early failure differs between the two reporting delays.
+      const extra = (evidence[recordedFirst].ok ? 0 : evidence[recordedSecond].elapsedMs)
+        - (evidence[first].ok ? 0 : evidence[recordedFirst].elapsedMs);
+      if (extra > 0) {
+        regressions.cases++;
+        regressions.totalExtraMs += extra;
+        if (extra > regressions.worstExtraMs) {
+          regressions.worstExtraMs = extra;
+          regressions.worstReceipt = id;
+        }
+      }
+    }
     if (evidence.archive.ok || evidence.boot.ok) continue;
     bothFailed.cases++;
     bothFailed.selectedDelayMs += evidence[first].elapsedMs;
@@ -81,7 +97,7 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
     ? (comparison.observedDelayMs - selectedDelayMs) / reorderedCases : null;
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
-    reorderedCases, breakEvenDeltaMsPerReorderedCase,
+    reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, holdoutCases: comparison.cases,
