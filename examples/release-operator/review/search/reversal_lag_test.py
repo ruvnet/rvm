@@ -1,6 +1,6 @@
 import unittest
 
-from reversal_lag import PRIORS, WIDTHS, limits
+from reversal_lag import PRIORS, WIDTHS, limits, shared_burst_cost
 
 
 def first_switch(width, prior, target):
@@ -17,6 +17,26 @@ def first_switch(width, prior, target):
 
 
 class ReversalTests(unittest.TestCase):
+    def test_short_bursts_against_rolling_history(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                for length in range(1, width + 1):
+                    history = [False] * width
+                    during = recovery = 0
+                    for index in range(length + width):
+                        shared = index < length
+                        archive_first = 5 * (prior + width) >= 24 * (prior + sum(history))
+                        if shared and archive_first:
+                            during += 19
+                        if not shared and not archive_first:
+                            recovery += 5
+                        history = history[1:] + [shared]
+                    self.assertEqual(shared_burst_cost(width, prior, length),
+                                     {"during": during, "recovery": recovery})
+        self.assertEqual(limits(16, 1)["shortest_shared_burst_switching_to_boot"], 3)
+        self.assertEqual(shared_burst_cost(16, 1, 2)["recovery"], 0)
+        self.assertEqual(shared_burst_cost(16, 1, 3)["recovery"], 70)
+
     def test_excess_delay_against_direct_v1_replay(self):
         costs = {"archive": 24, "boot": 5}
         for width in WIDTHS:

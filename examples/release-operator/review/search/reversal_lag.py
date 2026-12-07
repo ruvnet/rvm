@@ -12,6 +12,17 @@ WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
 
 
+def shared_burst_cost(width, prior, length):
+    """Excess modeled delay during a joint failure burst and one recovery window."""
+    if not 1 <= length <= width:
+        raise ValueError("burst length must be between one and the window width")
+    limit = (5 * width - 19 * prior) // 24
+    # If the burst crosses the threshold, its oldest failures remain in the
+    # window until width - length recovery observations have displaced the padding.
+    recovery_lag = 0 if length <= limit else min(width, width - limit)
+    return {"during": 19 * min(length, max(0, limit + 1)), "recovery": 5 * recovery_lag}
+
+
 def limits(width, prior):
     # For k archive-only outcomes following a boot-only window, v1 chooses
     # archive when 5*(prior+k) >= 24*(prior+width-k). Ties favor archive.
@@ -36,10 +47,9 @@ def limits(width, prior):
         # Archive fails throughout. After an archive-only window, boot also
         # fails for one window, then recovers for one window. Decisions use
         # the history before the current incident.
-        "shared_burst_excess_ms": {
-            "during": (24 - 5) * max(0, shared_limit + 1),
-            "recovery": 5 * min(width, width - shared_limit),
-        },
+        "shared_burst_excess_ms": shared_burst_cost(width, prior, width),
+        # None means boot was already first before the burst.
+        "shortest_shared_burst_switching_to_boot": shared_limit + 1 if shared_limit >= 0 else None,
         "max_shared_failures_for_archive_first": shared_limit if shared_limit >= 0 else None,
     }
 
