@@ -98,19 +98,28 @@ function uniqueReceipts(snapshots) {
   return receipts;
 }
 
-// Presence only. A missing receipt leaves the outcome of that slot unknown.
+// Count only the order actually executed. Missing slots have no observed order.
 export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   if (!Number.isSafeInteger(firstSlot) || !Number.isSafeInteger(lastSlot) ||
       firstSlot < 0 || lastSlot < firstSlot || lastSlot - firstSlot >= 360)
     throw Error("Expected a window of 1 to 360 audit slots");
-  const present = new Set(uniqueReceipts(snapshots).map(row => Number(row.id.slice(6))));
+  const bySlot = new Map(uniqueReceipts(snapshots).map(row => [Number(row.id.slice(6)), row.evidence]));
+  const byFirstCheck = {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
   for (let offset = 0; offset < expected; offset++) {
     const slot = firstSlot + offset;
-    if (!present.has(slot)) missingSlots.push(slot);
+    const evidence = bySlot.get(slot);
+    if (!evidence) {
+      missingSlots.push(slot);
+      continue;
+    }
+    const group = byFirstCheck[evidence.order[0]];
+    group.recorded++;
+    if (Object.hasOwn(evidence.archive, "elapsedMs") && Object.hasOwn(evidence.boot, "elapsedMs"))
+      group.timed++;
   }
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, byFirstCheck};
 }
 
 export function replayHistoryWithReceipts(snapshots) {

@@ -7,10 +7,23 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
   delete rows[1].evidence.archive.elapsedMs;
   const history = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
   assert.deepEqual(receiptWindowCoverage(history, 2, 6), {
-    firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6]
+    firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
+    byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
   });
   assert.throws(() => receiptWindowCoverage(history, 0, 360), /window/);
   assert.throws(() => replayHistory(history), /paired/);
+});
+test("timing coverage follows the executed order across overlapping snapshots", () => {
+  const rows = ["archive", "archive", "boot", "boot"].map((first, slot) =>
+    ({...receipt(first, true, true), id: "audit-" + slot}));
+  rows[1].evidence.archive.elapsedMs = 0;
+  delete rows[2].evidence.boot.elapsedMs;
+  rows[2].evidence.boot.bootMs = 1200;
+  const snapshots = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const result = receiptWindowCoverage(snapshots, 1, 3);
+  assert.deepEqual(result.byFirstCheck, {archive: {recorded: 1, timed: 1}, boot: {recorded: 2, timed: 1}});
+  assert.equal(result.recorded, 3);
+  assert.throws(() => replayHistory(snapshots), /paired/);
 });
 test("a rolling history can span the full 90 day trial", () => {
   const rows = Array.from({length: 361}, (_, i) => ({
