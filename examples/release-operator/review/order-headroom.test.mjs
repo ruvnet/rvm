@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fixedOrderHoldout, orderHeadroom, orderHeadroomHistory } from "./order-headroom.mjs";
+import { fixedOrderHoldout, freezeFixedOrder, orderHeadroom, orderHeadroomHistory } from "./order-headroom.mjs";
 
 function fixture(first, archiveOK, bootOK) {
   const order = first === "archive" ? ["archive", "boot"] : ["boot", "archive"];
@@ -100,4 +100,19 @@ test("distinct holdout timings with equal totals have distinct input digests", (
   assert.notEqual(after.holdoutInputsSha256, before.holdoutInputsSha256);
   assert.equal(after.recordedDelayMs, before.recordedDelayMs);
   assert.equal(after.selectedDelayMs, before.selectedDelayMs);
+});
+
+test("a saved training freeze detects input substitution before reading the holdout", () => {
+  const training = fixture("archive", true, true);
+  const saved = JSON.parse(JSON.stringify(freezeFixedOrder([training])));
+  assert.equal(saved.selected, "archiveFirst"); // Both fixed orders take 15 ms.
+  const later = fixture("boot", true, false);
+  later.receipts[0].id = "audit-2";
+  assert.deepEqual(fixedOrderHoldout([training], [later], saved), fixedOrderHoldout([training], [later]));
+  const unread = new Proxy([], {get() { throw Error("holdout accessed"); }});
+  assert.throws(() => fixedOrderHoldout([training], unread, {...saved, selected: "bootFirst"}), /expected freeze/);
+  training.receipts[0].evidence.archive.elapsedMs++;
+  training.receipts[0].evidence.boot.elapsedMs--;
+  assert.equal(freezeFixedOrder([training]).selected, saved.selected);
+  assert.throws(() => fixedOrderHoldout([training], unread, saved), /expected freeze/);
 });

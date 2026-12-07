@@ -1,6 +1,7 @@
 // Sensitivity analysis only. Reordering assumes each check retains its recorded
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { replayHistoryWithReceipts } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
@@ -38,25 +39,35 @@ function inputsSha256(receipts) {
   return createHash("sha256").update(JSON.stringify(["fixed-order-inputs-v1", rows])).digest("hex");
 }
 
-// Retrospective comparison with fixed durations. Choose on the earlier set only;
-// a tie retains archive first. The caller supplies the time split.
-export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots) {
+// This descriptor can be recorded before any holdout receipts exist.
+export function freezeFixedOrder(trainingSnapshots) {
   const training = replayHistoryWithReceipts(trainingSnapshots);
   const trainingDelay = summarize(training).fixedOrderDelayMs;
   const selected = trainingDelay.archiveFirst <= trainingDelay.bootFirst ? "archiveFirst" : "bootFirst";
+  return Object.freeze({
+    model: "fixed-order-freeze-v1", selected,
+    trainingEnd: training.receipts.at(-1).id, trainingCases: training.receipts.length,
+    trainingInputsSha256: inputsSha256(training.receipts)
+  });
+}
+
+export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedFreeze) {
+  const frozen = freezeFixedOrder(trainingSnapshots);
+  if (expectedFreeze !== undefined && !isDeepStrictEqual(expectedFreeze, frozen))
+    throw Error("Training inputs or order differ from the expected freeze");
+  const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
   const holdout = replayHistoryWithReceipts(holdoutSnapshots);
-  const trainingEnd = training.receipts.at(-1).id;
   const holdoutStart = holdout.receipts[0].id;
   if (Number(trainingEnd.slice(6)) >= Number(holdoutStart.slice(6)))
     throw Error("Holdout slots must follow all training slots");
-  if (training.receipts.length + holdout.receipts.length > 360)
+  if (trainingCases + holdout.receipts.length > 360)
     throw Error("Expected at most 360 unique receipts");
   const comparison = summarize(holdout);
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart,
-    trainingInputsSha256: inputsSha256(training.receipts),
+    trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
-    trainingCases: training.receipts.length, holdoutCases: comparison.cases,
+    trainingCases, holdoutCases: comparison.cases,
     selectedDelayMs: comparison.fixedOrderDelayMs[selected],
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs
   };
