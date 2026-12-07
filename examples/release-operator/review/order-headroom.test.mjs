@@ -15,6 +15,7 @@ test("the bound equals exhaustive two-order replay for every outcome", () => {
     for (const first of ["archive", "boot"]) {
       const result = orderHeadroom(fixture(first, a, b));
       assert.equal(result.observedDelayMs, first === "archive" ? archiveFirst : bootFirst);
+      assert.deepEqual(result.fixedOrderDelayMs, {archiveFirst, bootFirst});
       assert.equal(result.minimumDelayMs, Math.min(archiveFirst, bootFirst));
       assert.equal(result.failingCases, Number(!a || !b));
     }
@@ -49,4 +50,17 @@ test("overlapping snapshots cannot inflate headroom past the 25 percent target",
   right.receipts[0].evidence.boot.elapsedMs = 3;
   delete healthy.evidence.boot.elapsedMs;
   assert.throws(() => orderHeadroomHistory([left, right]), e => e.coverage.complete === 1);
+});
+
+test("hindsight can clear the target when neither fixed order improves the replay", () => {
+  const data = fixture("archive", false, true);
+  data.receipts.push({...fixture("archive", true, false).receipts[0], id: "audit-2"});
+  for (const {evidence} of data.receipts) {
+    evidence.archive.elapsedMs = evidence.boot.elapsedMs = 10;
+  }
+  const result = orderHeadroom(data);
+  assert.equal(result.observedDelayMs, 30);
+  assert.deepEqual(result.fixedOrderDelayMs, {archiveFirst: 30, bootFirst: 30});
+  assert.equal(result.minimumDelayMs, 20);
+  assert.ok(result.maximumGainFraction > 0.25);
 });
