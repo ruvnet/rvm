@@ -77,6 +77,16 @@ function receipt(first, archiveOK, bootOK) {
     archive:{ok:archiveOK,elapsedMs:13.25},boot:{ok:bootOK,elapsedMs:45.75}}};
 }
 const run = (...receipts) => replay({schema:1,receipts});
+test("an unsupported receipt version cannot enter a v1 replay through a valid checkpoint", () => {
+  const row = receipt("archive", false, true);
+  const score = run(row);
+  assert.deepEqual(run({...row, version: 1}), score);
+  for (const version of [2, "1", null]) {
+    const snapshot = {schema: 1, receipts: [{...row, version}]};
+    assert.throws(() => replay(snapshot), /receipt version/);
+    assert.throws(() => replayHistory([snapshot]), /receipt version/);
+  }
+});
 test("only canonical string receipt IDs contribute to replay", () => {
   const row = receipt("archive", true, true);
   for (const id of [["audit-1"], [["audit-1"]], null, 1, "audit-01", "audit-9007199254740992"]) {
