@@ -20,6 +20,7 @@ class ReversalTests(unittest.TestCase):
     def test_short_bursts_against_rolling_history(self):
         for width in WIDTHS:
             for prior in PRIORS:
+                winning_lengths = []
                 for length in range(1, width + 1):
                     history = [False] * width
                     during = recovery = 0
@@ -33,6 +34,11 @@ class ReversalTests(unittest.TestCase):
                         history = history[1:] + [shared]
                     self.assertEqual(shared_burst_cost(width, prior, length),
                                      {"during": during, "recovery": recovery})
+                    if during + recovery < 19 * length:
+                        winning_lengths.append(length)
+                crossover = limits(width, prior)["shortest_burst_beating_fixed_archive_first"]
+                self.assertEqual(winning_lengths, [] if crossover is None else list(range(crossover, width + 1)))
+        self.assertEqual(limits(16, 1)["shortest_burst_beating_fixed_archive_first"], 7)
         self.assertEqual(limits(16, 1)["shortest_shared_burst_switching_to_boot"], 3)
         self.assertEqual(shared_burst_cost(16, 1, 2)["recovery"], 0)
         self.assertEqual(shared_burst_cost(16, 1, 3)["recovery"], 70)

@@ -32,6 +32,11 @@ def limits(width, prior):
     # Every observation contains an archive failure. If k also contain boot
     # failures, archive remains first while 5*(prior+width) >= 24*(prior+k).
     shared_limit = (5 * width - 19 * prior) // 24
+    full_burst = shared_burst_cost(width, prior, width)
+    # Keeping archive first costs 19 extra ms per joint failure and zero on
+    # recovery. Before a switch the rules tie. Once switched, the adaptive
+    # rule's total excess is constant through bursts up to one full window.
+    first_win = (full_burst["during"] + full_burst["recovery"]) // 19 + 1
     return {
         "width": width,
         "prior": prior,
@@ -47,7 +52,8 @@ def limits(width, prior):
         # Archive fails throughout. After an archive-only window, boot also
         # fails for one window, then recovers for one window. Decisions use
         # the history before the current incident.
-        "shared_burst_excess_ms": shared_burst_cost(width, prior, width),
+        "shared_burst_excess_ms": full_burst,
+        "shortest_burst_beating_fixed_archive_first": first_win if first_win <= width else None,
         # None means boot was already first before the burst.
         "shortest_shared_burst_switching_to_boot": shared_limit + 1 if shared_limit >= 0 else None,
         "max_shared_failures_for_archive_first": shared_limit if shared_limit >= 0 else None,
