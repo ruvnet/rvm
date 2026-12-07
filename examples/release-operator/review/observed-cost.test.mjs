@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {replay, replayHistory} from "./observed-cost.mjs";
+import {receiptWindowCoverage, replay, replayHistory} from "./observed-cost.mjs";
+
+test("a declared audit window exposes absent leading and trailing slots", () => {
+  const rows = [1, 3, 5, 8].map(slot => ({...receipt("boot", true, true), id: "audit-" + slot}));
+  delete rows[1].evidence.archive.elapsedMs;
+  const history = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  assert.deepEqual(receiptWindowCoverage(history, 2, 6), {
+    firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6]
+  });
+  assert.throws(() => receiptWindowCoverage(history, 0, 360), /window/);
+  assert.throws(() => replayHistory(history), /paired/);
+});
 test("a rolling history can span the full 90 day trial", () => {
   const rows = Array.from({length: 361}, (_, i) => ({
     ...receipt("archive", false, true), id: "audit-" + i

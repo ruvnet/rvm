@@ -77,7 +77,7 @@ function replayReceipts(receipts) {
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
 // Defer only timing coverage so that overlapping snapshots report unique cases.
-export function replayHistoryWithReceipts(snapshots) {
+function uniqueReceipts(snapshots) {
   const byId = new Map();
   for (const snapshot of snapshots) {
     try {
@@ -95,6 +95,26 @@ export function replayHistoryWithReceipts(snapshots) {
   }
   const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
   if (!receipts.length) throw Error("Expected at least one retained audit receipt");
+  return receipts;
+}
+
+// Presence only. A missing receipt leaves the outcome of that slot unknown.
+export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
+  if (!Number.isSafeInteger(firstSlot) || !Number.isSafeInteger(lastSlot) ||
+      firstSlot < 0 || lastSlot < firstSlot || lastSlot - firstSlot >= 360)
+    throw Error("Expected a window of 1 to 360 audit slots");
+  const present = new Set(uniqueReceipts(snapshots).map(row => Number(row.id.slice(6))));
+  const expected = lastSlot - firstSlot + 1;
+  const missingSlots = [];
+  for (let offset = 0; offset < expected; offset++) {
+    const slot = firstSlot + offset;
+    if (!present.has(slot)) missingSlots.push(slot);
+  }
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots};
+}
+
+export function replayHistoryWithReceipts(snapshots) {
+  const receipts = uniqueReceipts(snapshots);
   return {receipts, score: replayReceipts(receipts)};
 }
 
