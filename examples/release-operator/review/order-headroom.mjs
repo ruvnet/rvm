@@ -67,14 +67,16 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 };
   const first = selected === "archiveFirst" ? "archive" : "boot";
   let reorderedCases = 0;
+  const savings = [];
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
   for (const { id, evidence } of holdout.receipts) {
     const [recordedFirst, recordedSecond] = evidence.order;
+    let extra = 0;
     if (recordedFirst !== first) {
       reorderedCases++;
       // A successful first check requires waiting for both. Only the time
       // omitted by an early failure differs between the two reporting delays.
-      const extra = (evidence[recordedFirst].ok ? 0 : evidence[recordedSecond].elapsedMs)
+      extra = (evidence[recordedFirst].ok ? 0 : evidence[recordedSecond].elapsedMs)
         - (evidence[first].ok ? 0 : evidence[recordedFirst].elapsedMs);
       if (extra > 0) {
         regressions.cases++;
@@ -85,19 +87,27 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
         }
       }
     }
+    savings.push(-extra);
     if (evidence.archive.ok || evidence.boot.ok) continue;
     bothFailed.cases++;
     bothFailed.selectedDelayMs += evidence[first].elapsedMs;
     bothFailed.recordedDelayMs += evidence[evidence.order[0]].elapsedMs;
   }
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
+  // Removing the largest saving gives the smallest remaining total saving.
+  // Use the first chronological receipt on ties. A singleton has no holdout left.
+  const omitted = savings.indexOf(Math.max(...savings));
+  const worstLeaveOneOut = savings.length > 1 ? {
+    omittedReceipt: holdout.receipts[omitted].id,
+    remainingSavedMs: savings.reduce((sum, value, i) => i === omitted ? sum : sum + value, 0)
+  } : null;
   // Signed uniform change to reporting delay per reordered case that makes the
   // pooled replay tie the recorded order. An unchanged case has no such penalty.
   const breakEvenDeltaMsPerReorderedCase = reorderedCases
     ? (comparison.observedDelayMs - selectedDelayMs) / reorderedCases : null;
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
-    reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions,
+    reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, holdoutCases: comparison.cases,

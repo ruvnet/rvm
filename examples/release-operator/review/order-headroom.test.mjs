@@ -73,6 +73,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
     reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
+    worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
     bothFailed: { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 },
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
@@ -130,6 +131,11 @@ test("an overall improvement can conceal slower reporting when both checks fail"
   ]};
   const score = fixedOrderHoldout([training], [holdout, holdout]);
   assert.equal(score.recordedDelayMs, 45);
+  assert.deepEqual(score.worstLeaveOneOut, {omittedReceipt: "audit-3", remainingSavedMs: -9});
+  for (const row of holdout.receipts) {
+    const single = fixedOrderHoldout([training], [{schema: 1, receipts: [row]}]);
+    assert.ok(single.recordedDelayMs - single.selectedDelayMs >= score.worstLeaveOneOut.remainingSavedMs);
+  }
   assert.equal(score.selectedDelayMs, 24);
   assert.deepEqual(score.bothFailed, {cases: 1, selectedDelayMs: 12, recordedDelayMs: 3});
   assert.deepEqual(score.regressions, {cases: 1, totalExtraMs: 9, worstExtraMs: 9, worstReceipt: "audit-2"});
