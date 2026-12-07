@@ -43,6 +43,29 @@ class ReversalTests(unittest.TestCase):
                     self.assertEqual(row["archive_after_boot"], first_switch(width, prior, "archive"))
                     self.assertEqual(row["boot_after_archive"], first_switch(width, prior, "boot"))
 
+    def test_shared_burst_and_recovery_against_rolling_history(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                # Archive fails throughout. Boot joins for one window, then recovers.
+                history = [False] * width
+                excess = []
+                for boot_fails in (True, False):
+                    penalty = 0
+                    for _ in range(width):
+                        archive_first = 5 * (prior + width) >= 24 * (prior + sum(history))
+                        first, second = ((24, True), (5, boot_fails))
+                        if not archive_first:
+                            first, second = second, first
+                        delay = first[0] if first[1] else first[0] + second[0]
+                        penalty += delay - (5 if boot_fails else 24)
+                        history = history[1:] + [boot_fails]
+                    excess.append(penalty)
+                with self.subTest(width=width, prior=prior):
+                    report = limits(width, prior)["shared_burst_excess_ms"]
+                    self.assertEqual(excess, [report["during"], report["recovery"]])
+        self.assertEqual(limits(16, 1)["shared_burst_excess_ms"],
+                         {"during": 57, "recovery": 70})
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))

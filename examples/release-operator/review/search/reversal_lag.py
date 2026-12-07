@@ -33,6 +33,13 @@ def limits(width, prior):
             "archive_after_boot": 5 * min(width, archive_lag),
             "boot_after_archive": 24 * boot_lag,
         },
+        # Archive fails throughout. After an archive-only window, boot also
+        # fails for one window, then recovers for one window. Decisions use
+        # the history before the current incident.
+        "shared_burst_excess_ms": {
+            "during": (24 - 5) * max(0, shared_limit + 1),
+            "recovery": 5 * min(width, width - shared_limit),
+        },
         "max_shared_failures_for_archive_first": shared_limit if shared_limit >= 0 else None,
     }
 
