@@ -17,12 +17,16 @@ export function replay(checkpoint) {
 function replayReceipts(receipts) {
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = -1;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
+  const missingSlotRanges = [];
   const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);
     if (!Number.isSafeInteger(slot) || slot <= previous || receipt.mode !== "audit" ||
         receipt.actualMoneyMovedCents !== 0) throw Error("Invalid audit sequence");
+    // Bound coverage to the first and last retained slots. A gap has no known outcome.
+    if (previous >= 0 && slot - previous > 1)
+      missingSlotRanges.push({first: previous + 1, last: slot - 1});
     previous = slot;
     const e = receipt.evidence;
     const order = JSON.stringify(e?.order);
@@ -64,10 +68,11 @@ function replayReceipts(receipts) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
     error.outcomes = outcomes;
+    if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
   }
   return {model:"observed-cost-replay-v1", cases:receipts.length,
-    observedDelayMs, v1ModeledDelayMs};
+    observedDelayMs, v1ModeledDelayMs, ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
 // Defer only timing coverage so that overlapping snapshots report unique cases.
@@ -111,7 +116,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(JSON.stringify({...result, ...provenance}));
   } catch (error) {
     if (!error.coverage) throw error;
-    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, outcomes: error.outcomes, ...provenance}));
+    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, outcomes: error.outcomes,
+      missingSlotRanges: error.missingSlotRanges, ...provenance}));
     process.exitCode = 1;
   }
 }

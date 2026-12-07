@@ -122,3 +122,22 @@ test("incomplete timing coverage identifies which outcomes could benefit from re
     return true;
   });
 });
+
+test("gaps in retained slots are separate from missing check durations", () => {
+  const row = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const snapshot = (...receipts) => ({schema: 1, receipts});
+  const first = snapshot(row(10), row(13));
+  const last = snapshot(row(12), row(13), row(Number.MAX_SAFE_INTEGER));
+  const gaps = [{first: 11, last: 11}, {first: 14, last: Number.MAX_SAFE_INTEGER - 1}];
+  const score = replayHistory([last, first]);
+  assert.equal(score.cases, 4);
+  assert.deepEqual(score.missingSlotRanges, gaps);
+  delete first.receipts[0].evidence.boot.elapsedMs;
+  assert.throws(() => replayHistory([first, last]), error => {
+    assert.deepEqual(error.missingSlotRanges, gaps);
+    assert.equal(error.coverage.total, 4);
+    assert.equal(error.coverage.missingBoot, 1);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
