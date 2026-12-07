@@ -11,9 +11,13 @@ export function replay(checkpoint) {
   if (checkpoint?.schema !== 1 || !Array.isArray(checkpoint.receipts) ||
       !checkpoint.receipts.length || checkpoint.receipts.length > 64)
     throw Error("Expected 1 to 64 retained audit receipts");
+  return replayReceipts(checkpoint.receipts);
+}
+
+function replayReceipts(receipts) {
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = -1;
-  const coverage = { total: checkpoint.receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
-  for (const receipt of checkpoint.receipts) {
+  const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
+  for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);
     if (!Number.isSafeInteger(slot) || slot <= previous || receipt.mode !== "audit" ||
@@ -51,7 +55,7 @@ export function replay(checkpoint) {
     error.coverage = coverage;
     throw error;
   }
-  return {model:"observed-cost-replay-v1", cases:checkpoint.receipts.length,
+  return {model:"observed-cost-replay-v1", cases:receipts.length,
     observedDelayMs, v1ModeledDelayMs};
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
@@ -68,11 +72,13 @@ export function replayHistory(snapshots) {
       if (byId.has(receipt.id) && !isDeepStrictEqual(byId.get(receipt.id), receipt))
         throw Error("Conflicting copies of receipt " + receipt.id);
       byId.set(receipt.id, receipt);
-      if (byId.size > 64) throw Error("Expected at most 64 unique receipts");
+      // Four six-hour audit slots per day across the 90-day continuity trial.
+      if (byId.size > 360) throw Error("Expected at most 360 unique receipts");
     }
   }
   const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
-  return replay({schema: 1, receipts});
+  if (!receipts.length) throw Error("Expected at least one retained audit receipt");
+  return replayReceipts(receipts);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

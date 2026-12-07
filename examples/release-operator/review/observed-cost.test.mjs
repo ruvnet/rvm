@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {replay, replayHistory} from "./observed-cost.mjs";
+test("a rolling history can span the full 90 day trial", () => {
+  const rows = Array.from({length: 361}, (_, i) => ({
+    ...receipt("archive", false, true), id: "audit-" + i
+  }));
+  const snapshot = receipts => ({schema: 1, receipts});
+  const history = [];
+  for (let start = 0; start < 360; start += 60)
+    history.push(snapshot(rows.slice(start, Math.min(start + 64, 360))));
+  assert.throws(() => replay(snapshot(rows.slice(0, 65))), /64/);
+  assert.deepEqual(replayHistory(history), {
+    model: "observed-cost-replay-v1", cases: 360,
+    observedDelayMs: 360 * 13.25, v1ModeledDelayMs: 360 * 24
+  });
+  assert.throws(() => replayHistory([...history, snapshot(rows.slice(360))]), /360/);
+  delete rows[359].evidence.boot.elapsedMs;
+  assert.throws(() => replayHistory(history), e => e.coverage?.total === 360 && e.coverage.complete === 359);
+});
 test("overlapping snapshots count identical receipts once and reject conflicts", () => {
   const a = receipt("archive", true, false);
   const b = {...receipt("boot", false, true), id: "audit-10"};
