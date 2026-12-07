@@ -66,18 +66,26 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   // When both checks fail, the first completed check determines reporting delay.
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 };
   const first = selected === "archiveFirst" ? "archive" : "boot";
+  let reorderedCases = 0;
   for (const { evidence } of holdout.receipts) {
+    if (evidence.order[0] !== first) reorderedCases++;
     if (evidence.archive.ok || evidence.boot.ok) continue;
     bothFailed.cases++;
     bothFailed.selectedDelayMs += evidence[first].elapsedMs;
     bothFailed.recordedDelayMs += evidence[evidence.order[0]].elapsedMs;
   }
+  const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
+  // Signed uniform change to reporting delay per reordered case that makes the
+  // pooled replay tie the recorded order. An unchanged case has no such penalty.
+  const breakEvenDeltaMsPerReorderedCase = reorderedCases
+    ? (comparison.observedDelayMs - selectedDelayMs) / reorderedCases : null;
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
+    reorderedCases, breakEvenDeltaMsPerReorderedCase,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, holdoutCases: comparison.cases,
-    selectedDelayMs: comparison.fixedOrderDelayMs[selected],
+    selectedDelayMs,
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs
   };
 }

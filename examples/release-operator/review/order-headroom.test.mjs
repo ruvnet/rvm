@@ -72,6 +72,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   const compare = () => fixedOrderHoldout([early, early], [late]);
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
+    reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
     bothFailed: { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 },
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
     trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
@@ -130,4 +131,19 @@ test("an overall improvement can conceal slower reporting when both checks fail"
   assert.equal(score.recordedDelayMs, 45);
   assert.equal(score.selectedDelayMs, 24);
   assert.deepEqual(score.bothFailed, {cases: 1, selectedDelayMs: 12, recordedDelayMs: 3});
+});
+
+test("break-even sensitivity counts only cases whose order changes", () => {
+  const training = fixture("archive", false, true);
+  const holdout = fixture("boot", false, true);
+  holdout.receipts[0].id = "audit-2";
+  holdout.receipts.push({...training.receipts[0], id: "audit-3"});
+  const score = fixedOrderHoldout([training], [holdout, holdout]);
+  assert.equal(score.reorderedCases, 1);
+  assert.equal(score.breakEvenDeltaMsPerReorderedCase, 3);
+  assert.equal(score.selectedDelayMs + 3 * score.reorderedCases, score.recordedDelayMs);
+  holdout.receipts.shift();
+  const unchanged = fixedOrderHoldout([training], [holdout]);
+  assert.equal(unchanged.reorderedCases, 0);
+  assert.equal(unchanged.breakEvenDeltaMsPerReorderedCase, null);
 });
