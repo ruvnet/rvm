@@ -72,6 +72,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   const compare = () => fixedOrderHoldout([early, early], [late]);
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
+    bothFailed: { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 },
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
     trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
     holdoutInputsSha256: "6727317addaf46a8a9142e01915ab5982a9eeb7ec89539a89ab6cbe9c8d88d49",
@@ -115,4 +116,18 @@ test("a saved training freeze detects input substitution before reading the hold
   training.receipts[0].evidence.boot.elapsedMs--;
   assert.equal(freezeFixedOrder([training]).selected, saved.selected);
   assert.throws(() => fixedOrderHoldout([training], unread, saved), /expected freeze/);
+});
+
+test("an overall improvement can conceal slower reporting when both checks fail", () => {
+  const training = fixture("boot", false, true);
+  const failed = fixture("boot", false, false).receipts[0];
+  const archiveOnly = fixture("boot", false, true).receipts[0];
+  archiveOnly.evidence.boot.elapsedMs = 30;
+  const holdout = {schema: 1, receipts: [
+    {...failed, id: "audit-2"}, {...archiveOnly, id: "audit-3"}
+  ]};
+  const score = fixedOrderHoldout([training], [holdout, holdout]);
+  assert.equal(score.recordedDelayMs, 45);
+  assert.equal(score.selectedDelayMs, 24);
+  assert.deepEqual(score.bothFailed, {cases: 1, selectedDelayMs: 12, recordedDelayMs: 3});
 });

@@ -63,8 +63,17 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   if (trainingCases + holdout.receipts.length > 360)
     throw Error("Expected at most 360 unique receipts");
   const comparison = summarize(holdout);
+  // When both checks fail, the first completed check determines reporting delay.
+  const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 };
+  const first = selected === "archiveFirst" ? "archive" : "boot";
+  for (const { evidence } of holdout.receipts) {
+    if (evidence.archive.ok || evidence.boot.ok) continue;
+    bothFailed.cases++;
+    bothFailed.selectedDelayMs += evidence[first].elapsedMs;
+    bothFailed.recordedDelayMs += evidence[evidence.order[0]].elapsedMs;
+  }
   return {
-    model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart,
+    model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, holdoutCases: comparison.cases,
