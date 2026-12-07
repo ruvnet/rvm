@@ -1,0 +1,25 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {replayTimingFile} from "./replay-timing-file.mjs";
+
+test("join full durations to exact checkpoint bytes and distinct audit IDs", () => {
+  const receipt = id => ({id, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true, bootMs: 1}}});
+  const receipts = [receipt("audit-1"), receipt("audit-2")];
+  receipts[0].evidence.archive.elapsedMs = 7;
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const pair = (id, archiveElapsedMs) => ({id, archiveElapsedMs, bootElapsedMs: 13});
+  const rows = [pair("audit-2", 3), pair("audit-1", 7)];
+  const timings = {model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows};
+  const run = (pairs, input = bytes) => replayTimingFile(input, JSON.stringify({...timings, rows: pairs}));
+  const score = run(rows);
+  assert.equal(score.observedDelayMs, 10);
+  assert.equal(score.v1ModeledDelayMs, 48);
+  assert.throws(() => run(rows, bytes + "\n"), /digest/);
+  assert.throws(() => run([rows[0], rows[0]]), /pair/);
+  assert.throws(() => run([rows[0]]), /pair/);
+  assert.throws(() => run([rows[0], pair("audit-1", 8)]), /conflicts/);
+  assert.throws(() => run([rows[0], {id: "audit-1", archiveElapsedMs: 7, bootMs: 1}]), /duration/);
+});
