@@ -73,6 +73,8 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
+    trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
+    holdoutInputsSha256: "6727317addaf46a8a9142e01915ab5982a9eeb7ec89539a89ab6cbe9c8d88d49",
     selectedDelayMs: 15, recordedDelayMs: 3, v1ModeledDelayMs: 5
   });
   assert.throws(() => fixedOrderHoldout([early], [early, late]), /follow/);
@@ -83,4 +85,19 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   assert.equal(compare().selected, "bootFirst");
   delete late.receipts[0].evidence.archive.elapsedMs;
   assert.throws(compare, /paired/);
+});
+
+test("distinct holdout timings with equal totals have distinct input digests", () => {
+  const training = fixture("boot", false, true);
+  const holdout = fixture("archive", true, true);
+  holdout.receipts[0].id = "audit-2";
+  const before = fixedOrderHoldout([training], [holdout]);
+  assert.deepEqual(fixedOrderHoldout([training, training], [holdout, holdout]), before);
+  holdout.receipts[0].evidence.archive.elapsedMs++;
+  holdout.receipts[0].evidence.boot.elapsedMs--;
+  const after = fixedOrderHoldout([training], [holdout]);
+  assert.equal(after.trainingInputsSha256, before.trainingInputsSha256);
+  assert.notEqual(after.holdoutInputsSha256, before.holdoutInputsSha256);
+  assert.equal(after.recordedDelayMs, before.recordedDelayMs);
+  assert.equal(after.selectedDelayMs, before.selectedDelayMs);
 });

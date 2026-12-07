@@ -1,5 +1,6 @@
 // Sensitivity analysis only. Reordering assumes each check retains its recorded
 // duration and outcome in either position. Only one order was actually observed.
+import { createHash } from "node:crypto";
 import { replayHistoryWithReceipts } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
@@ -30,6 +31,13 @@ function summarize({ receipts, score }) {
   };
 }
 
+// Bind the inputs used for scoring in canonical slot order after deduplication.
+function inputsSha256(receipts) {
+  const rows = receipts.map(({id, evidence: {order, archive, boot}}) =>
+    [id, order[0], archive.ok, archive.elapsedMs, boot.ok, boot.elapsedMs]);
+  return createHash("sha256").update(JSON.stringify(["fixed-order-inputs-v1", rows])).digest("hex");
+}
+
 // Retrospective comparison with fixed durations. Choose on the earlier set only;
 // a tie retains archive first. The caller supplies the time split.
 export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots) {
@@ -46,6 +54,8 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots) {
   const comparison = summarize(holdout);
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart,
+    trainingInputsSha256: inputsSha256(training.receipts),
+    holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases: training.receipts.length, holdoutCases: comparison.cases,
     selectedDelayMs: comparison.fixedOrderDelayMs[selected],
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs
