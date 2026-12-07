@@ -118,6 +118,8 @@ test("incomplete timing coverage identifies which outcomes could benefit from re
     });
     assert.equal(error.coverage.total, 9);
     assert.equal(error.coverage.complete, 1);
+    // Archive first: 2 * 24 + 2 * 29. Boot first: 2 * 5 + 3 * 29.
+    assert.equal(error.v1ModeledDelayMs, 203);
     assert.equal(error.observedDelayMs, undefined);
     return true;
   });

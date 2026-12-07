@@ -58,15 +58,16 @@ function replayReceipts(receipts) {
     } else {
       outcomes.bothFailed++;
     }
+    const fixed = { archive: 24, boot: 5 };
+    v1ModeledDelayMs += fixed[first] + (e[first].ok ? fixed[second] : 0);
     if (!complete) continue;
     coverage.complete++;
-    const fixed = { archive: 24, boot: 5 };
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
-    v1ModeledDelayMs += fixed[first] + (e[first].ok ? fixed[second] : 0);
   }
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    error.v1ModeledDelayMs = v1ModeledDelayMs;
     error.outcomes = outcomes;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
@@ -117,7 +118,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, outcomes: error.outcomes,
-      missingSlotRanges: error.missingSlotRanges, ...provenance}));
+      v1ModeledDelayMs: error.v1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance}));
     process.exitCode = 1;
   }
 }
