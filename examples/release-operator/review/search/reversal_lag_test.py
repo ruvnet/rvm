@@ -1,6 +1,7 @@
 import unittest
+from itertools import product
 
-from reversal_lag import PRIORS, WIDTHS, limits, shared_burst_cost
+from reversal_lag import PRIORS, WIDTHS, limits, recovery_lag_bounds, shared_burst_cost
 
 
 def first_switch(width, prior, target):
@@ -91,6 +92,34 @@ class ReversalTests(unittest.TestCase):
                     self.assertEqual(excess, [report["during"], report["recovery"]])
         self.assertEqual(limits(16, 1)["shared_burst_excess_ms"],
                          {"during": 57, "recovery": 70})
+
+    def test_shared_failure_placement_bounds(self):
+        def recovery(history, prior):
+            width = len(history)
+            for elapsed in range(width + 1):
+                if 5 * (prior + width) >= 24 * (prior + sum(history)):
+                    return elapsed
+                history = history[1:] + (False,)
+            return None
+
+        for width in WIDTHS:
+            for prior in PRIORS:
+                for count in range(width + 1):
+                    oldest = (True,) * count + (False,) * (width - count)
+                    early, late = recovery(oldest, prior), recovery(oldest[::-1], prior)
+                    expected = None if early is None else {"earliest": early, "latest": late}
+                    self.assertEqual(recovery_lag_bounds(width, prior, count), expected)
+                if width <= 8:
+                    for history in product((False, True), repeat=width):
+                        bounds = recovery_lag_bounds(width, prior, sum(history))
+                        lag = recovery(history, prior)
+                        if bounds is None:
+                            self.assertIsNone(lag)
+                        else:
+                            self.assertLessEqual(bounds["earliest"], lag)
+                            self.assertLessEqual(lag, bounds["latest"])
+        self.assertEqual(limits(16, 1)["recovery_lag_at_first_shared_switch"],
+                         {"earliest": 1, "latest": 14})
 
     def test_frozen_candidate(self):
         row = limits(16, 1)

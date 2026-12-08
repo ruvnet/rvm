@@ -23,6 +23,20 @@ def shared_burst_cost(width, prior, length):
     return {"during": 19 * min(length, max(0, limit + 1)), "recovery": 5 * recovery_lag}
 
 
+def recovery_lag_bounds(width, prior, shared_count):
+    """Archive fails throughout. Bound recovery after boot stops failing."""
+    if not 0 <= shared_count <= width:
+        raise ValueError("shared count must fit the window")
+    limit = (5 * width - 19 * prior) // 24
+    if limit < 0:
+        return None  # Even a fully archive-only history cannot select archive.
+    if shared_count <= limit:
+        return {"earliest": 0, "latest": 0}
+    # The (shared_count - limit)th oldest shared failure must leave.
+    # Oldest-packed and newest-packed histories attain the two bounds.
+    return {"earliest": shared_count - limit, "latest": width - limit}
+
+
 def limits(width, prior):
     # For k archive-only outcomes following a boot-only window, v1 chooses
     # archive when 5*(prior+k) >= 24*(prior+width-k). Ties favor archive.
@@ -56,6 +70,11 @@ def limits(width, prior):
         "shortest_burst_beating_fixed_archive_first": first_win if first_win <= width else None,
         # None means boot was already first before the burst.
         "shortest_shared_burst_switching_to_boot": shared_limit + 1 if shared_limit >= 0 else None,
+        # At the minimum count that switches the rule, placement alone
+        # determines how long archive-only recovery takes.
+        "recovery_lag_at_first_shared_switch": (
+            recovery_lag_bounds(width, prior, shared_limit + 1) if shared_limit >= 0 else None
+        ),
         "max_shared_failures_for_archive_first": shared_limit if shared_limit >= 0 else None,
     }
 
