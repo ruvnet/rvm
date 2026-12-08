@@ -56,3 +56,19 @@ test("replay embedded and separately retained timing pairs in the same checkpoin
   delete receipts[0].evidence.boot.elapsedMs;
   assert.throws(() => run([row]), error => error.coverage?.missingBoot === 1);
 });
+
+test("combine complementary full durations across a receipt and its bound timing row", () => {
+  const evidence = {order: ["archive", "boot"], archive: {ok: true, elapsedMs: 7}, boot: {ok: true, bootMs: 1}};
+  const checkpoint = JSON.stringify({schema: 1, receipts: [
+    {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0, evidence}
+  ]});
+  const checkpointSha256 = createHash("sha256").update(checkpoint).digest("hex");
+  const run = fields => replayTimingFile(checkpoint, JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256, rows: [{id: "audit-1", ...fields}]}));
+  const score = run({bootElapsedMs: 11});
+  assert.equal(score.observedDelayMs, 18);
+  assert.equal(score.v1ModeledDelayMs, 29);
+  assert.throws(() => run({archiveElapsedMs: 7}), /duration/);
+  assert.throws(() => run({bootElapsedMs: null}), /duration/);
+  assert.throws(() => run({bootElapsedMs: 11, archiveElapsedMs: 8}), /conflicts/);
+});

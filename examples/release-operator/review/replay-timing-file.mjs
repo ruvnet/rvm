@@ -23,9 +23,12 @@ function joinTimingFile(checkpointBytes, timingBytes) {
     const row = byId.get(receipt.id);
     if (!row) continue; // Replay validates the receipt's embedded timings.
     byId.delete(receipt.id);
+    if (!Object.hasOwn(row, "archiveElapsedMs") && !Object.hasOwn(row, "bootElapsedMs"))
+      throw Error("Expected a full check duration in the timing row");
     for (const check of ["archive", "boot"]) {
-      const duration = row[check + "ElapsedMs"];
       const result = receipt.evidence[check];
+      const field = check + "ElapsedMs";
+      const duration = Object.hasOwn(row, field) ? row[field] : result.elapsedMs;
       if (!Number.isFinite(duration) || duration < 0 || duration > 86400000)
         throw Error("Invalid full check duration");
       if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration)
