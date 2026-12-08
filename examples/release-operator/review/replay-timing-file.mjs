@@ -62,5 +62,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const pairs = [];
   for (let i = 0; i < paths.length; i += 2)
     pairs.push([readFileSync(paths[i]), readFileSync(paths[i + 1])]);
-  console.log(JSON.stringify(pairs.length === 1 ? replayTimingFile(...pairs[0]) : replayTimingHistory(pairs)));
+  try {
+    const result = pairs.length === 1 ? replayTimingFile(...pairs[0]) : replayTimingHistory(pairs);
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    if (!error.coverage) throw error;
+    const sources = pairs.map(([checkpoint, timings]) => ({
+      checkpointSha256: digest(checkpoint), timingsSha256: digest(timings)
+    }));
+    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage,
+      outcomes: error.outcomes, v1ModeledDelayMs: error.v1ModeledDelayMs,
+      missingSlotRanges: error.missingSlotRanges, sources}));
+    process.exitCode = 1;
+  }
 }
