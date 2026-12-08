@@ -64,11 +64,13 @@ export function joinTimingHistory(pairs) {
         throw Error("Expected at most 64 receipts");
       // Share timing evidence only between identical original receipt records.
       checkpoint.receipts = checkpoint.receipts.map(receipt => {
-        const copies = retained.get(receipt.id) ?? [];
-        const match = copies.find(copy => isDeepStrictEqual(copy.original, receipt));
-        if (match) return match.joined;
-        copies.push({original: structuredClone(receipt), joined: receipt});
-        retained.set(receipt.id, copies);
+        const copy = retained.get(receipt.id);
+        if (copy) {
+          if (!isDeepStrictEqual(copy.original, receipt))
+            throw Error("Conflicting copies of receipt " + receipt.id);
+          return copy.joined;
+        }
+        retained.set(receipt.id, {original: structuredClone(receipt), joined: receipt});
         return receipt;
       });
     }

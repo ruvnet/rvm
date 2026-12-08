@@ -183,3 +183,20 @@ test("join split timings for a repeated receipt across rolling snapshots", () =>
   const changed = {...receipt, evidence: {...receipt.evidence, boot: {ok: false}}};
   assert.throws(() => replayTimingHistory([archive, pair([changed, next], rows)]), /Conflicting/);
 });
+
+test("a timing join cannot erase a conflict between original snapshots", () => {
+  function source(embedded) {
+    const archive = embedded ? {ok: true, elapsedMs: 7} : {ok: true};
+    const checkpoint = JSON.stringify({schema: 1, receipts: [{
+      id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+      evidence: {order: ["archive", "boot"], archive, boot: {ok: true, elapsedMs: 3}}
+    }]});
+    return [checkpoint, JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+      rows: embedded ? [] : [{id: "audit-1", archiveElapsedMs: 7}]})];
+  }
+  const pairs = [source(false), source(true)];
+  for (const pair of pairs) assert.equal(replayTimingFile(...pair).observedDelayMs, 10);
+  assert.throws(() => replayTimingHistory(pairs), /Conflicting/);
+  assert.throws(() => replayTimingHistory(pairs.toReversed()), /Conflicting/);
+});
