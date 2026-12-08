@@ -51,6 +51,23 @@ export function freezeFixedOrder(trainingSnapshots) {
   });
 }
 
+// A rolling checkpoint can retain training rows. Only identical copies may
+// be removed, and only observations after the frozen cutoff can be scored.
+export function rollingFixedOrderHoldout(trainingSnapshots, rollingSnapshots, expectedFreeze) {
+  if (!isDeepStrictEqual(expectedFreeze, freezeFixedOrder(trainingSnapshots)))
+    throw Error("Training inputs or order differ from the expected freeze");
+  const training = new Map(trainingSnapshots.flatMap(s => s.receipts).map(r => [r.id, r]));
+  const rolling = replayHistoryWithReceipts(rollingSnapshots);
+  for (const row of rolling.receipts) {
+    if (training.has(row.id) && !isDeepStrictEqual(training.get(row.id), row))
+      throw Error("Conflicting copy of training receipt " + row.id);
+  }
+  const later = rollingSnapshots.map(s => ({...s, receipts: s.receipts.filter(r => !training.has(r.id))}))
+    .filter(s => s.receipts.length);
+  if (!later.length) throw Error("Expected a later holdout receipt");
+  return fixedOrderHoldout(trainingSnapshots, later, expectedFreeze);
+}
+
 export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedFreeze) {
   const frozen = freezeFixedOrder(trainingSnapshots);
   if (expectedFreeze !== undefined && !isDeepStrictEqual(expectedFreeze, frozen))

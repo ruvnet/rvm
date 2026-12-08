@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fixedOrderHoldout, freezeFixedOrder, orderHeadroom, orderHeadroomHistory } from "./order-headroom.mjs";
+import { rollingFixedOrderHoldout, fixedOrderHoldout, freezeFixedOrder, orderHeadroom, orderHeadroomHistory } from "./order-headroom.mjs";
 
 function fixture(first, archiveOK, bootOK) {
   const order = first === "archive" ? ["archive", "boot"] : ["boot", "archive"];
@@ -155,4 +155,20 @@ test("break-even sensitivity counts only cases whose order changes", () => {
   assert.equal(unchanged.reorderedCases, 0);
   assert.deepEqual(unchanged.regressions, {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null});
   assert.equal(unchanged.breakEvenDeltaMsPerReorderedCase, null);
+});
+
+test("rolling holdout excludes verified training copies and scores only new slots", () => {
+  const train = fixture("archive", false, true);
+  train.receipts[0].id = "audit-2";
+  const later = fixture("boot", true, false);
+  later.receipts[0].id = "audit-3";
+  const frozen = freezeFixedOrder([train]);
+  const rolling = {schema: 1, receipts: [...structuredClone(train.receipts), ...later.receipts]};
+  const compare = () => rollingFixedOrderHoldout([train], [rolling, rolling], frozen);
+  assert.deepEqual(compare(), fixedOrderHoldout([train], [later], frozen));
+  assert.throws(() => rollingFixedOrderHoldout([train], [train], frozen), /later/);
+  rolling.receipts[0].evidence.archive.elapsedMs++;
+  assert.throws(compare, /Conflicting copy/);
+  rolling.receipts[0].id = "audit-1";
+  assert.throws(compare, /follow all training/);
 });
