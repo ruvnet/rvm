@@ -7,7 +7,7 @@ import {replay, replayHistory} from "./observed-cost.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
-function joinTimingFile(checkpointBytes, timingBytes) {
+export function joinTimingFile(checkpointBytes, timingBytes) {
   const checkpoint = JSON.parse(checkpointBytes);
   const timings = JSON.parse(timingBytes);
   const checkpointSha256 = digest(checkpointBytes);

@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
+import {joinTimingFile, replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
+import {freezeFixedOrder, fixedOrderHoldout} from "./order-headroom.mjs";
 
 test("join full durations to exact checkpoint bytes and distinct audit IDs", () => {
   const receipt = id => ({id, mode: "audit", actualMoneyMovedCents: 0,
@@ -71,4 +72,27 @@ test("combine complementary full durations across a receipt and its bound timing
   assert.throws(() => run({archiveElapsedMs: 7}), /duration/);
   assert.throws(() => run({bootElapsedMs: null}), /duration/);
   assert.throws(() => run({bootElapsedMs: 11, archiveElapsedMs: 8}), /conflicts/);
+});
+
+test("freeze and evaluate separately retained timings with traceable source bytes", () => {
+  function source(id, archiveElapsedMs) {
+    const checkpoint = JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0,
+      evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: false}}}]});
+    const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: sha(checkpoint),
+      rows: [{id, archiveElapsedMs, bootElapsedMs: 3}]});
+    const joined = joinTimingFile(checkpoint, timings);
+    assert.deepEqual(joined.source, {checkpointSha256: sha(checkpoint), timingsSha256: sha(timings)});
+    return joined.checkpoint;
+  }
+  const train = source("audit-1", 7);
+  const freeze = freezeFixedOrder([train]);
+  const holdout = source("audit-2", 11);
+  const result = fixedOrderHoldout([train], [holdout], freeze);
+  assert.equal(result.selected, "bootFirst");
+  assert.equal(result.selectedDelayMs, 3);
+  assert.equal(result.recordedDelayMs, 14);
+  assert.equal(result.v1ModeledDelayMs, 29);
+  assert.throws(() => fixedOrderHoldout([source("audit-1", 8)], [holdout], freeze), /freeze/);
+  assert.throws(() => fixedOrderHoldout([train], [train], freeze), /follow/);
 });
