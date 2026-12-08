@@ -123,7 +123,7 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   // Signed uniform change to reporting delay per reordered case that makes the
   // pooled replay tie the recorded order. An unchanged case has no such penalty.
   const breakEvenDeltaMsPerReorderedCase = reorderedCases
-    ? (comparison.observedDelayMs - selectedDelayMs) / reorderedCases : null;
+    ? savings.reduce((total, saved) => total + saved, 0) / reorderedCases : null;
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut,

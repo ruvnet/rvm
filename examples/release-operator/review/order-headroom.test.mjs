@@ -185,3 +185,17 @@ test("v1 and timed replay can disagree on the same frozen order and joint failur
   assert.equal(result.recordedDelayMs - result.selectedDelayMs, 38);
   assert.equal(result.v1ModeledDelayMs - result.selectedV1ModeledDelayMs, -19);
 });
+
+test("break even preserves a paired duration difference beside a large common cost", () => {
+  const train = fixture("archive", false, true);
+  const common = fixture("archive", true, true).receipts[0];
+  common.id = "audit-2";
+  common.evidence.archive.elapsedMs = 80000000;
+  const changed = fixture("boot", false, false).receipts[0];
+  changed.id = "audit-3";
+  changed.evidence.archive.elapsedMs = 3;
+  changed.evidence.boot.elapsedMs = 3.000000001;
+  const result = fixedOrderHoldout([train], [{schema: 1, receipts: [common, changed]}]);
+  assert.equal(result.breakEvenDeltaMsPerReorderedCase,
+    changed.evidence.boot.elapsedMs - changed.evidence.archive.elapsedMs);
+});
