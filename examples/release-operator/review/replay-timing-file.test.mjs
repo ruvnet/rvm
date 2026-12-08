@@ -161,3 +161,25 @@ test("freeze and replay a later holdout from separate archive and boot timing fi
   assert.deepEqual(replayTimingHistory(later), {...holdout.score, sources: holdout.sources});
   assert.throws(() => fixedOrderHoldout(training.checkpoints, training.checkpoints, frozen), /follow/);
 });
+
+test("join split timings for a repeated receipt across rolling snapshots", () => {
+  const receipt = {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["boot", "archive"], archive: {ok: false}, boot: {ok: true}}};
+  const next = {...receipt, id: "audit-2"};
+  const pair = (receipts, rows) => {
+    const bytes = JSON.stringify({schema: 1, receipts});
+    return [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows})];
+  };
+  const archive = pair([receipt], [{id: receipt.id, archiveElapsedMs: 7}]);
+  const rows = [{id: receipt.id, bootElapsedMs: 3}, {id: next.id, archiveElapsedMs: 11, bootElapsedMs: 5}];
+  const later = pair([receipt, next], rows);
+  for (const inputs of [[archive, later], [later, archive]]) {
+    const score = replayTimingHistory(inputs);
+    assert.equal(score.cases, 2);
+    assert.equal(score.observedDelayMs, 26);
+    assert.equal(score.v1ModeledDelayMs, 58);
+  }
+  const changed = {...receipt, evidence: {...receipt.evidence, boot: {ok: false}}};
+  assert.throws(() => replayTimingHistory([archive, pair([changed, next], rows)]), /Conflicting/);
+});

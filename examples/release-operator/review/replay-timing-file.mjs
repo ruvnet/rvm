@@ -1,4 +1,5 @@
 // Offline only. Each observation covers one check from invocation to completion.
+import {isDeepStrictEqual} from "node:util";
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
@@ -32,7 +33,7 @@ function attachTimings(checkpointBytes, timingBytes, checkpoint = JSON.parse(che
       if (!Number.isFinite(duration) || duration < 0 || duration > 86400000)
         throw Error("Invalid full check duration");
       if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration)
-        throw Error("Timing conflicts with recorded duration");
+        throw Error("Conflicting timing: supplied duration conflicts with recorded duration");
       result.elapsedMs = duration;
     }
   }
@@ -52,10 +53,25 @@ export function replayTimingFile(checkpointBytes, timingBytes) {
 
 export function joinTimingHistory(pairs) {
   const checkpoints = new Map();
+  const retained = new Map();
   const sources = [];
   for (const [bytes, timings] of pairs) {
     const sha = digest(bytes);
-    const checkpoint = checkpoints.get(sha) ?? JSON.parse(bytes);
+    let checkpoint = checkpoints.get(sha);
+    if (!checkpoint) {
+      checkpoint = JSON.parse(bytes);
+      if (!Array.isArray(checkpoint.receipts) || checkpoint.receipts.length > 64)
+        throw Error("Expected at most 64 receipts");
+      // Share timing evidence only between identical original receipt records.
+      checkpoint.receipts = checkpoint.receipts.map(receipt => {
+        const copies = retained.get(receipt.id) ?? [];
+        const match = copies.find(copy => isDeepStrictEqual(copy.original, receipt));
+        if (match) return match.joined;
+        copies.push({original: structuredClone(receipt), joined: receipt});
+        retained.set(receipt.id, copies);
+        return receipt;
+      });
+    }
     const joined = attachTimings(bytes, timings, checkpoint);
     checkpoints.set(sha, checkpoint);
     sources.push(joined.source);
