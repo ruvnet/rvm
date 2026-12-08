@@ -18,6 +18,7 @@ function replayReceipts(receipts) {
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = -1;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
   const missingSlotRanges = [];
+  const missingTimingIds = {archive: [], boot: []};
   const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
@@ -41,6 +42,7 @@ function replayReceipts(receipts) {
       if (!Object.hasOwn(result, "elapsedMs")) {
         if (check === "archive") coverage.missingArchive++;
         else coverage.missingBoot++;
+        missingTimingIds[check].push(receipt.id);
         complete = false;
         continue;
       }
@@ -69,6 +71,7 @@ function replayReceipts(receipts) {
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    error.missingTimingIds = missingTimingIds;
     error.v1ModeledDelayMs = v1ModeledDelayMs;
     error.outcomes = outcomes;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
@@ -148,7 +151,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(JSON.stringify({...result, ...provenance}));
   } catch (error) {
     if (!error.coverage) throw error;
-    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, outcomes: error.outcomes,
+    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes,
       v1ModeledDelayMs: error.v1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance}));
     process.exitCode = 1;
   }

@@ -114,6 +114,7 @@ test("partial recorded timing rows preserve coverage and the v1 comparator", () 
     rows: [{id: "audit-1", archiveElapsedMs: 7}, {id: "audit-2", bootElapsedMs: 11}]};
   assert.throws(() => replayTimingFile(bytes, JSON.stringify(timings)), error => {
     assert.deepEqual(error.coverage, {total: 2, complete: 0, missingArchive: 1, missingBoot: 1});
+    assert.deepEqual(error.missingTimingIds, {archive: ["audit-2"], boot: ["audit-1"]});
     assert.equal(error.v1ModeledDelayMs, 58);
     assert.equal(error.observedDelayMs, undefined);
     return true;

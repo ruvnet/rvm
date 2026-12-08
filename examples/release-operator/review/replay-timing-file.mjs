@@ -71,7 +71,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       checkpointSha256: digest(checkpoint), timingsSha256: digest(timings)
     }));
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage,
-      outcomes: error.outcomes, v1ModeledDelayMs: error.v1ModeledDelayMs,
+      missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, v1ModeledDelayMs: error.v1ModeledDelayMs,
       missingSlotRanges: error.missingSlotRanges, sources}));
     process.exitCode = 1;
   }
