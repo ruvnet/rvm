@@ -27,6 +27,7 @@ function replayReceipts(receipts) {
   const missingSlotRanges = [];
   const missingTimingIds = {archive: [], boot: []};
   const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
+  const timedOutcomes = {...outcomes};
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
@@ -61,16 +62,13 @@ function replayReceipts(receipts) {
       throw Error("Recorded verdict disagrees with diagnostic outcomes");
     const [first, second] = e.order;
     // Count actual outcomes even when the elapsed time for a check is missing.
-    if (e[first].ok) {
-      if (e[second].ok) outcomes.bothPassed++;
-      else outcomes.onlySecondFailed++;
-    } else if (e[second].ok) {
-      outcomes.onlyFirstFailed++;
-    } else {
-      outcomes.bothFailed++;
-    }
+    const outcome = e[first].ok
+      ? (e[second].ok ? "bothPassed" : "onlySecondFailed")
+      : (e[second].ok ? "onlyFirstFailed" : "bothFailed");
+    outcomes[outcome]++;
     v1ModeledDelayMs += v1ReportingDelayMs(e, first);
     if (!complete) continue;
+    timedOutcomes[outcome]++;
     coverage.complete++;
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
   }
@@ -80,6 +78,7 @@ function replayReceipts(receipts) {
     error.missingTimingIds = missingTimingIds;
     error.v1ModeledDelayMs = v1ModeledDelayMs;
     error.outcomes = outcomes;
+    error.timedOutcomes = timedOutcomes;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
   }
@@ -157,7 +156,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(JSON.stringify({...result, ...provenance}));
   } catch (error) {
     if (!error.coverage) throw error;
-    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes,
+    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes,
       v1ModeledDelayMs: error.v1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance}));
     process.exitCode = 1;
   }

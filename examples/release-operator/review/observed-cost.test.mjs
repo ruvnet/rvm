@@ -177,3 +177,21 @@ test("gaps in retained slots are separate from missing check durations", () => {
     return true;
   });
 });
+
+test("identical timing totals can conceal opposite coverage of failed checks", () => {
+  for (const timedFailure of [false, true]) {
+    const healthy = receipt("archive", true, true);
+    const failed = {...receipt("boot", false, false), id: "audit-2"};
+    delete (timedFailure ? healthy : failed).evidence.archive.elapsedMs;
+    healthy.id = "audit-1";
+    const snapshot = {schema: 1, receipts: [healthy, failed]};
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.coverage.complete, 1);
+      assert.equal(error.outcomes.bothFailed, 1);
+      assert.deepEqual(error.timedOutcomes, {bothPassed: Number(!timedFailure),
+        onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: Number(timedFailure)});
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+});
