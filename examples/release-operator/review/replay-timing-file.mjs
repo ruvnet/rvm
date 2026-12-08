@@ -14,13 +14,15 @@ function joinTimingFile(checkpointBytes, timingBytes) {
   if (timings?.model !== "full-check-elapsed-ms-v1" || timings.checkpointSha256 !== checkpointSha256)
     throw Error("Timing source or checkpoint digest mismatch");
   if (!Array.isArray(checkpoint.receipts) || !Array.isArray(timings.rows) ||
-      timings.rows.length !== checkpoint.receipts.length || timings.rows.length > 64)
-    throw Error("Expected one timing pair per receipt");
+      checkpoint.receipts.length > 64 || timings.rows.length > 64)
+    throw Error("Expected at most 64 receipts and timing pairs");
 
   const byId = new Map(timings.rows.map(row => [row.id, row]));
+  if (byId.size !== timings.rows.length) throw Error("Duplicate timing pair");
   for (const receipt of checkpoint.receipts) {
     const row = byId.get(receipt.id);
-    if (!row || !byId.delete(receipt.id)) throw Error("Missing or duplicate timing pair");
+    if (!row) continue; // Replay validates the receipt's embedded timings.
+    byId.delete(receipt.id);
     for (const check of ["archive", "boot"]) {
       const duration = row[check + "ElapsedMs"];
       const result = receipt.evidence[check];
@@ -31,6 +33,7 @@ function joinTimingFile(checkpointBytes, timingBytes) {
       result.elapsedMs = duration;
     }
   }
+  if (byId.size) throw Error("Timing pair for unknown receipt");
   return {checkpoint, source: {checkpointSha256, timingsSha256: digest(timingBytes)}};
 }
 

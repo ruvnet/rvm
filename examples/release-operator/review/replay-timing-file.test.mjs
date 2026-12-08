@@ -34,3 +34,25 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
   assert.throws(() => run([rows[0], pair("audit-1", 8)]), /conflicts/);
   assert.throws(() => run([rows[0], {id: "audit-1", archiveElapsedMs: 7, bootMs: 1}]), /duration/);
 });
+
+test("replay embedded and separately retained timing pairs in the same checkpoint", () => {
+  const receipts = [1, 2].map(slot => ({id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true, bootMs: 1}}}));
+  Object.assign(receipts[0].evidence.archive, {elapsedMs: 7});
+  Object.assign(receipts[0].evidence.boot, {elapsedMs: 13});
+  const row = {id: "audit-2", archiveElapsedMs: 3, bootElapsedMs: 11};
+  function run(rows) {
+    const bytes = JSON.stringify({schema: 1, receipts});
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows});
+    return replayTimingFile(bytes, timings);
+  }
+  const score = run([row]);
+  assert.equal(score.cases, 2);
+  assert.equal(score.observedDelayMs, 10);
+  assert.equal(score.v1ModeledDelayMs, 48);
+  assert.throws(() => run([row, row]), /duplicate/i);
+  assert.throws(() => run([row, {...row, id: "audit-3"}]), /unknown/i);
+  delete receipts[0].evidence.boot.elapsedMs;
+  assert.throws(() => run([row]), error => error.coverage?.missingBoot === 1);
+});
