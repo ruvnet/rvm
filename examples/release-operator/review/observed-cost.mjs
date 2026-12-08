@@ -45,6 +45,12 @@ function replayReceipts(receipts) {
     const order = JSON.stringify(e?.order);
     if (!['["archive","boot"]','["boot","archive"]'].includes(order))
       throw Error("Invalid diagnostic order");
+    if (Object.hasOwn(e, "review")) {
+      const steps = e.review?.steps;
+      if (!Array.isArray(steps) || steps.length !== e.order.length ||
+          steps.some((step, i) => step?.runId !== receipt.id || step.step !== e.order[i]))
+        throw Error("Diagnostic review run or step differs from receipt");
+    }
     let complete = true;
     for (const check of e.order) {
       const result = e[check];

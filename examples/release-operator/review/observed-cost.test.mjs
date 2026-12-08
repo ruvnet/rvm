@@ -219,3 +219,15 @@ test("prioritize missing timing pairs where swapping could report a failure earl
     });
   }
 });
+
+test("a relabeled audit cannot reuse timing evidence from another review run", () => {
+  const original = receipt("archive", true, false);
+  original.evidence.review = {steps: original.evidence.order.map(step => ({step, runId: original.id}))};
+  const copy = structuredClone(original);
+  copy.id = "audit-2";
+  const snapshot = receipts => ({schema: 1, receipts});
+  assert.equal(run(original).cases, 1);
+  assert.throws(() => run(original, copy), /review run/);
+  copy.evidence.review.steps[0].runId = copy.id;
+  assert.throws(() => replayHistory([snapshot([original]), snapshot([copy])]), /review run/);
+});
