@@ -120,3 +120,21 @@ test("partial recorded timing rows preserve coverage and the v1 comparator", () 
     return true;
   });
 });
+
+test("combine independent timing files bound to identical checkpoint bytes once", () => {
+  const id = "audit-1";
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["boot", "archive"], archive: {ok: true}, boot: {ok: false}}}]});
+  const pair = fields => [checkpoint, JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"), rows: [{id, ...fields}]})];
+  const archive = pair({archiveElapsedMs: 17}), boot = pair({bootElapsedMs: 9});
+  for (const pairs of [[archive, boot], [boot, archive]]) {
+    const result = replayTimingHistory(pairs);
+    assert.equal(result.cases, 1);
+    assert.equal(result.observedDelayMs, 9);
+    assert.equal(result.v1ModeledDelayMs, 5);
+    assert.equal(new Set(result.sources.map(s => s.timingsSha256)).size, 2);
+  }
+  assert.throws(() => replayTimingHistory([archive, boot, pair({bootElapsedMs: 10})]), /conflicts/);
+  assert.throws(() => replayTimingHistory([archive, archive]), e => e.coverage?.missingBoot === 1);
+});

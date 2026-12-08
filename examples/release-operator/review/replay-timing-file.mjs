@@ -7,8 +7,7 @@ import {replay, replayHistory} from "./observed-cost.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
-function attachTimings(checkpointBytes, timingBytes) {
-  const checkpoint = JSON.parse(checkpointBytes);
+function attachTimings(checkpointBytes, timingBytes, checkpoint = JSON.parse(checkpointBytes)) {
   const timings = JSON.parse(timingBytes);
   const checkpointSha256 = digest(checkpointBytes);
   if (timings?.model !== "full-check-elapsed-ms-v1" || timings.checkpointSha256 !== checkpointSha256)
@@ -52,8 +51,16 @@ export function replayTimingFile(checkpointBytes, timingBytes) {
 }
 
 export function replayTimingHistory(pairs) {
-  const joined = pairs.map(([checkpoint, timings]) => attachTimings(checkpoint, timings));
-  return {...replayHistory(joined.map(row => row.checkpoint)), sources: joined.map(row => row.source)};
+  const checkpoints = new Map();
+  const sources = [];
+  for (const [bytes, timings] of pairs) {
+    const sha = digest(bytes);
+    const checkpoint = checkpoints.get(sha) ?? JSON.parse(bytes);
+    const joined = attachTimings(bytes, timings, checkpoint);
+    checkpoints.set(sha, checkpoint);
+    sources.push(joined.source);
+  }
+  return {...replayHistory([...checkpoints.values()]), sources};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
