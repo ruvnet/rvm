@@ -37,6 +37,23 @@ def recovery_lag_bounds(width, prior, shared_count):
     return {"earliest": shared_count - limit, "latest": width - limit}
 
 
+def periodic_32_excess_ms(width, prior):
+    """One steady-state cycle: archive always fails, boot joins four times."""
+    excess = {}
+    for name, shared in (("spaced", {0, 8, 16, 24}), ("clustered", {0, 1, 2, 3})):
+        delay = 0
+        for phase in range(32):
+            # Wrap into the previous cycle so the first decision has a full history.
+            count = sum((phase - age) % 32 in shared for age in range(1, width + 1))
+            archive_first = 5 * (prior + width) >= 24 * (prior + count)
+            if phase in shared and archive_first:
+                delay += 19
+            elif phase not in shared and not archive_first:
+                delay += 5
+        excess[name] = delay
+    return excess
+
+
 def limits(width, prior):
     # For k archive-only outcomes following a boot-only window, v1 chooses
     # archive when 5*(prior+k) >= 24*(prior+width-k). Ties favor archive.
@@ -67,6 +84,7 @@ def limits(width, prior):
         # fails for one window, then recovers for one window. Decisions use
         # the history before the current incident.
         "shared_burst_excess_ms": full_burst,
+        "periodic_32_excess_ms": periodic_32_excess_ms(width, prior),
         "shortest_burst_beating_fixed_archive_first": first_win if first_win <= width else None,
         # None means boot was already first before the burst.
         "shortest_shared_burst_switching_to_boot": shared_limit + 1 if shared_limit >= 0 else None,

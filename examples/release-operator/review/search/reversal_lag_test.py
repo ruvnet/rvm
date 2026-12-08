@@ -18,6 +18,22 @@ def first_switch(width, prior, target):
 
 
 class ReversalTests(unittest.TestCase):
+    def test_same_frequency_spaced_and_clustered(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                report = limits(width, prior)["periodic_32_excess_ms"]
+                for label, positions in [("spaced", {0, 8, 16, 24}), ("clustered", {0, 1, 2, 3})]:
+                    history = [False] * width
+                    cost = 0
+                    for i in range(64):
+                        shared = i % 32 in positions
+                        archive_first = 5 * (width + prior) >= 24 * (prior + sum(history))
+                        if i >= 32:
+                            cost += 24 if archive_first else (5 if shared else 29)
+                        history = history[1:] + [shared]
+                    self.assertEqual(report[label], cost - (28 * 24 + 4 * 5))
+        self.assertEqual(limits(16, 1)["periodic_32_excess_ms"], {"spaced": 76, "clustered": 127})
+
     def test_short_bursts_against_rolling_history(self):
         for width in WIDTHS:
             for prior in PRIORS:
