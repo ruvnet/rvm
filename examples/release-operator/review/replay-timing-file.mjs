@@ -70,6 +70,7 @@ export function joinTimingHistory(pairs) {
             throw Error("Conflicting copies of receipt " + receipt.id);
           return copy.joined;
         }
+        if (retained.size >= 360) throw Error("Expected at most 360 unique receipts");
         retained.set(receipt.id, {original: structuredClone(receipt), joined: receipt});
         return receipt;
       });
@@ -90,17 +91,21 @@ export function replayTimingHistory(pairs) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const paths = process.argv.slice(2);
   if (!paths.length || paths.length % 2) throw Error("Expected pairs of CHECKPOINT.json TIMINGS.json");
-  const pairs = [];
-  for (let i = 0; i < paths.length; i += 2)
-    pairs.push([readFileSync(paths[i]), readFileSync(paths[i + 1])]);
+  const sources = [];
+  function* readPairs() {
+    for (let i = 0; i < paths.length; i += 2) {
+      const checkpoint = readFileSync(paths[i]);
+      const timings = readFileSync(paths[i + 1]);
+      sources.push({checkpointSha256: digest(checkpoint), timingsSha256: digest(timings)});
+      yield [checkpoint, timings];
+    }
+  }
   try {
-    const result = pairs.length === 1 ? replayTimingFile(...pairs[0]) : replayTimingHistory(pairs);
+    const pairs = readPairs();
+    const result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     console.log(JSON.stringify(result));
   } catch (error) {
     if (!error.coverage) throw error;
-    const sources = pairs.map(([checkpoint, timings]) => ({
-      checkpointSha256: digest(checkpoint), timingsSha256: digest(timings)
-    }));
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage,
       missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, v1ModeledDelayMs: error.v1ModeledDelayMs,
       missingSlotRanges: error.missingSlotRanges, sources}));

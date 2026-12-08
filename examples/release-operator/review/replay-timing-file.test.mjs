@@ -200,3 +200,20 @@ test("a timing join cannot erase a conflict between original snapshots", () => {
   assert.throws(() => replayTimingHistory(pairs), /Conflicting/);
   assert.throws(() => replayTimingHistory(pairs.toReversed()), /Conflicting/);
 });
+
+test("rolling timing replay stops reading at the first excess unique receipt", () => {
+  function* pairs() {
+    for (let start = 0; start < 361; start += 60) {
+      const receipts = Array.from({length: Math.min(60, 361 - start)}, (_, offset) => ({
+        id: "audit-" + (start + offset), mode: "audit", actualMoneyMovedCents: 0,
+        evidence: {order: ["archive", "boot"], archive: {ok: true, elapsedMs: 7},
+          boot: {ok: true, elapsedMs: 3}}
+      }));
+      const bytes = JSON.stringify({schema: 1, receipts});
+      yield [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1",
+        checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows: []})];
+    }
+    throw Error("Read beyond the trial limit");
+  }
+  assert.throws(() => replayTimingHistory(pairs()), /at most 360 unique receipts/);
+});
