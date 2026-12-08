@@ -7,6 +7,13 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
+const v1Costs = {archive: 24, boot: 5};
+
+export function v1ReportingDelayMs(evidence, first) {
+  const second = first === "archive" ? "boot" : "archive";
+  return v1Costs[first] + (evidence[first].ok ? v1Costs[second] : 0);
+}
+
 export function replay(checkpoint) {
   if (checkpoint?.schema !== 1 || !Array.isArray(checkpoint.receipts) ||
       !checkpoint.receipts.length || checkpoint.receipts.length > 64)
@@ -62,8 +69,7 @@ function replayReceipts(receipts) {
     } else {
       outcomes.bothFailed++;
     }
-    const fixed = { archive: 24, boot: 5 };
-    v1ModeledDelayMs += fixed[first] + (e[first].ok ? fixed[second] : 0);
+    v1ModeledDelayMs += v1ReportingDelayMs(e, first);
     if (!complete) continue;
     coverage.complete++;
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);

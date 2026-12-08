@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { replayHistoryWithReceipts } from "./observed-cost.mjs";
+import { replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -84,9 +84,11 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 };
   const first = selected === "archiveFirst" ? "archive" : "boot";
   let reorderedCases = 0;
+  let selectedV1ModeledDelayMs = 0;
   const savings = [];
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
   for (const { id, evidence } of holdout.receipts) {
+    selectedV1ModeledDelayMs += v1ReportingDelayMs(evidence, first);
     const [recordedFirst, recordedSecond] = evidence.order;
     let extra = 0;
     if (recordedFirst !== first) {
@@ -128,7 +130,7 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, holdoutCases: comparison.cases,
-    selectedDelayMs,
+    selectedDelayMs, selectedV1ModeledDelayMs,
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs
   };
 }

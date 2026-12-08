@@ -79,7 +79,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
     trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
     holdoutInputsSha256: "6727317addaf46a8a9142e01915ab5982a9eeb7ec89539a89ab6cbe9c8d88d49",
-    selectedDelayMs: 15, recordedDelayMs: 3, v1ModeledDelayMs: 5
+    selectedDelayMs: 15, selectedV1ModeledDelayMs: 29, recordedDelayMs: 3, v1ModeledDelayMs: 5
   });
   assert.throws(() => fixedOrderHoldout([early], [early, late]), /follow/);
   assert.throws(() => fixedOrderHoldout([late], [early]), /follow/);
@@ -171,4 +171,17 @@ test("rolling holdout excludes verified training copies and scores only new slot
   assert.throws(compare, /Conflicting copy/);
   rolling.receipts[0].id = "audit-1";
   assert.throws(compare, /follow all training/);
+});
+
+test("v1 and timed replay can disagree on the same frozen order and joint failure", () => {
+  const train = fixture("archive", false, true);
+  const later = fixture("boot", false, false);
+  const receipt = later.receipts[0];
+  receipt.id = "audit-2";
+  receipt.evidence.archive.elapsedMs = 2;
+  receipt.evidence.boot.elapsedMs = 40;
+  const result = fixedOrderHoldout([train], [later], freezeFixedOrder([train]));
+  assert.equal(result.selected, "archiveFirst");
+  assert.equal(result.recordedDelayMs - result.selectedDelayMs, 38);
+  assert.equal(result.v1ModeledDelayMs - result.selectedV1ModeledDelayMs, -19);
 });
