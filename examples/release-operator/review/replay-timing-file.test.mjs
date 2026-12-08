@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {joinTimingFile, replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
+import {joinTimingFile, joinTimingHistory, replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
 import {freezeFixedOrder, fixedOrderHoldout} from "./order-headroom.mjs";
 
 test("join full durations to exact checkpoint bytes and distinct audit IDs", () => {
@@ -137,4 +137,27 @@ test("combine independent timing files bound to identical checkpoint bytes once"
   }
   assert.throws(() => replayTimingHistory([archive, boot, pair({bootElapsedMs: 10})]), /conflicts/);
   assert.throws(() => replayTimingHistory([archive, archive]), e => e.coverage?.missingBoot === 1);
+});
+
+test("freeze and replay a later holdout from separate archive and boot timing files", () => {
+  function pairs(id) {
+    const bytes = JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0,
+      evidence: {order: ["boot", "archive"], archive: {ok: false}, boot: {ok: true}}}]});
+    const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+    return [{archiveElapsedMs: 12}, {bootElapsedMs: 3}].map(fields => [bytes,
+      JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows: [{id, ...fields}]})]);
+  }
+  const training = joinTimingHistory(pairs("audit-1"));
+  const frozen = freezeFixedOrder(training.checkpoints);
+  const later = pairs("audit-2");
+  assert.throws(() => joinTimingHistory(later.slice(0, 1)), e => e.coverage?.missingBoot === 1);
+  const holdout = joinTimingHistory(later);
+  const result = fixedOrderHoldout(training.checkpoints, holdout.checkpoints, frozen);
+  assert.equal(result.selected, "archiveFirst");
+  assert.equal(result.holdoutCases, 1);
+  assert.equal(result.selectedDelayMs, 12);
+  assert.equal(result.recordedDelayMs, 15);
+  assert.equal(result.v1ModeledDelayMs, 29);
+  assert.deepEqual(replayTimingHistory(later), {...holdout.score, sources: holdout.sources});
+  assert.throws(() => fixedOrderHoldout(training.checkpoints, training.checkpoints, frozen), /follow/);
 });

@@ -50,7 +50,7 @@ export function replayTimingFile(checkpointBytes, timingBytes) {
   return {...score, ...source};
 }
 
-export function replayTimingHistory(pairs) {
+export function joinTimingHistory(pairs) {
   const checkpoints = new Map();
   const sources = [];
   for (const [bytes, timings] of pairs) {
@@ -60,7 +60,13 @@ export function replayTimingHistory(pairs) {
     checkpoints.set(sha, checkpoint);
     sources.push(joined.source);
   }
-  return {...replayHistory([...checkpoints.values()]), sources};
+  const snapshots = [...checkpoints.values()];
+  return {checkpoints: snapshots, score: replayHistory(snapshots), sources};
+}
+
+export function replayTimingHistory(pairs) {
+  const {score, sources} = joinTimingHistory(pairs);
+  return {...score, sources};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
