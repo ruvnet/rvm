@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "paused": false,
-  "generation": 53,
-  "lastSlot": 499102,
+  "generation": 54,
+  "lastSlot": 499103,
   "parent": 3,
-  "offset": 12,
-  "totalEpisodes": 1302000,
-  "totalEvaluations": 1041600000,
+  "offset": 16,
+  "totalEpisodes": 1303000,
+  "totalEvaluations": 1042400000,
   "lastLargeSlot": 499036,
   "last": {
     "mode": "sentinel",
@@ -16,20 +16,20 @@
     "result": {
       "schema": 1,
       "model": "paired-release-order-v1",
-      "slot": 499102,
+      "slot": 499103,
       "creator": "rUv",
-      "oracle_total_modeled_ms": 415679,
-      "max_gain_fraction_on_validation": 0.0493442,
+      "oracle_total_modeled_ms": 416381,
+      "max_gain_fraction_on_validation": 0.05000046,
       "confirm_parent": false,
       "parent_id": 3,
-      "grid_offset": 8,
+      "grid_offset": 12,
       "candidate_id": 3,
       "candidate_ids": [
         3,
-        8,
-        9,
-        10,
-        11
+        12,
+        13,
+        14,
+        15
       ],
       "episodes": 1000,
       "steps_per_episode": 100,
@@ -41,84 +41,84 @@
       "frozen_candidate": "cost16p1",
       "strongest_baseline": "cold64",
       "train_total_modeled_ms": [
-        1756156,
-        1773549,
-        2093285,
-        1755058,
-        1762752,
-        1760022,
-        1789336,
-        1789336
+        1753367,
+        1771549,
+        2097599,
+        1753361,
+        1787728,
+        1786089,
+        1760319,
+        1787728
       ],
       "arm_order": [
         "cold64",
         "raw64",
         "legacy4",
         "cost16p1",
-        "cost16p2",
-        "cost32p2",
-        "cost2p4",
-        "cost4p4"
+        "cost8p4",
+        "cost16p4",
+        "cost32p4",
+        "cost2p8"
       ],
       "validation_total_modeled_ms": [
-        437255,
-        441092,
-        524520,
-        437764,
-        439786,
-        438885,
-        445624,
-        445624
+        438296,
+        442711,
+        525113,
+        437826,
+        446536,
+        445976,
+        439967,
+        446536
       ],
-      "candidate_mean_modeled_ms": 21.8882,
-      "baseline_mean_modeled_ms": 21.86275,
-      "gain_fraction": -0.00116408,
+      "candidate_mean_modeled_ms": 21.8913,
+      "baseline_mean_modeled_ms": 21.9148,
+      "gain_fraction": 0.00107233,
       "paired_delta_95ci_ms": {
         "cold64": [
-          -0.05174727,
-          0.10264727
+          -0.10924778,
+          0.06224778
         ],
         "raw64": [
-          -0.26986849,
-          -0.06293151
+          -0.36210748,
+          -0.12639252
         ],
         "legacy4": [
-          -4.98086833,
-          -3.69473167
+          -5.0105986,
+          -3.7181014
         ]
       },
       "strata": [
         {
           "world": "stable",
           "episodes": 50,
-          "candidate_ms": 25.4398,
+          "candidate_ms": 25.513,
           "best_baseline": "legacy4",
           "baseline_ms": 24.935
         },
         {
           "world": "reversal",
           "episodes": 50,
-          "candidate_ms": 17.6566,
+          "candidate_ms": 17.7368,
           "best_baseline": "cold64",
-          "baseline_ms": 18.3622
+          "baseline_ms": 18.6354
         },
         {
           "world": "correlated",
           "episodes": 50,
-          "candidate_ms": 16.3036,
+          "candidate_ms": 16.2356,
           "best_baseline": "cold64",
-          "baseline_ms": 15.8
+          "baseline_ms": 15.7712
         },
         {
           "world": "quiet",
           "episodes": 50,
-          "candidate_ms": 28.1528,
+          "candidate_ms": 28.0798,
           "best_baseline": "cold64",
-          "baseline_ms": 28.0496
+          "baseline_ms": 28.016
         }
       ],
       "screen_pass": false,
-      "elapsed_seconds": 0.002273
+      "elapsed_seconds": 0.002014
     }
   }
 }
