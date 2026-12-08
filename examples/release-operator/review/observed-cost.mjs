@@ -50,6 +50,8 @@ function replayReceipts(receipts) {
       if (!Array.isArray(steps) || steps.length !== e.order.length ||
           steps.some((step, i) => step?.runId !== receipt.id || step.step !== e.order[i]))
         throw Error("Diagnostic review run or step differs from receipt");
+      if (steps.some(step => step.verdict !== "pass"))
+        throw Error("Expected a passing review verdict for each diagnostic");
     }
     let complete = true;
     for (const check of e.order) {

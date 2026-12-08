@@ -222,7 +222,7 @@ test("prioritize missing timing pairs where swapping could report a failure earl
 
 test("a relabeled audit cannot reuse timing evidence from another review run", () => {
   const original = receipt("archive", true, false);
-  original.evidence.review = {steps: original.evidence.order.map(step => ({step, runId: original.id}))};
+  original.evidence.review = {steps: original.evidence.order.map(step => ({step, runId: original.id, verdict: "pass"}))};
   const copy = structuredClone(original);
   copy.id = "audit-2";
   const snapshot = receipts => ({schema: 1, receipts});
@@ -230,4 +230,18 @@ test("a relabeled audit cannot reuse timing evidence from another review run", (
   assert.throws(() => run(original, copy), /review run/);
   copy.evidence.review.steps[0].runId = copy.id;
   assert.throws(() => replayHistory([snapshot([original]), snapshot([copy])]), /review run/);
+});
+
+test("only admitted diagnostic steps contribute reviewed timing evidence", () => {
+  const row = receipt("boot", true, false);
+  const steps = row.evidence.order.map(step => ({step, runId: row.id, verdict: "pass"}));
+  row.evidence.review = {steps};
+  assert.equal(run(row).observedDelayMs, row.evidence.boot.elapsedMs);
+  for (const step of steps) {
+    step.verdict = "deny";
+    assert.throws(() => run(row), /review verdict/);
+    delete step.verdict;
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /review verdict/);
+    step.verdict = "pass";
+  }
 });
