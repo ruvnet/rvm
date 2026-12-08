@@ -105,3 +105,17 @@ test("direct timing join rejects incomplete receipts before returning inputs", (
   assert.throws(() => joinTimingFile(checkpoint, timings), error =>
     error.coverage?.missingBoot === 1 && error.v1ModeledDelayMs === 29);
 });
+
+test("partial recorded timing rows preserve coverage and the v1 comparator", () => {
+  const receipts = [1, 2].map(slot => ({id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true, bootMs: 1}}}));
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const timings = {model: "full-check-elapsed-ms-v1", checkpointSha256: createHash("sha256").update(bytes).digest("hex"),
+    rows: [{id: "audit-1", archiveElapsedMs: 7}, {id: "audit-2", bootElapsedMs: 11}]};
+  assert.throws(() => replayTimingFile(bytes, JSON.stringify(timings)), error => {
+    assert.deepEqual(error.coverage, {total: 2, complete: 0, missingArchive: 1, missingBoot: 1});
+    assert.equal(error.v1ModeledDelayMs, 58);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});

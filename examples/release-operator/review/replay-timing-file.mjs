@@ -28,7 +28,8 @@ function attachTimings(checkpointBytes, timingBytes) {
     for (const check of ["archive", "boot"]) {
       const result = receipt.evidence[check];
       const field = check + "ElapsedMs";
-      const duration = Object.hasOwn(row, field) ? row[field] : result.elapsedMs;
+      if (!Object.hasOwn(row, field)) continue;
+      const duration = row[field];
       if (!Number.isFinite(duration) || duration < 0 || duration > 86400000)
         throw Error("Invalid full check duration");
       if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration)
