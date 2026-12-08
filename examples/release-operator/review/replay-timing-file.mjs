@@ -107,7 +107,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage,
-      missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, v1ModeledDelayMs: error.v1ModeledDelayMs,
+      missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds, v1ModeledDelayMs: error.v1ModeledDelayMs,
       missingSlotRanges: error.missingSlotRanges, sources}));
     process.exitCode = 1;
   }

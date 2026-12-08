@@ -195,3 +195,27 @@ test("identical timing totals can conceal opposite coverage of failed checks", (
     });
   }
 });
+
+test("prioritize missing timing pairs where swapping could report a failure earlier", () => {
+  for (const first of ["archive", "boot"]) {
+    const rows = [[true,true], [false,true], [true,false], [false,false], [true,false], [false,false]]
+      .map(([firstOK, secondOK], i) => {
+        const r = receipt(first, true, true);
+        r.id = "audit-" + i;
+        const [a, b] = r.evidence.order;
+        r.evidence[a].ok = firstOK;
+        r.evidence[b].ok = secondOK;
+        delete r.evidence[b].elapsedMs;
+        return r;
+      });
+    rows[4].evidence[first].elapsedMs = 0;
+    delete rows[5].evidence[first].elapsedMs;
+    rows[5].evidence[rows[5].evidence.order[1]].elapsedMs = 86400000;
+    assert.throws(() => run(...rows), error => {
+      assert.deepEqual(error.timingPriorityIds, ["audit-2", "audit-3"]);
+      assert.equal(error.coverage.complete, 0);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+});

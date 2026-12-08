@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
+const maxDurationMs = 86400000;
 const v1Costs = {archive: 24, boot: 5};
 
 export function v1ReportingDelayMs(evidence, first) {
@@ -28,6 +29,7 @@ function replayReceipts(receipts) {
   const missingTimingIds = {archive: [], boot: []};
   const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
   const timedOutcomes = {...outcomes};
+  const timingPriorityIds = [];
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
@@ -55,7 +57,7 @@ function replayReceipts(receipts) {
         continue;
       }
       if (!Number.isFinite(result.elapsedMs) ||
-          result.elapsedMs < 0 || result.elapsedMs > 86400000)
+          result.elapsedMs < 0 || result.elapsedMs > maxDurationMs)
         throw Error("Full paired check durations and outcomes required");
     }
     if (Object.hasOwn(e, "passed") && e.passed !== (e.archive.ok && e.boot.ok))
@@ -67,7 +69,14 @@ function replayReceipts(receipts) {
       : (e[second].ok ? "onlyFirstFailed" : "bothFailed");
     outcomes[outcome]++;
     v1ModeledDelayMs += v1ReportingDelayMs(e, first);
-    if (!complete) continue;
+    if (!complete) {
+      // With fixed durations, moving a failing second check forward can save time
+      // only if the first check took time. An unknown duration may be positive.
+      const firstUpper = e[first].elapsedMs ?? maxDurationMs;
+      const secondLower = e[first].ok ? 0 : (e[second].elapsedMs ?? 0);
+      if (!e[second].ok && firstUpper > secondLower) timingPriorityIds.push(receipt.id);
+      continue;
+    }
     timedOutcomes[outcome]++;
     coverage.complete++;
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
@@ -79,6 +88,7 @@ function replayReceipts(receipts) {
     error.v1ModeledDelayMs = v1ModeledDelayMs;
     error.outcomes = outcomes;
     error.timedOutcomes = timedOutcomes;
+    error.timingPriorityIds = timingPriorityIds;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
   }
@@ -156,7 +166,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(JSON.stringify({...result, ...provenance}));
   } catch (error) {
     if (!error.coverage) throw error;
-    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes,
+    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
       v1ModeledDelayMs: error.v1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance}));
     process.exitCode = 1;
   }
