@@ -96,3 +96,12 @@ test("freeze and evaluate separately retained timings with traceable source byte
   assert.throws(() => fixedOrderHoldout([source("audit-1", 8)], [holdout], freeze), /freeze/);
   assert.throws(() => fixedOrderHoldout([train], [train], freeze), /follow/);
 });
+
+test("direct timing join rejects incomplete receipts before returning inputs", () => {
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true, elapsedMs: 7}, boot: {ok: true, bootMs: 3}}}]});
+  const timings = JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"), rows: []});
+  assert.throws(() => joinTimingFile(checkpoint, timings), error =>
+    error.coverage?.missingBoot === 1 && error.v1ModeledDelayMs === 29);
+});

@@ -7,7 +7,7 @@ import {replay, replayHistory} from "./observed-cost.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
-export function joinTimingFile(checkpointBytes, timingBytes) {
+function attachTimings(checkpointBytes, timingBytes) {
   const checkpoint = JSON.parse(checkpointBytes);
   const timings = JSON.parse(timingBytes);
   const checkpointSha256 = digest(checkpointBytes);
@@ -40,13 +40,18 @@ export function joinTimingFile(checkpointBytes, timingBytes) {
   return {checkpoint, source: {checkpointSha256, timingsSha256: digest(timingBytes)}};
 }
 
+export function joinTimingFile(checkpointBytes, timingBytes) {
+  const joined = attachTimings(checkpointBytes, timingBytes);
+  return {...joined, score: replay(joined.checkpoint)};
+}
+
 export function replayTimingFile(checkpointBytes, timingBytes) {
-  const {checkpoint, source} = joinTimingFile(checkpointBytes, timingBytes);
-  return {...replay(checkpoint), ...source};
+  const {score, source} = joinTimingFile(checkpointBytes, timingBytes);
+  return {...score, ...source};
 }
 
 export function replayTimingHistory(pairs) {
-  const joined = pairs.map(([checkpoint, timings]) => joinTimingFile(checkpoint, timings));
+  const joined = pairs.map(([checkpoint, timings]) => attachTimings(checkpoint, timings));
   return {...replayHistory(joined.map(row => row.checkpoint)), sources: joined.map(row => row.source)};
 }
 
