@@ -137,6 +137,22 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(limits(16, 1)["recovery_lag_at_first_shared_switch"],
                          {"earliest": 1, "latest": 14})
 
+    def test_half_window_recovery_tail_counts_distinct_placements(self):
+        for width in (2, 4, 8):
+            for prior in PRIORS:
+                row = limits(width, prior)
+                limit = row["max_shared_failures_for_archive_first"]
+                tail = row["half_window_recovery_tail_at_first_switch"]
+                if limit is None:
+                    self.assertIsNone(tail)
+                    continue
+                histories = [h for h in product((False, True), repeat=width) if sum(h) == limit + 1]
+                remaining = [h[width // 2:] for h in histories]
+                slow = sum(5 * (prior + width) < 24 * (prior + sum(h)) for h in remaining)
+                self.assertEqual(tail, {"still_boot_first": slow, "placements": len(histories)})
+        self.assertEqual(limits(16, 1)["half_window_recovery_tail_at_first_switch"],
+                         {"still_boot_first": 56, "placements": 560})
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))

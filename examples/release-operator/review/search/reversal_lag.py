@@ -7,6 +7,7 @@ None means unreachable even after replacing the whole window. These synthetic
 step responses do not estimate field latency or change a policy score.
 """
 import json
+from math import comb
 
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
@@ -93,6 +94,13 @@ def limits(width, prior):
         "recovery_lag_at_first_shared_switch": (
             recovery_lag_bounds(width, prior, shared_limit + 1) if shared_limit >= 0 else None
         ),
+        # At the first switching count, evicting even one shared failure
+        # restores archive first. Count placements surviving half a window
+        # of archive-only observations; these counts are not field odds.
+        "half_window_recovery_tail_at_first_switch": ({
+            "still_boot_first": comb(width - width // 2, shared_limit + 1),
+            "placements": comb(width, shared_limit + 1),
+        } if shared_limit >= 0 else None),
         "max_shared_failures_for_archive_first": shared_limit if shared_limit >= 0 else None,
     }
 
