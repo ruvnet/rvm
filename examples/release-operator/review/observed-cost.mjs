@@ -93,6 +93,9 @@ function replayReceipts(receipts) {
       if (check === "archive" && result.ok && Object.entries(archiveFixture).some(
         ([key, expected]) => Object.hasOwn(result, key) && result[key] !== expected))
         throw Error("Recorded archive fixture differs from pinned QA probe");
+      if (check === "boot" && result.ok && Object.hasOwn(result, "debianVersion") &&
+          (typeof result.debianVersion !== "string" || !/^13(?:\.\d+)*$/.test(result.debianVersion)))
+        throw Error("Recorded Debian version differs from pinned boot probe");
       if (!Object.hasOwn(result, "elapsedMs")) {
         if (check === "archive") coverage.missingArchive++;
         else coverage.missingBoot++;

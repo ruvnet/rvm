@@ -405,3 +405,17 @@ test("successful archive timings belong to the pinned fixture when identity is s
     assert.throws(() => replayHistory([{schema: 1, receipts: [changed]}]), /archive fixture/);
   }
 });
+
+test("successful boot timings with a declared guest version require Debian 13", () => {
+  const row = receipt("boot", true, true);
+  const expected = run(row);
+  for (const version of ["13", "13.7", "13.7.1"]) {
+    row.evidence.boot.debianVersion = version;
+    assert.deepEqual(run(row), expected);
+  }
+  for (const version of ["12.9", "130", "13.x", 13, null]) {
+    row.evidence.boot.debianVersion = version;
+    assert.throws(() => run(row), /Debian version/);
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /Debian version/);
+  }
+});
