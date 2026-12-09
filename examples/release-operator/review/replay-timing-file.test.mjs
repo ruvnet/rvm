@@ -217,3 +217,20 @@ test("rolling timing replay stops reading at the first excess unique receipt", (
   }
   assert.throws(() => replayTimingHistory(pairs()), /at most 360 unique receipts/);
 });
+
+test("incomplete replay identifies the exact input bytes in direct and pooled calls", () => {
+  const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true}}}]});
+  const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: sha(checkpoint), rows: []});
+  const pair = [checkpoint, timings];
+  const later = [checkpoint, timings + "\n"];
+  for (const [run, pairs] of [[() => replayTimingFile(...pair), [pair]], [() => replayTimingHistory([pair, later]), [pair, later]]]) {
+    assert.throws(run, error => {
+      assert.equal(error.coverage.complete, 0);
+      assert.equal(error.observedDelayMs, undefined);
+      assert.deepEqual(error.sources, pairs.map(([c, t]) => ({checkpointSha256: sha(c), timingsSha256: sha(t)})));
+      return true;
+    });
+  }
+});

@@ -41,9 +41,18 @@ function attachTimings(checkpointBytes, timingBytes, checkpoint = JSON.parse(che
   return {checkpoint, source: {checkpointSha256, timingsSha256: digest(timingBytes)}};
 }
 
+function scoreWithSources(score, input, sources) {
+  try {
+    return score(input);
+  } catch (error) {
+    if (error.coverage) error.sources = sources;
+    throw error;
+  }
+}
+
 export function joinTimingFile(checkpointBytes, timingBytes) {
   const joined = attachTimings(checkpointBytes, timingBytes);
-  return {...joined, score: replay(joined.checkpoint)};
+  return {...joined, score: scoreWithSources(replay, joined.checkpoint, [joined.source])};
 }
 
 export function replayTimingFile(checkpointBytes, timingBytes) {
@@ -80,7 +89,7 @@ export function joinTimingHistory(pairs) {
     sources.push(joined.source);
   }
   const snapshots = [...checkpoints.values()];
-  return {checkpoints: snapshots, score: replayHistory(snapshots), sources};
+  return {checkpoints: snapshots, score: scoreWithSources(replayHistory, snapshots, sources), sources};
 }
 
 export function replayTimingHistory(pairs) {
@@ -91,12 +100,10 @@ export function replayTimingHistory(pairs) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const paths = process.argv.slice(2);
   if (!paths.length || paths.length % 2) throw Error("Expected pairs of CHECKPOINT.json TIMINGS.json");
-  const sources = [];
   function* readPairs() {
     for (let i = 0; i < paths.length; i += 2) {
       const checkpoint = readFileSync(paths[i]);
       const timings = readFileSync(paths[i + 1]);
-      sources.push({checkpointSha256: digest(checkpoint), timingsSha256: digest(timings)});
       yield [checkpoint, timings];
     }
   }
@@ -108,7 +115,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage,
       missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds, v1ModeledDelayMs: error.v1ModeledDelayMs,
-      missingSlotRanges: error.missingSlotRanges, sources}));
+      missingSlotRanges: error.missingSlotRanges, sources: error.sources}));
     process.exitCode = 1;
   }
 }
