@@ -150,6 +150,7 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
     throw Error("Expected a window of 1 to 360 audit slots");
   const bySlot = new Map(uniqueReceipts(snapshots).map(row => [Number(row.id.slice(6)), row.evidence]));
   const byFirstCheck = {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
+  const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
   for (let offset = 0; offset < expected; offset++) {
@@ -161,10 +162,16 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
     }
     const group = byFirstCheck[evidence.order[0]];
     group.recorded++;
-    if (Object.hasOwn(evidence.archive, "elapsedMs") && Object.hasOwn(evidence.boot, "elapsedMs"))
+    const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
+    const bootTimed = Object.hasOwn(evidence.boot, "elapsedMs");
+    if (archiveTimed && bootTimed) {
+      timingPairs.both++;
       group.timed++;
+    } else if (archiveTimed) timingPairs.archiveOnly++;
+    else if (bootTimed) timingPairs.bootOnly++;
+    else timingPairs.neither++;
   }
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, byFirstCheck};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, byFirstCheck, timingPairs};
 }
 
 export function replayHistoryWithReceipts(snapshots) {

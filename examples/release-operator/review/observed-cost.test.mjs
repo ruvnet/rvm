@@ -7,6 +7,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
   delete rows[1].evidence.archive.elapsedMs;
   const history = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
   assert.deepEqual(receiptWindowCoverage(history, 2, 6), {
+    timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
   });
@@ -310,4 +311,18 @@ test("reviewed timing pairs reject a substituted recorded policy digest", () => 
   assert.equal(run(row).cases, 1);
   row.evidence.review.policyDigest = "0".repeat(64);
   assert.throws(() => run(row), /policy digest/i);
+});
+
+test("window timing coverage identifies which full duration completes each partial pair", () => {
+  const rows = [1, 2, 3, 4, 5].map(slot =>
+    ({...receipt("archive", true, true), id: "audit-" + slot}));
+  delete rows[0].evidence.boot.elapsedMs;
+  delete rows[1].evidence.archive.elapsedMs;
+  rows[1].evidence.boot.elapsedMs = 0;
+  delete rows[2].evidence.archive.elapsedMs;
+  delete rows[2].evidence.boot.elapsedMs;
+  rows[2].evidence.boot.bootMs = 10;
+  const snapshots = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const coverage = receiptWindowCoverage(snapshots, 1, 4);
+  assert.deepEqual(coverage.timingPairs, {both: 1, archiveOnly: 1, bootOnly: 1, neither: 1});
 });
