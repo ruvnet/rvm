@@ -52,6 +52,8 @@ function replayReceipts(receipts) {
       if (!Array.isArray(steps) || steps.length !== expectedSteps.length ||
           steps.some((step, i) => step?.runId !== receipt.id || step.step !== expectedSteps[i]))
         throw Error("Diagnostic review run or step differs from receipt");
+      if (steps.slice(0, e.order.length).some(step => step.agent !== "rGi"))
+        throw Error("Unexpected diagnostic review agent");
       if (bootFirst && steps.at(-1).agent !== "autogenous-wasm")
         throw Error("Unexpected reorder review agent");
       if (steps.some(step => step.verdict !== "pass"))

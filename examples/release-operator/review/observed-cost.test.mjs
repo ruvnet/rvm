@@ -222,7 +222,7 @@ test("prioritize missing timing pairs where swapping could report a failure earl
 
 test("a relabeled audit cannot reuse timing evidence from another review run", () => {
   const original = receipt("archive", true, false);
-  original.evidence.review = {steps: original.evidence.order.map(step => ({step, runId: original.id, verdict: "pass"}))};
+  original.evidence.review = {steps: original.evidence.order.map(step => ({step, agent: "rGi", runId: original.id, verdict: "pass"}))};
   const copy = structuredClone(original);
   copy.id = "audit-2";
   const snapshot = receipts => ({schema: 1, receipts});
@@ -234,7 +234,7 @@ test("a relabeled audit cannot reuse timing evidence from another review run", (
 
 test("only admitted diagnostic steps contribute reviewed timing evidence", () => {
   const row = receipt("boot", true, false);
-  const steps = row.evidence.order.map(step => ({step, runId: row.id, verdict: "pass"}));
+  const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
   steps.push({step: "admit-reorder", agent: "autogenous-wasm", runId: row.id, verdict: "pass"});
   row.evidence.review = {steps};
   assert.equal(run(row).observedDelayMs, row.evidence.boot.elapsedMs);
@@ -249,7 +249,7 @@ test("only admitted diagnostic steps contribute reviewed timing evidence", () =>
 
 test("a reviewed boot-first plan requires the pinned reorder admission", () => {
   const row = receipt("boot", true, false);
-  const diagnostics = row.evidence.order.map(step => ({step, runId: row.id, verdict: "pass"}));
+  const diagnostics = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
   const admission = {step: "admit-reorder", agent: "autogenous-wasm", runId: row.id, verdict: "pass"};
   row.evidence.review = {steps: [...diagnostics, admission]};
   assert.equal(run(row).observedDelayMs, row.evidence.boot.elapsedMs);
@@ -257,5 +257,22 @@ test("a reviewed boot-first plan requires the pinned reorder admission", () => {
       [{...admission, step: "boot"}], [{...admission, runId: "audit-2"}], [{...admission, verdict: "gated"}]]) {
     row.evidence.review.steps = [...diagnostics, ...tail];
     assert.throws(() => run(row), /review/);
+  }
+});
+
+test("reviewed durations require an rGi decision for each diagnostic", () => {
+  for (const first of ["archive", "boot"]) {
+    const row = receipt(first, true, false);
+    const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+    if (first === "boot") steps.push({step: "admit-reorder", agent: "autogenous-wasm", runId: row.id, verdict: "pass"});
+    row.evidence.review = {steps};
+    assert.equal(run(row).cases, 1);
+    for (const diagnostic of steps.slice(0, 2)) {
+      diagnostic.agent = "autogenous-wasm";
+      assert.throws(() => run(row), /diagnostic review agent/i);
+      delete diagnostic.agent;
+      assert.throws(() => run(row), /diagnostic review agent/i);
+      diagnostic.agent = "rGi";
+    }
   }
 });
