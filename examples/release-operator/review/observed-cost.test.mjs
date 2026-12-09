@@ -419,3 +419,15 @@ test("successful boot timings with a declared guest version require Debian 13", 
     assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /Debian version/);
   }
 });
+
+test("missing full boot timing distinguishes recoverable coverage from impossible startup data", () => {
+  const row = receipt("archive", true, true);
+  delete row.evidence.boot.elapsedMs;
+  for (const invalid of [-1, null, "2341", 1.5, 86400001]) {
+    row.evidence.boot.bootMs = invalid;
+    assert.throws(() => run(row), /guest startup/);
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /guest startup/);
+  }
+  row.evidence.boot.bootMs = 2341;
+  assert.throws(() => run(row), error => error.coverage?.missingBoot === 1);
+});

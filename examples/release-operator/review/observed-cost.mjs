@@ -96,6 +96,14 @@ function replayReceipts(receipts) {
       if (check === "boot" && result.ok && Object.hasOwn(result, "debianVersion") &&
           (typeof result.debianVersion !== "string" || !/^13(?:\.\d+)*$/.test(result.debianVersion)))
         throw Error("Recorded Debian version differs from pinned boot probe");
+      if (Object.hasOwn(result, "elapsedMs") && (!Number.isFinite(result.elapsedMs) ||
+          result.elapsedMs < 0 || result.elapsedMs > maxDurationMs))
+        throw Error("Full paired check durations and outcomes required");
+      // The workbench rounds the nested guest startup interval to the nearest ms.
+      if (check === "boot" && Object.hasOwn(result, "bootMs") &&
+          (!Number.isSafeInteger(result.bootMs) || result.bootMs < 0 ||
+           (result.elapsedMs ?? maxDurationMs) < result.bootMs - 0.5))
+        throw Error("Full boot duration is inconsistent with recorded guest startup");
       if (!Object.hasOwn(result, "elapsedMs")) {
         if (check === "archive") coverage.missingArchive++;
         else coverage.missingBoot++;
@@ -103,14 +111,6 @@ function replayReceipts(receipts) {
         complete = false;
         continue;
       }
-      if (!Number.isFinite(result.elapsedMs) ||
-          result.elapsedMs < 0 || result.elapsedMs > maxDurationMs)
-        throw Error("Full paired check durations and outcomes required");
-      // The workbench rounds the nested guest startup interval to the nearest ms.
-      if (check === "boot" && Object.hasOwn(result, "bootMs") &&
-          (!Number.isSafeInteger(result.bootMs) || result.bootMs < 0 ||
-           result.elapsedMs < result.bootMs - 0.5))
-        throw Error("Full boot duration is inconsistent with recorded guest startup");
     }
     if (Object.hasOwn(e, "passed") && e.passed !== (e.archive.ok && e.boot.ok))
       throw Error("Recorded verdict disagrees with diagnostic outcomes");
