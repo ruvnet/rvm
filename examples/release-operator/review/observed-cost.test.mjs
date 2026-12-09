@@ -348,3 +348,16 @@ test("CLI stops opening checkpoints at the first excess unique receipt", t => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /at most 360 unique receipts/);
 });
+
+test("an explicit diagnostic failure category must match the check and its outcome", () => {
+  const errors = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
+  for (const check of ["archive", "boot"]) {
+    const row = receipt("archive", true, true);
+    row.evidence[check].error = errors[check];
+    assert.throws(() => run(row), /failure category/);
+    row.evidence[check].ok = false;
+    assert.equal(run(row).cases, 1);
+    row.evidence[check].error = errors[check === "archive" ? "boot" : "archive"];
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /failure category/);
+  }
+});
