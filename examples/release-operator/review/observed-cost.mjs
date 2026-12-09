@@ -7,6 +7,8 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
+// SHA256 of the rGi policy used by the pinned release operator.
+const reviewedPolicyDigest = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5";
 const maxDurationMs = 86400000;
 const v1Costs = {archive: 24, boot: 5};
 
@@ -46,6 +48,8 @@ function replayReceipts(receipts) {
     if (!['["archive","boot"]','["boot","archive"]'].includes(order))
       throw Error("Invalid diagnostic order");
     if (Object.hasOwn(e, "review")) {
+      if (e.review && Object.hasOwn(e.review, "policyDigest") && e.review.policyDigest !== reviewedPolicyDigest)
+        throw Error("Recorded policy digest differs from pinned review policy");
       if (e.review && Object.hasOwn(e.review, "planHash") &&
           e.review.planHash !== createHash("sha256").update(order).digest("hex"))
         throw Error("Recorded plan digest differs from diagnostic order");

@@ -292,3 +292,12 @@ test("a recorded plan digest must bind the order used for timing replay", () => 
     assert.throws(() => run(row), /plan digest/);
   }
 });
+
+test("reviewed timing pairs reject a substituted recorded policy digest", () => {
+  const row = receipt("archive", true, false);
+  const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+  row.evidence.review = {steps, policyDigest: "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5"};
+  assert.equal(run(row).cases, 1);
+  row.evidence.review.policyDigest = "0".repeat(64);
+  assert.throws(() => run(row), /policy digest/i);
+});
