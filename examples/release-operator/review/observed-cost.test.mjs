@@ -276,3 +276,19 @@ test("reviewed durations require an rGi decision for each diagnostic", () => {
     }
   }
 });
+
+test("a recorded plan digest must bind the order used for timing replay", () => {
+  const hashes = {
+    archive: "f4cf451de17290f09f9fe0a8617ea0c958110ab775a196c2530cb8cc1c26023f",
+    boot: "2649cf698659f8584c3d7e08d8bd6bafcc576958aef2adb8464d0ca44d96856d"
+  };
+  for (const first of ["boot", "archive"]) {
+    const row = receipt(first, true, false);
+    const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+    if (first === "boot") steps.push({step: "admit-reorder", agent: "autogenous-wasm", runId: row.id, verdict: "pass"});
+    row.evidence.review = {steps, planHash: hashes[first]};
+    assert.equal(run(row).cases, 1);
+    row.evidence.review.planHash = hashes[row.evidence.order[1]];
+    assert.throws(() => run(row), /plan digest/);
+  }
+});

@@ -46,6 +46,9 @@ function replayReceipts(receipts) {
     if (!['["archive","boot"]','["boot","archive"]'].includes(order))
       throw Error("Invalid diagnostic order");
     if (Object.hasOwn(e, "review")) {
+      if (e.review && Object.hasOwn(e.review, "planHash") &&
+          e.review.planHash !== createHash("sha256").update(order).digest("hex"))
+        throw Error("Recorded plan digest differs from diagnostic order");
       const steps = e.review?.steps;
       const bootFirst = e.order[0] === "boot";
       const expectedSteps = bootFirst ? [...e.order, "admit-reorder"] : e.order;
