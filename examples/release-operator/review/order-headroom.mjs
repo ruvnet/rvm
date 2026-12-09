@@ -44,11 +44,19 @@ export function freezeFixedOrder(trainingSnapshots) {
   const training = replayHistoryWithReceipts(trainingSnapshots);
   // Common waiting time cancels. Sum the paired difference before pooling
   // so long successful checks cannot round away a small failure-time advantage.
+  // Neumaier compensation retains low-order terms when large gains and
+  // losses cancel across different training receipts.
   let archiveFirstExtraMs = 0;
+  let correctionMs = 0;
   for (const {evidence: {archive, boot}} of training.receipts) {
-    archiveFirstExtraMs += (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs);
+    const delta = (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs);
+    const next = archiveFirstExtraMs + delta;
+    correctionMs += Math.abs(archiveFirstExtraMs) >= Math.abs(delta)
+      ? (archiveFirstExtraMs - next) + delta
+      : (delta - next) + archiveFirstExtraMs;
+    archiveFirstExtraMs = next;
   }
-  const selected = archiveFirstExtraMs <= 0 ? "archiveFirst" : "bootFirst";
+  const selected = archiveFirstExtraMs + correctionMs <= 0 ? "archiveFirst" : "bootFirst";
   return Object.freeze({
     model: "fixed-order-freeze-v1", selected,
     trainingEnd: training.receipts.at(-1).id, trainingCases: training.receipts.length,

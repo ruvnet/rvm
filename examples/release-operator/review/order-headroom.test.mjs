@@ -216,3 +216,21 @@ test("long successful checks cannot erase a measured fixed-order advantage", () 
   failure.evidence.archive.elapsedMs = 1;
   assert.equal(freezeFixedOrder(snapshots).selected, "archiveFirst");
 });
+
+test("opposing training gains preserve a nanosecond advantage in either sequence", () => {
+  const positive = Array(128).fill(86400000);
+  const negative = positive.map(value => -value);
+  for (const middle of [0.000001, 0.000002]) {
+    for (const differences of [[...positive, middle, ...negative, -0.000001], [...negative, middle, ...positive, -0.000001]]) {
+      const snapshots = [];
+      for (const [i, difference] of differences.entries()) {
+        const row = fixture("archive", difference >= 0, difference < 0).receipts[0];
+        row.id = "audit-" + (i + 1);
+        row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = Math.abs(difference);
+        if (i % 64 === 0) snapshots.push({schema: 1, receipts: []});
+        snapshots.at(-1).receipts.push(row);
+      }
+      assert.equal(freezeFixedOrder(snapshots).selected, middle > 0.000001 ? "bootFirst" : "archiveFirst");
+    }
+  }
+});
