@@ -73,7 +73,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
     reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
-    worstLeaveOneOut: null,
+    oppositeTimingPredictions: [], worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
     bothFailed: { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 },
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
@@ -182,6 +182,7 @@ test("v1 and timed replay can disagree on the same frozen order and joint failur
   receipt.evidence.boot.elapsedMs = 40;
   const result = fixedOrderHoldout([train], [later], freezeFixedOrder([train]));
   assert.equal(result.selected, "archiveFirst");
+  assert.deepEqual(result.oppositeTimingPredictions, ["audit-2"]);
   assert.equal(result.recordedDelayMs - result.selectedDelayMs, 38);
   assert.equal(result.v1ModeledDelayMs - result.selectedV1ModeledDelayMs, -19);
 });
@@ -238,4 +239,20 @@ test("opposing training gains preserve a nanosecond advantage in either sequence
       assert.equal(freezeFixedOrder(snapshots).selected, middle > 0.000001 ? "bootFirst" : "archiveFirst");
     }
   }
+});
+
+test("aggregate gains can hide opposite per-receipt timing predictions", () => {
+  const train = fixture("archive", true, false);
+  const rows = [[2, 40], [80, 2], [7, 7]].map(([archiveMs, bootMs], i) => {
+    const row = fixture("archive", false, false).receipts[0];
+    row.id = "audit-" + (i + 2);
+    row.evidence.archive.elapsedMs = archiveMs;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  const data = {schema: 1, receipts: rows};
+  const result = fixedOrderHoldout([train], [data, data]);
+  assert.ok(result.selectedDelayMs < result.recordedDelayMs);
+  assert.ok(result.selectedV1ModeledDelayMs < result.v1ModeledDelayMs);
+  assert.deepEqual(result.oppositeTimingPredictions, ["audit-2"]);
 });

@@ -101,9 +101,11 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   let reorderedCases = 0;
   let selectedV1ModeledDelayMs = 0;
   const savings = [];
+  const oppositeTimingPredictions = [];
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
   for (const { id, evidence } of holdout.receipts) {
-    selectedV1ModeledDelayMs += v1ReportingDelayMs(evidence, first);
+    const selectedV1 = v1ReportingDelayMs(evidence, first);
+    selectedV1ModeledDelayMs += selectedV1;
     const [recordedFirst, recordedSecond] = evidence.order;
     let extra = 0;
     if (recordedFirst !== first) {
@@ -112,6 +114,8 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
       // omitted by an early failure differs between the two reporting delays.
       extra = (evidence[recordedFirst].ok ? 0 : evidence[recordedSecond].elapsedMs)
         - (evidence[first].ok ? 0 : evidence[recordedFirst].elapsedMs);
+      const modeledExtra = selectedV1 - v1ReportingDelayMs(evidence, recordedFirst);
+      if (Math.sign(extra) * Math.sign(modeledExtra) < 0) oppositeTimingPredictions.push(id);
       if (extra > 0) {
         regressions.cases++;
         regressions.totalExtraMs += extra;
@@ -141,7 +145,7 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
     ? sumPairedDeltas(savings) / reorderedCases : null;
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
-    reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut,
+    reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, holdoutCases: comparison.cases,
