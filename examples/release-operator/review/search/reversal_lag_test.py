@@ -153,6 +153,27 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(limits(16, 1)["half_window_recovery_tail_at_first_switch"],
                          {"still_boot_first": 56, "placements": 560})
 
+    def test_quiet_gap_and_archive_recurrence_across_frozen_grid(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            history = [True] * width
+            def first_choice(target, incoming):
+                for count in range(width + 1):
+                    archive_first = 5 * (prior + sum(history)) >= 24 * prior
+                    if archive_first == target:
+                        return count
+                    history.pop(0)
+                    history.append(incoming)
+                return None
+
+            lost = first_choice(False, False)
+            history = [False] * width
+            restored = first_choice(True, True)
+            self.assertEqual(limits(width, prior)["quiet_gap_response"],
+                             {"clear_until_boot_first": lost,
+                              "archive_failures_until_archive_first": restored})
+        self.assertEqual(limits(16, 1)["quiet_gap_response"],
+                         {"clear_until_boot_first": 13, "archive_failures_until_archive_first": 4})
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))

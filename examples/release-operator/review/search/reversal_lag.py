@@ -64,6 +64,9 @@ def limits(width, prior):
     # Every observation contains an archive failure. If k also contain boot
     # failures, archive remains first while 5*(prior+width) >= 24*(prior+k).
     shared_limit = (5 * width - 19 * prior) // 24
+    # With no boot failures, archive is first once 5 * archive_count >= 19 * prior.
+    # A clear observation evicts an archive failure from a full archive-only window.
+    archive_threshold = (19 * prior + 4) // 5
     full_burst = shared_burst_cost(width, prior, width)
     # Keeping archive first costs 19 extra ms per joint failure and zero on
     # recovery. Before a switch the rules tie. Once switched, the adaptive
@@ -74,6 +77,11 @@ def limits(width, prior):
         "prior": prior,
         "archive_after_boot": archive_lag if archive_lag <= width else None,
         "boot_after_archive": boot_lag,
+        "quiet_gap_response": {
+            "clear_until_boot_first": max(0, width - archive_threshold + 1),
+            # Starting from a completely clear window, then recurring archive failures.
+            "archive_failures_until_archive_first": archive_threshold if archive_threshold <= width else None,
+        },
         # Excess time until the first failure report over the first width
         # incidents after reversal. An incorrect first check adds its full
         # modeled duration. An unreachable switch loses on every incident.
