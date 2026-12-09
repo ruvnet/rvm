@@ -12,6 +12,12 @@ const reviewedPolicyDigest = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a
 // Digest of PURPOSE.md at the trusted QA operator revision.
 const auditPurposeDigest = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec";
 const failureCategory = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
+// Archive identity recorded by probe.mjs at the commissioned operator pin.
+const archiveFixture = {
+  sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382",
+  bytes: 4459466,
+  runtime: "rust-wasmi-wasip1"
+};
 const maxDurationMs = 86400000;
 const v1Costs = {archive: 24, boot: 5};
 
@@ -84,6 +90,9 @@ function replayReceipts(receipts) {
       if (typeof result?.ok !== "boolean") throw Error("Invalid diagnostic outcome");
       if (Object.hasOwn(result, "error") && (result.ok || result.error !== failureCategory[check]))
         throw Error("Diagnostic failure category disagrees with recorded outcome or check");
+      if (check === "archive" && result.ok && Object.entries(archiveFixture).some(
+        ([key, expected]) => Object.hasOwn(result, key) && result[key] !== expected))
+        throw Error("Recorded archive fixture differs from pinned QA probe");
       if (!Object.hasOwn(result, "elapsedMs")) {
         if (check === "archive") coverage.missingArchive++;
         else coverage.missingBoot++;

@@ -387,3 +387,21 @@ test("declared checkpoint metadata detects lost receipts before scoring or pooli
   const retained = Array.from({length: 64}, (_, i) => ({...row, id: "audit-" + (i + 7)}));
   assert.equal(replay({...checkpoint, generation: 68, lastSlot: 70, receipts: retained}).cases, 64);
 });
+
+test("successful archive timings belong to the pinned fixture when identity is supplied", () => {
+  const row = receipt("archive", true, true);
+  const original = run(row);
+  Object.assign(row.evidence.archive, {
+    sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382",
+    bytes: 4459466,
+    runtime: "rust-wasmi-wasip1"
+  });
+  assert.deepEqual(run(row), original);
+  for (const patch of [{sha256: "0".repeat(64)}, {bytes: 4459465}, {runtime: "other"}]) {
+    const changed = structuredClone(row);
+    Object.assign(changed.evidence.archive, patch);
+    assert.throws(() => run(changed), /archive fixture/);
+    delete changed.evidence.boot.elapsedMs;
+    assert.throws(() => replayHistory([{schema: 1, receipts: [changed]}]), /archive fixture/);
+  }
+});
