@@ -87,6 +87,16 @@ test("an unsupported receipt version cannot enter a v1 replay through a valid ch
     assert.throws(() => replayHistory([snapshot]), /receipt version/);
   }
 });
+test("timing replay rejects receipts that declare a different audit charter", () => {
+  const row = receipt("archive", false, true);
+  const purposeSha256 = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec";
+  assert.deepEqual(run({...row, purposeSha256}), run(row));
+  for (const digest of ["0".repeat(64), null]) {
+    const snapshot = {schema: 1, receipts: [{...row, purposeSha256: digest}]};
+    assert.throws(() => replay(snapshot), /charter/);
+    assert.throws(() => replayHistory([snapshot]), /charter/);
+  }
+});
 test("only canonical string receipt IDs contribute to replay", () => {
   const row = receipt("archive", true, true);
   for (const id of [["audit-1"], [["audit-1"]], null, 1, "audit-01", "audit-9007199254740992"]) {

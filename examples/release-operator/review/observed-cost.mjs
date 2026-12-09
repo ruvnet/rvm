@@ -9,6 +9,8 @@ import { isDeepStrictEqual } from "node:util";
 
 // SHA256 of the rGi policy used by the pinned release operator.
 const reviewedPolicyDigest = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5";
+// Digest of PURPOSE.md at the trusted QA operator revision.
+const auditPurposeDigest = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec";
 const maxDurationMs = 86400000;
 const v1Costs = {archive: 24, boot: 5};
 
@@ -36,6 +38,8 @@ function replayReceipts(receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
       throw Error("Unsupported audit receipt version");
+    if (Object.hasOwn(receipt, "purposeSha256") && receipt.purposeSha256 !== auditPurposeDigest)
+      throw Error("Recorded audit charter differs from pinned purpose");
     const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);
     if (!Number.isSafeInteger(slot) || slot <= previous || receipt.mode !== "audit" ||
         receipt.actualMoneyMovedCents !== 0) throw Error("Invalid audit sequence");
