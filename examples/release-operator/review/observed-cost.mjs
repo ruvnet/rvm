@@ -24,7 +24,14 @@ export function replay(checkpoint) {
   if (checkpoint?.schema !== 1 || !Array.isArray(checkpoint.receipts) ||
       !checkpoint.receipts.length || checkpoint.receipts.length > 64)
     throw Error("Expected 1 to 64 retained audit receipts");
-  return replayReceipts(checkpoint.receipts);
+  const {receipts, generation, lastSlot} = checkpoint;
+  if (Object.hasOwn(checkpoint, "generation") &&
+      (!Number.isSafeInteger(generation) || receipts.length !== Math.min(generation, 64)))
+    throw Error("Declared generation differs from retained checkpoint history");
+  if (Object.hasOwn(checkpoint, "lastSlot") &&
+      (!Number.isSafeInteger(lastSlot) || receipts.at(-1)?.id !== "audit-" + lastSlot))
+    throw Error("Declared last slot differs from retained checkpoint history");
+  return replayReceipts(receipts);
 }
 
 function replayReceipts(receipts) {

@@ -374,3 +374,16 @@ test("full boot time must contain the rounded guest startup interval", () => {
   delete row.evidence.boot.elapsedMs;
   assert.throws(() => run(row), e => e.coverage?.missingBoot === 1);
 });
+
+test("declared checkpoint metadata detects lost receipts before scoring or pooling", () => {
+  const row = receipt("archive", true, true);
+  const checkpoint = {schema: 1, generation: 1, lastSlot: 1, receipts: [row]};
+  assert.deepEqual(replay(checkpoint), run(row));
+  for (const patch of [{generation: 2}, {lastSlot: 2}, {generation: "1"}, {lastSlot: "1"}]) {
+    const incomplete = {...checkpoint, ...patch};
+    assert.throws(() => replay(incomplete), /checkpoint history/);
+    assert.throws(() => replayHistory([checkpoint, incomplete]), /checkpoint history/);
+  }
+  const retained = Array.from({length: 64}, (_, i) => ({...row, id: "audit-" + (i + 7)}));
+  assert.equal(replay({...checkpoint, generation: 68, lastSlot: 70, receipts: retained}).cases, 64);
+});
