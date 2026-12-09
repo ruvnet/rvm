@@ -230,6 +230,11 @@ test("opposing training gains preserve a nanosecond advantage in either sequence
         if (i % 64 === 0) snapshots.push({schema: 1, receipts: []});
         snapshots.at(-1).receipts.push(row);
       }
+      const train = fixture("archive", true, false);
+      train.receipts[0].id = "audit-0";
+      const holdout = fixedOrderHoldout([train], snapshots);
+      const expectedSaving = middle - 0.000001;
+      assert.ok(Math.abs(holdout.breakEvenDeltaMsPerReorderedCase * differences.length - expectedSaving) < 1e-15);
       assert.equal(freezeFixedOrder(snapshots).selected, middle > 0.000001 ? "bootFirst" : "archiveFirst");
     }
   }

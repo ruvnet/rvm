@@ -39,24 +39,26 @@ function inputsSha256(receipts) {
   return createHash("sha256").update(JSON.stringify(["fixed-order-inputs-v1", rows])).digest("hex");
 }
 
+// Neumaier compensation preserves small residuals when paired gains and losses cancel.
+function sumPairedDeltas(deltas) {
+  let sum = 0;
+  let correction = 0;
+  for (const delta of deltas) {
+    const next = sum + delta;
+    correction += Math.abs(sum) >= Math.abs(delta)
+      ? (sum - next) + delta
+      : (delta - next) + sum;
+    sum = next;
+  }
+  return sum + correction;
+}
+
 // This descriptor can be recorded before any holdout receipts exist.
 export function freezeFixedOrder(trainingSnapshots) {
   const training = replayHistoryWithReceipts(trainingSnapshots);
-  // Common waiting time cancels. Sum the paired difference before pooling
-  // so long successful checks cannot round away a small failure-time advantage.
-  // Neumaier compensation retains low-order terms when large gains and
-  // losses cancel across different training receipts.
-  let archiveFirstExtraMs = 0;
-  let correctionMs = 0;
-  for (const {evidence: {archive, boot}} of training.receipts) {
-    const delta = (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs);
-    const next = archiveFirstExtraMs + delta;
-    correctionMs += Math.abs(archiveFirstExtraMs) >= Math.abs(delta)
-      ? (archiveFirstExtraMs - next) + delta
-      : (delta - next) + archiveFirstExtraMs;
-    archiveFirstExtraMs = next;
-  }
-  const selected = archiveFirstExtraMs + correctionMs <= 0 ? "archiveFirst" : "bootFirst";
+  const differences = training.receipts.map(({evidence: {archive, boot}}) =>
+    (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs));
+  const selected = sumPairedDeltas(differences) <= 0 ? "archiveFirst" : "bootFirst";
   return Object.freeze({
     model: "fixed-order-freeze-v1", selected,
     trainingEnd: training.receipts.at(-1).id, trainingCases: training.receipts.length,
@@ -131,12 +133,12 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   const omitted = savings.indexOf(Math.max(...savings));
   const worstLeaveOneOut = savings.length > 1 ? {
     omittedReceipt: holdout.receipts[omitted].id,
-    remainingSavedMs: savings.reduce((sum, value, i) => i === omitted ? sum : sum + value, 0)
+    remainingSavedMs: sumPairedDeltas(savings.filter((_, i) => i !== omitted))
   } : null;
   // Signed uniform change to reporting delay per reordered case that makes the
   // pooled replay tie the recorded order. An unchanged case has no such penalty.
   const breakEvenDeltaMsPerReorderedCase = reorderedCases
-    ? savings.reduce((total, saved) => total + saved, 0) / reorderedCases : null;
+    ? sumPairedDeltas(savings) / reorderedCases : null;
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut,
