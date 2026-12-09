@@ -361,3 +361,16 @@ test("an explicit diagnostic failure category must match the check and its outco
     assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /failure category/);
   }
 });
+
+test("full boot time must contain the rounded guest startup interval", () => {
+  const row = receipt("boot", true, true);
+  row.evidence.boot.bootMs = 2341;
+  row.evidence.boot.elapsedMs = 250;
+  assert.throws(() => run(row), /guest startup/);
+  row.evidence.boot.elapsedMs = 2340.49;
+  assert.throws(() => run(row), /guest startup/);
+  row.evidence.boot.elapsedMs = 2340.5;
+  assert.equal(run(row).cases, 1);
+  delete row.evidence.boot.elapsedMs;
+  assert.throws(() => run(row), e => e.coverage?.missingBoot === 1);
+});
