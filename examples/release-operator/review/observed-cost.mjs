@@ -47,9 +47,13 @@ function replayReceipts(receipts) {
       throw Error("Invalid diagnostic order");
     if (Object.hasOwn(e, "review")) {
       const steps = e.review?.steps;
-      if (!Array.isArray(steps) || steps.length !== e.order.length ||
-          steps.some((step, i) => step?.runId !== receipt.id || step.step !== e.order[i]))
+      const bootFirst = e.order[0] === "boot";
+      const expectedSteps = bootFirst ? [...e.order, "admit-reorder"] : e.order;
+      if (!Array.isArray(steps) || steps.length !== expectedSteps.length ||
+          steps.some((step, i) => step?.runId !== receipt.id || step.step !== expectedSteps[i]))
         throw Error("Diagnostic review run or step differs from receipt");
+      if (bootFirst && steps.at(-1).agent !== "autogenous-wasm")
+        throw Error("Unexpected reorder review agent");
       if (steps.some(step => step.verdict !== "pass"))
         throw Error("Expected a passing review verdict for each diagnostic");
     }
