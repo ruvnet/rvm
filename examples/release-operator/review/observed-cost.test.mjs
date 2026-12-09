@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {receiptWindowCoverage, replay, replayHistory} from "./observed-cost.mjs";
 
 test("a declared audit window exposes absent leading and trailing slots", () => {
@@ -325,4 +330,21 @@ test("window timing coverage identifies which full duration completes each parti
   const snapshots = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
   const coverage = receiptWindowCoverage(snapshots, 1, 4);
   assert.deepEqual(coverage.timingPairs, {both: 1, archiveOnly: 1, bootOnly: 1, neither: 1});
+});
+
+test("CLI stops opening checkpoints at the first excess unique receipt", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-limit-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const paths = [];
+  for (let start = 0; start < 361; start += 64) {
+    const receipts = Array.from({length: Math.min(64, 361 - start)}, (_, i) =>
+      ({...receipt("archive", true, true), id: "audit-" + (start + i)}));
+    const path = join(dir, String(start));
+    writeFileSync(path, JSON.stringify({schema: 1, receipts}));
+    paths.push(path);
+  }
+  const cli = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, ...paths, join(dir, "absent")], {encoding: "utf8"});
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /at most 360 unique receipts/);
 });

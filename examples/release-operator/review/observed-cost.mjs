@@ -187,19 +187,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const paths = process.argv.slice(2);
   if (!paths.length) throw Error("Usage: node observed-cost.mjs CHECKPOINT.json [CHECKPOINT.json ...]");
   const hashes = [];
-  const snapshots = paths.map(path => {
-    const bytes = readFileSync(path);
-    hashes.push(createHash("sha256").update(bytes).digest("hex"));
-    return JSON.parse(bytes);
-  });
-  const provenance = paths.length === 1 ? {inputSha256: hashes[0]} : {inputSha256s: hashes};
+  function* snapshots() {
+    for (const path of paths) {
+      const bytes = readFileSync(path);
+      hashes.push(createHash("sha256").update(bytes).digest("hex"));
+      yield JSON.parse(bytes);
+    }
+  }
+  const provenance = () => paths.length === 1 ? {inputSha256: hashes[0]} : {inputSha256s: hashes};
   try {
-    const result = snapshots.length === 1 ? replay(snapshots[0]) : replayHistory(snapshots);
-    console.log(JSON.stringify({...result, ...provenance}));
+    const result = paths.length === 1 ? replay(snapshots().next().value) : replayHistory(snapshots());
+    console.log(JSON.stringify({...result, ...provenance()}));
   } catch (error) {
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
-      v1ModeledDelayMs: error.v1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance}));
+      v1ModeledDelayMs: error.v1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
     process.exitCode = 1;
   }
 }
