@@ -199,3 +199,20 @@ test("break even preserves a paired duration difference beside a large common co
   assert.equal(result.breakEvenDeltaMsPerReorderedCase,
     changed.evidence.boot.elapsedMs - changed.evidence.archive.elapsedMs);
 });
+
+test("long successful checks cannot erase a measured fixed-order advantage", () => {
+  const shared = Array.from({length: 128}, (_, i) => {
+    const row = fixture("archive", true, true).receipts[0];
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 86400000;
+    return row;
+  });
+  const failure = fixture("archive", false, false).receipts[0];
+  failure.id = "audit-129";
+  failure.evidence.archive.elapsedMs = 1.000001;
+  failure.evidence.boot.elapsedMs = 1;
+  const snapshots = [shared.slice(0, 64), shared.slice(64), [failure]].map(receipts => ({schema: 1, receipts}));
+  assert.equal(freezeFixedOrder(snapshots).selected, "bootFirst");
+  failure.evidence.archive.elapsedMs = 1;
+  assert.equal(freezeFixedOrder(snapshots).selected, "archiveFirst");
+});

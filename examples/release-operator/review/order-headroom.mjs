@@ -42,8 +42,13 @@ function inputsSha256(receipts) {
 // This descriptor can be recorded before any holdout receipts exist.
 export function freezeFixedOrder(trainingSnapshots) {
   const training = replayHistoryWithReceipts(trainingSnapshots);
-  const trainingDelay = summarize(training).fixedOrderDelayMs;
-  const selected = trainingDelay.archiveFirst <= trainingDelay.bootFirst ? "archiveFirst" : "bootFirst";
+  // Common waiting time cancels. Sum the paired difference before pooling
+  // so long successful checks cannot round away a small failure-time advantage.
+  let archiveFirstExtraMs = 0;
+  for (const {evidence: {archive, boot}} of training.receipts) {
+    archiveFirstExtraMs += (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs);
+  }
+  const selected = archiveFirstExtraMs <= 0 ? "archiveFirst" : "bootFirst";
   return Object.freeze({
     model: "fixed-order-freeze-v1", selected,
     trainingEnd: training.receipts.at(-1).id, trainingCases: training.receipts.length,
