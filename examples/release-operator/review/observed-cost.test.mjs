@@ -520,3 +520,19 @@ test("only unversioned reviews can use the legacy step format", () => {
     assert.throws(() => run(row), /Unsupported diagnostic review version/);
   }
 });
+
+test("mixed timing coverage bounds savings across every retained receipt", () => {
+  const timed = receipt("boot", false, false); // Swapping saves 45.75 - 13.25.
+  const missing = receipt("archive", false, false);
+  missing.id = "audit-2";
+  missing.evidence.archive.elapsedMs = 10;
+  missing.evidence.boot.bootMs = 9;
+  delete missing.evidence.boot.elapsedMs;
+  const snapshot = {schema: 1, receipts: [timed, missing]};
+  assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+    assert.equal(error.incompleteFixedDurationSavingsUpperMs, 1.5);
+    assert.equal(error.retainedFixedDurationSavingsUpperMs, 34);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});

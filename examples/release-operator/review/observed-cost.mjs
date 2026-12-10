@@ -57,6 +57,7 @@ function replayReceipts(receipts) {
   let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
   let incompleteFixedDurationSavingsUpperMs = 0;
+  let timedFixedDurationSavingsMs = 0;
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
@@ -155,6 +156,12 @@ function replayReceipts(receipts) {
       }
       continue;
     }
+    // A failing second check can report sooner if moved first. When both
+    // fail, either ordering reports after the first check finishes.
+    if (!e[second].ok) {
+      const saving = e[first].elapsedMs - (e[first].ok ? 0 : e[second].elapsedMs);
+      timedFixedDurationSavingsMs += Math.max(0, saving);
+    }
     timedOutcomes[outcome]++;
     timedV1ModeledDelayMs += modeledDelay;
     coverage.complete++;
@@ -170,6 +177,7 @@ function replayReceipts(receipts) {
     error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
     error.timingPriorityIds = timingPriorityIds;
     error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
+    error.retainedFixedDurationSavingsUpperMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsUpperMs;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
   }
@@ -257,6 +265,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+      retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
       incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
       v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
     process.exitCode = 1;
