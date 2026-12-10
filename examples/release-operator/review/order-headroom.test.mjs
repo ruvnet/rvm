@@ -163,9 +163,12 @@ test("rolling holdout excludes verified training copies and scores only new slot
   const later = fixture("boot", true, false);
   later.receipts[0].id = "audit-3";
   const frozen = freezeFixedOrder([train]);
-  const rolling = {schema: 1, receipts: [...structuredClone(train.receipts), ...later.receipts]};
+  const rolling = {schema: 1, generation: 2, lastSlot: 3, receipts: [...structuredClone(train.receipts), ...later.receipts]};
   const compare = () => rollingFixedOrderHoldout([train], [rolling, rolling], frozen);
   assert.deepEqual(compare(), fixedOrderHoldout([train], [later], frozen));
+  for (const [metadata, error] of [[{generation: 3}, /generation/], [{lastSlot: 4}, /last slot/]]) {
+    assert.throws(() => rollingFixedOrderHoldout([train], [{...rolling, ...metadata}], frozen), error);
+  }
   assert.throws(() => rollingFixedOrderHoldout([train], [train], frozen), /later/);
   rolling.receipts[0].evidence.archive.elapsedMs++;
   assert.throws(compare, /Conflicting copy/);

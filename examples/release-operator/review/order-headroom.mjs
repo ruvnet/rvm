@@ -77,7 +77,11 @@ export function rollingFixedOrderHoldout(trainingSnapshots, rollingSnapshots, ex
     if (training.has(row.id) && !isDeepStrictEqual(training.get(row.id), row))
       throw Error("Conflicting copy of training receipt " + row.id);
   }
-  const later = rollingSnapshots.map(s => ({...s, receipts: s.receipts.filter(r => !training.has(r.id))}))
+  // Generation and cursor describe the full snapshots already validated above.
+  const later = rollingSnapshots.map(s => ({
+    schema: s.schema,
+    receipts: s.receipts.filter(r => !training.has(r.id))
+  }))
     .filter(s => s.receipts.length);
   if (!later.length) throw Error("Expected a later holdout receipt");
   return fixedOrderHoldout(trainingSnapshots, later, expectedFreeze);
