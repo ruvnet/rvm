@@ -465,6 +465,7 @@ test("rounded guest startup bounds which missing boot timings could change failu
   assert.throws(() => run(...rows), error => {
     assert.deepEqual(error.timingPriorityIds, ["audit-2", "audit-3"]);
     assert.equal(error.coverage.missingBoot, 4);
+    assert.equal(error.incompleteFixedDurationSavingsUpperMs, 1.25);
     assert.equal(error.observedDelayMs, undefined);
     return true;
   });

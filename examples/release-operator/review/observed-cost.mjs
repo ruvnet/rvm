@@ -56,6 +56,7 @@ function replayReceipts(receipts) {
   const timedOutcomes = {...outcomes};
   let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
+  let incompleteFixedDurationSavingsUpperMs = 0;
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
@@ -148,7 +149,10 @@ function replayReceipts(receipts) {
       // A rounded guest startup bounds full boot time even when the full timing is missing.
       const startupLower = second === "boot" ? Math.max(0, (e.boot.bootMs ?? 0) - 0.5) : 0;
       const secondLower = e[first].ok ? 0 : (e[second].elapsedMs ?? startupLower);
-      if (!e[second].ok && firstUpper > secondLower) timingPriorityIds.push(receipt.id);
+      if (!e[second].ok && firstUpper > secondLower) {
+        timingPriorityIds.push(receipt.id);
+        incompleteFixedDurationSavingsUpperMs += firstUpper - secondLower;
+      }
       continue;
     }
     timedOutcomes[outcome]++;
@@ -165,6 +169,7 @@ function replayReceipts(receipts) {
     error.timedOutcomes = timedOutcomes;
     error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
     error.timingPriorityIds = timingPriorityIds;
+    error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
   }
@@ -252,6 +257,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+      incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
       v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
     process.exitCode = 1;
   }
