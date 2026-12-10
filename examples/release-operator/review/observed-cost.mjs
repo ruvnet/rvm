@@ -1,7 +1,7 @@
 // Offline replay of recorded diagnostic order. The only accepted duration is
 // full per-check elapsedMs, measured from invocation through completion.
 // Guest bootMs, review latency, and total job wall time have different scopes.
-import { ReceiptLog } from "@metaharness/harness";
+import { ReceiptLog, hash } from "@metaharness/harness";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
@@ -15,6 +15,7 @@ const reviewInputDigest = {
   archive: "43f021c2063178af9bd6156b005cd906715cc4c48cf7510a6bdaa792996fb012",
   boot: "1a84bc693836cc61244d08938d05dce2390d80299eb9814f6d0b8636bc5e9277"
 };
+const allowedDecisionDigest = hash({allowed: true, reason: "allowed"});
 // Digest of PURPOSE.md at the trusted QA operator revision.
 const auditPurposeDigest = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec";
 const failureCategory = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
@@ -96,6 +97,8 @@ function replayReceipts(receipts) {
       for (const step of steps.slice(0, e.order.length)) {
         if ((versioned || Object.hasOwn(step, "inputHash")) && step.inputHash !== reviewInputDigest[step.step])
           throw Error("Recorded diagnostic review input differs from pinned capability request");
+        if ((versioned || Object.hasOwn(step, "outputHash")) && step.outputHash !== allowedDecisionDigest)
+          throw Error("Recorded diagnostic review output differs from pinned policy approval");
       }
     }
     let complete = true;
