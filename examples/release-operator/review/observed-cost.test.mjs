@@ -615,3 +615,17 @@ test("recovering the widest timing interval removes the most savings uncertainty
   });
   assert.throws(() => run(fixed), error => error.widestSavingsInterval === null);
 });
+
+test("delivered audits cannot enter timing replay after their review is removed or downgraded", () => {
+  for (const status of ["baseline", "canary", "active"]) {
+    const row = receipt("archive", true, true);
+    row.evidence.delivery = {status, digest: "a".repeat(64)};
+    const snapshot = {schema: 1, receipts: [row]};
+    for (const review of [undefined, {steps: row.evidence.order.map(step =>
+      ({step, agent: "rGi", runId: row.id, verdict: "pass"}))}]) {
+      if (review) row.evidence.review = review;
+      assert.throws(() => replay(snapshot), /delivery requires version 1 review/);
+      assert.throws(() => replayHistory([snapshot]), /delivery requires version 1 review/);
+    }
+  }
+});

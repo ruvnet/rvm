@@ -87,6 +87,8 @@ function replayReceipts(receipts) {
     const order = JSON.stringify(e?.order);
     if (!['["archive","boot"]','["boot","archive"]'].includes(order))
       throw Error("Invalid diagnostic order");
+    if (Object.hasOwn(e, "delivery") && e.review?.version !== 1)
+      throw Error("Recorded diagnostic delivery requires version 1 review");
     if (Object.hasOwn(e, "review")) {
       const versioned = e.review?.version === 1;
       if (e.review && Object.hasOwn(e.review, "version") && !versioned)
