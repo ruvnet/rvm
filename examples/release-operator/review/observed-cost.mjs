@@ -75,6 +75,8 @@ function replayReceipts(receipts) {
       throw Error("Invalid diagnostic order");
     if (Object.hasOwn(e, "review")) {
       const versioned = e.review?.version === 1;
+      if (e.review && Object.hasOwn(e.review, "version") && !versioned)
+        throw Error("Unsupported diagnostic review version");
       if (e.review && (versioned || Object.hasOwn(e.review, "policyDigest")) && e.review.policyDigest !== reviewedPolicyDigest)
         throw Error("Recorded policy digest differs from pinned review policy");
       if (e.review && (versioned || Object.hasOwn(e.review, "planHash")) &&

@@ -508,3 +508,14 @@ test("replay checks the recorded review chain before using paired timings", () =
   }
   assert.throws(() => run(row), /chain broken/);
 });
+
+test("only unversioned reviews can use the legacy step format", () => {
+  const row = receipt("archive", true, true);
+  const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+  row.evidence.review = {steps};
+  assert.equal(run(row).cases, 1);
+  for (const version of [2, "1", null]) {
+    row.evidence.review.version = version;
+    assert.throws(() => run(row), /Unsupported diagnostic review version/);
+  }
+});
