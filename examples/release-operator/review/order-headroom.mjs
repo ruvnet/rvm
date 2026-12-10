@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { maximumFixedDurationSavingMs, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { maximumFixedDurationSavingMs, replay, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -58,7 +58,10 @@ function sumPairedDeltas(deltas) {
 
 // This descriptor can be recorded before any holdout receipts exist.
 export function freezeFixedOrder(trainingSnapshots) {
-  const training = replayHistoryWithReceipts(trainingSnapshots);
+  return freezeTraining(replayHistoryWithReceipts(trainingSnapshots));
+}
+
+function freezeTraining(training) {
   const differences = training.receipts.map(({evidence: {archive, boot}}) =>
     (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs));
   const selected = sumPairedDeltas(differences) <= 0 ? "archiveFirst" : "bootFirst";
@@ -72,28 +75,39 @@ export function freezeFixedOrder(trainingSnapshots) {
 // A rolling checkpoint can retain training rows. Only identical copies may
 // be removed, and only observations after the frozen cutoff can be scored.
 export function rollingFixedOrderHoldout(trainingSnapshots, rollingSnapshots, expectedFreeze) {
-  if (!isDeepStrictEqual(expectedFreeze, freezeFixedOrder(trainingSnapshots)))
+  const training = replayHistoryWithReceipts(trainingSnapshots);
+  const frozen = freezeTraining(training);
+  if (!isDeepStrictEqual(expectedFreeze, frozen))
     throw Error("Training inputs or order differ from the expected freeze");
-  const training = new Map(trainingSnapshots.flatMap(s => s.receipts).map(r => [r.id, r]));
-  const rolling = replayHistoryWithReceipts(rollingSnapshots);
-  for (const row of rolling.receipts) {
-    if (training.has(row.id) && !isDeepStrictEqual(training.get(row.id), row))
-      throw Error("Conflicting copy of training receipt " + row.id);
+  const byId = new Map(training.receipts.map(row => [row.id, row]));
+  function* laterSnapshots() {
+    let foundLater = false;
+    for (const snapshot of rollingSnapshots) {
+      replay(snapshot); // Validate the full checkpoint before dropping training copies.
+      const receipts = snapshot.receipts.filter(row => {
+        if (!byId.has(row.id)) return true;
+        if (!isDeepStrictEqual(byId.get(row.id), row))
+          throw Error("Conflicting copy of training receipt " + row.id);
+        return false;
+      });
+      if (receipts.length) {
+        foundLater = true;
+        yield {schema: snapshot.schema, receipts};
+      }
+    }
+    if (!foundLater) throw Error("Expected a later holdout receipt");
   }
-  // Generation and cursor describe the full snapshots already validated above.
-  const later = rollingSnapshots.map(s => ({
-    schema: s.schema,
-    receipts: s.receipts.filter(r => !training.has(r.id))
-  }))
-    .filter(s => s.receipts.length);
-  if (!later.length) throw Error("Expected a later holdout receipt");
-  return fixedOrderHoldout(trainingSnapshots, later, expectedFreeze);
+  return scoreHoldout(frozen, laterSnapshots());
 }
 
 export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedFreeze) {
   const frozen = freezeFixedOrder(trainingSnapshots);
   if (expectedFreeze !== undefined && !isDeepStrictEqual(expectedFreeze, frozen))
     throw Error("Training inputs or order differ from the expected freeze");
+  return scoreHoldout(frozen, holdoutSnapshots);
+}
+
+function scoreHoldout(frozen, holdoutSnapshots) {
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
   const holdout = replayHistoryWithReceipts(holdoutSnapshots);
   const holdoutStart = holdout.receipts[0].id;

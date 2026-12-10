@@ -168,6 +168,8 @@ test("rolling holdout excludes verified training copies and scores only new slot
   const rolling = {schema: 1, generation: 2, lastSlot: 3, receipts: [...structuredClone(train.receipts), ...later.receipts]};
   const compare = () => rollingFixedOrderHoldout([train], [rolling, rolling], frozen);
   assert.deepEqual(compare(), fixedOrderHoldout([train], [later], frozen));
+  function* snapshots(...rows) { yield* rows; }
+  assert.deepEqual(rollingFixedOrderHoldout(snapshots(train), snapshots(rolling, rolling), frozen), compare());
   for (const [metadata, error] of [[{generation: 3}, /generation/], [{lastSlot: 4}, /last slot/]]) {
     assert.throws(() => rollingFixedOrderHoldout([train], [{...rolling, ...metadata}], frozen), error);
   }
