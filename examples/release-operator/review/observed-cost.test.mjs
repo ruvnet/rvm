@@ -431,3 +431,22 @@ test("missing full boot timing distinguishes recoverable coverage from impossibl
   row.evidence.boot.bootMs = 2341;
   assert.throws(() => run(row), error => error.coverage?.missingBoot === 1);
 });
+
+test("paired timing coverage identifies which v1 costs the timed receipts represent", () => {
+  for (const timedFirst of ["archive", "boot"]) {
+    const rows = ["archive", "boot"].map((first, i) => {
+      const row = {...receipt(first, false, false), id: "audit-" + i};
+      if (first !== timedFirst) delete row.evidence.archive.elapsedMs;
+      return row;
+    });
+    const snapshot = {schema: 1, receipts: rows};
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.coverage.complete, 1);
+      assert.equal(error.timedOutcomes.bothFailed, 1);
+      assert.equal(error.v1ModeledDelayMs, 29);
+      assert.equal(error.timedV1ModeledDelayMs, timedFirst === "archive" ? 24 : 5);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+});

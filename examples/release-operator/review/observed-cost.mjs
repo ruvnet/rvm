@@ -47,6 +47,7 @@ function replayReceipts(receipts) {
   const missingTimingIds = {archive: [], boot: []};
   const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
   const timedOutcomes = {...outcomes};
+  let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
@@ -120,7 +121,8 @@ function replayReceipts(receipts) {
       ? (e[second].ok ? "bothPassed" : "onlySecondFailed")
       : (e[second].ok ? "onlyFirstFailed" : "bothFailed");
     outcomes[outcome]++;
-    v1ModeledDelayMs += v1ReportingDelayMs(e, first);
+    const modeledDelay = v1ReportingDelayMs(e, first);
+    v1ModeledDelayMs += modeledDelay;
     if (!complete) {
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
@@ -130,6 +132,7 @@ function replayReceipts(receipts) {
       continue;
     }
     timedOutcomes[outcome]++;
+    timedV1ModeledDelayMs += modeledDelay;
     coverage.complete++;
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
   }
@@ -140,6 +143,7 @@ function replayReceipts(receipts) {
     error.v1ModeledDelayMs = v1ModeledDelayMs;
     error.outcomes = outcomes;
     error.timedOutcomes = timedOutcomes;
+    error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
     error.timingPriorityIds = timingPriorityIds;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
@@ -228,7 +232,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
-      v1ModeledDelayMs: error.v1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
+      v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
     process.exitCode = 1;
   }
 }
