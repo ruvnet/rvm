@@ -1,3 +1,4 @@
+import { ReceiptLog } from "@metaharness/harness";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
@@ -466,4 +467,23 @@ test("rounded guest startup bounds which missing boot timings could change failu
     assert.equal(error.observedDelayMs, undefined);
     return true;
   });
+});
+
+test("replay checks the recorded review chain before using paired timings", () => {
+  const row = receipt("archive", true, true);
+  const log = new ReceiptLog();
+  for (const step of row.evidence.order) {
+    log.append({runId: row.id, step, agent: "rGi", model: "deterministic", costUsd: 0,
+      latencyMs: 1, input: {step}, output: {allowed: true}, verdict: "pass"});
+  }
+  row.evidence.review = {version: 1, steps: log.entries()};
+  assert.equal(run(row).cases, 1);
+  const steps = row.evidence.review.steps;
+  steps[1].inputHash = "0".repeat(64);
+  assert.throws(() => run(row), /chain broken/);
+  for (const step of steps) {
+    delete step.prevHash;
+    delete step.thisHash;
+  }
+  assert.throws(() => run(row), /chain broken/);
 });

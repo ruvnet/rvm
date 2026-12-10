@@ -1,6 +1,7 @@
 // Offline replay of recorded diagnostic order. The only accepted duration is
 // full per-check elapsedMs, measured from invocation through completion.
 // Guest bootMs, review latency, and total job wall time have different scopes.
+import { ReceiptLog } from "@metaharness/harness";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
@@ -84,6 +85,8 @@ function replayReceipts(receipts) {
         throw Error("Unexpected reorder review agent");
       if (steps.some(step => step.verdict !== "pass"))
         throw Error("Expected a passing review verdict for each diagnostic");
+      if (e.review.version === 1 || steps.some(step => Object.hasOwn(step, "prevHash") || Object.hasOwn(step, "thisHash")))
+        ReceiptLog.fromJSON({receipts: steps});
     }
     let complete = true;
     for (const check of e.order) {
