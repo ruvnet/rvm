@@ -471,12 +471,20 @@ test("rounded guest startup bounds which missing boot timings could change failu
 
 test("replay checks the recorded review chain before using paired timings", () => {
   const row = receipt("archive", true, true);
-  const log = new ReceiptLog();
-  for (const step of row.evidence.order) {
-    log.append({runId: row.id, step, agent: "rGi", model: "deterministic", costUsd: 0,
-      latencyMs: 1, input: {step}, output: {allowed: true}, verdict: "pass"});
+  function review(bootCapability) {
+    const log = new ReceiptLog();
+    for (const step of row.evidence.order) {
+      const input = {capability: step === "boot" ? bootCapability : "release.archive",
+        allowedCapabilities: ["release.archive", "release.boot"], spentMicros: 0, reservedMicros: 0,
+        requestedMicros: 0, budgetMicros: 0, confidence: 1, minConfidence: 1, stopped: false};
+      log.append({runId: row.id, step, agent: "rGi", model: "deterministic", costUsd: 0,
+        latencyMs: 1, input, output: {allowed: true}, verdict: "pass"});
+    }
+    return {version: 1, steps: log.entries()};
   }
-  row.evidence.review = {version: 1, steps: log.entries()};
+  row.evidence.review = review("release.archive");
+  assert.throws(() => run(row), /diagnostic review input/);
+  row.evidence.review = review("release.boot");
   assert.equal(run(row).cases, 1);
   const steps = row.evidence.review.steps;
   steps[1].inputHash = "0".repeat(64);

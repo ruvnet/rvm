@@ -10,6 +10,11 @@ import { isDeepStrictEqual } from "node:util";
 
 // SHA256 of the rGi policy used by the pinned release operator.
 const reviewedPolicyDigest = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5";
+// Canonical hashes of the two fixed rGi decision inputs in the pinned QA reviewer.
+const reviewInputDigest = {
+  archive: "43f021c2063178af9bd6156b005cd906715cc4c48cf7510a6bdaa792996fb012",
+  boot: "1a84bc693836cc61244d08938d05dce2390d80299eb9814f6d0b8636bc5e9277"
+};
 // Digest of PURPOSE.md at the trusted QA operator revision.
 const auditPurposeDigest = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec";
 const failureCategory = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
@@ -87,6 +92,10 @@ function replayReceipts(receipts) {
         throw Error("Expected a passing review verdict for each diagnostic");
       if (e.review.version === 1 || steps.some(step => Object.hasOwn(step, "prevHash") || Object.hasOwn(step, "thisHash")))
         ReceiptLog.fromJSON({receipts: steps});
+      for (const step of steps.slice(0, e.order.length)) {
+        if ((e.review.version === 1 || Object.hasOwn(step, "inputHash")) && step.inputHash !== reviewInputDigest[step.step])
+          throw Error("Recorded diagnostic review input differs from pinned capability request");
+      }
     }
     let complete = true;
     for (const check of e.order) {
