@@ -53,7 +53,12 @@ export function maximumFixedDurationSavingMs(first, second) {
   return Math.max(0, first.elapsedMs - (first.ok ? 0 : second.elapsedMs));
 }
 
+function emptyOrderCoverage() {
+  return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
+}
+
 function replayReceipts(receipts) {
+  const byFirstCheck = emptyOrderCoverage();
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = -1;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
   const missingSlotRanges = [];
@@ -159,6 +164,7 @@ function replayReceipts(receipts) {
       ? (e[second].ok ? "bothPassed" : "onlySecondFailed")
       : (e[second].ok ? "onlyFirstFailed" : "bothFailed");
     outcomes[outcome]++;
+    byFirstCheck[first].recorded++;
     const modeledDelay = v1ReportingDelayMs(e, first);
     v1ModeledDelayMs += modeledDelay;
     if (!complete) {
@@ -195,11 +201,13 @@ function replayReceipts(receipts) {
     timedOutcomes[outcome]++;
     timedV1ModeledDelayMs += modeledDelay;
     coverage.complete++;
+    byFirstCheck[first].timed++;
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
   }
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    error.byFirstCheck = byFirstCheck;
     error.missingTimingIds = missingTimingIds;
     error.v1ModeledDelayMs = v1ModeledDelayMs;
     error.outcomes = outcomes;
@@ -247,7 +255,7 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
       firstSlot < 0 || lastSlot < firstSlot || lastSlot - firstSlot >= 360)
     throw Error("Expected a window of 1 to 360 audit slots");
   const bySlot = new Map(uniqueReceipts(snapshots).map(row => [Number(row.id.slice(6)), row.evidence]));
-  const byFirstCheck = {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
+  const byFirstCheck = emptyOrderCoverage();
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
@@ -298,7 +306,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(JSON.stringify({...result, ...provenance()}));
   } catch (error) {
     if (!error.coverage) throw error;
-    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
       widestSavingsInterval: error.widestSavingsInterval,
       retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
       retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,

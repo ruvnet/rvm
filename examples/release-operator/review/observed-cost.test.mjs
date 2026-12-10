@@ -31,7 +31,11 @@ test("timing coverage follows the executed order across overlapping snapshots", 
   const result = receiptWindowCoverage(snapshots, 1, 3);
   assert.deepEqual(result.byFirstCheck, {archive: {recorded: 1, timed: 1}, boot: {recorded: 2, timed: 1}});
   assert.equal(result.recorded, 3);
-  assert.throws(() => replayHistory(snapshots), /paired/);
+  assert.throws(() => replayHistory(snapshots), error => {
+    assert.deepEqual(error.byFirstCheck, {archive: {recorded: 2, timed: 2}, boot: {recorded: 2, timed: 1}});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
 });
 test("a rolling history can span the full 90 day trial", () => {
   const rows = Array.from({length: 361}, (_, i) => ({
