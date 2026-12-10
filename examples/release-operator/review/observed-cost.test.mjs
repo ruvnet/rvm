@@ -564,3 +564,26 @@ test("incomplete replay bounds reporting delay using only checks reached before 
     });
   }
 });
+
+test("partial timing bounds enclose both endpoint completions for every outcome and order", () => {
+  for (const first of ["archive", "boot"]) for (const missing of ["archive", "boot"]) {
+    for (const archiveOK of [true, false]) for (const bootOK of [true, false]) {
+      const row = receipt(first, archiveOK, bootOK);
+      row.evidence.boot.bootMs = 10;
+      delete row.evidence[missing].elapsedMs;
+      const second = row.evidence.order[1];
+      const savings = [missing === "boot" ? 9.5 : 0, 86400000].map(duration => {
+        const e = structuredClone(row.evidence);
+        e[missing].elapsedMs = duration;
+        const delay = (a, b) => e[a].elapsedMs + (e[a].ok ? e[b].elapsedMs : 0);
+        return Math.max(0, delay(first, second) - delay(second, first));
+      });
+      assert.throws(() => run(row), error => {
+        assert.equal(error.retainedFixedDurationSavingsLowerMs, Math.min(...savings));
+        assert.equal(error.retainedFixedDurationSavingsUpperMs, Math.max(...savings));
+        assert.equal(error.observedDelayMs, undefined);
+        return true;
+      });
+    }
+  }
+});

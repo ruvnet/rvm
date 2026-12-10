@@ -63,6 +63,7 @@ function replayReceipts(receipts) {
   let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
   let incompleteReportingDelayLowerMs = 0;
+  let incompleteFixedDurationSavingsLowerMs = 0;
   let incompleteFixedDurationSavingsUpperMs = 0;
   let timedFixedDurationSavingsMs = 0;
   for (const receipt of receipts) {
@@ -164,6 +165,11 @@ function replayReceipts(receipts) {
       incompleteReportingDelayLowerMs += firstLower + (e[first].ok ? nextLower : 0);
       const secondLower = e[first].ok ? 0 : nextLower;
       if (!e[second].ok && firstUpper > secondLower) {
+        // If the first check passed, the failing second check reports earlier by
+        // the full first duration. For joint failures subtract the largest
+        // possible second duration to obtain the smallest possible saving.
+        const secondUpper = e[first].ok ? 0 : (e[second].elapsedMs ?? maxDurationMs);
+        incompleteFixedDurationSavingsLowerMs += Math.max(0, firstLower - secondUpper);
         timingPriorityIds.push(receipt.id);
         incompleteFixedDurationSavingsUpperMs += firstUpper - secondLower;
       }
@@ -186,6 +192,7 @@ function replayReceipts(receipts) {
     error.timingPriorityIds = timingPriorityIds;
     error.retainedReportingDelayLowerMs = observedDelayMs + incompleteReportingDelayLowerMs;
     error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
+    error.retainedFixedDurationSavingsLowerMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsLowerMs;
     error.retainedFixedDurationSavingsUpperMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsUpperMs;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
@@ -275,6 +282,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
       retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
+      retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
       retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
       incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
       v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
