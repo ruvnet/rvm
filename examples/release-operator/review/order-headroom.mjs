@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { maximumFixedDurationSavingMs, replay, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { maximumFixedDurationSavingMs, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -83,7 +83,7 @@ export function rollingFixedOrderHoldout(trainingSnapshots, rollingSnapshots, ex
   function* laterSnapshots() {
     let foundLater = false;
     for (const snapshot of rollingSnapshots) {
-      replay(snapshot); // Validate the full checkpoint before dropping training copies.
+      validateSnapshotForPooling(snapshot);
       const receipts = snapshot.receipts.filter(row => {
         if (!byId.has(row.id)) return true;
         if (!isDeepStrictEqual(byId.get(row.id), row))

@@ -228,14 +228,18 @@ function replayReceipts(receipts) {
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
 // Defer only timing coverage so that overlapping snapshots report unique cases.
+export function validateSnapshotForPooling(snapshot) {
+  try {
+    replay(snapshot);
+  } catch (error) {
+    if (!error.coverage) throw error;
+  }
+}
+
 function uniqueReceipts(snapshots) {
   const byId = new Map();
   for (const snapshot of snapshots) {
-    try {
-      replay(snapshot);
-    } catch (error) {
-      if (!error.coverage) throw error;
-    }
+    validateSnapshotForPooling(snapshot);
     for (const receipt of snapshot.receipts) {
       if (byId.has(receipt.id) && !isDeepStrictEqual(byId.get(receipt.id), receipt))
         throw Error("Conflicting copies of receipt " + receipt.id);

@@ -266,3 +266,25 @@ test("aggregate gains can hide opposite per-receipt timing predictions", () => {
   assert.ok(result.selectedV1ModeledDelayMs < result.v1ModeledDelayMs);
   assert.deepEqual(result.oppositeTimingPredictions, ["audit-2"]);
 });
+
+test("incomplete rolling holdout reports distinct later cases and excludes training timings", () => {
+  const train = fixture("archive", true, true);
+  const frozen = freezeFixedOrder([train]);
+  const later = [2, 3].map(slot => {
+    const row = fixture("boot", true, false).receipts[0];
+    row.id = "audit-" + slot;
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  const first = {schema: 1, receipts: [...train.receipts, later[0]]};
+  const second = {schema: 1, receipts: later};
+  const run = () => rollingFixedOrderHoldout([train], [first, second], frozen);
+  assert.throws(run, error => {
+    assert.deepEqual(error.coverage, {total: 2, complete: 0, missingArchive: 0, missingBoot: 2});
+    assert.deepEqual(error.missingTimingIds.boot, ["audit-2", "audit-3"]);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  second.lastSlot = 4;
+  assert.throws(run, /last slot/);
+});
