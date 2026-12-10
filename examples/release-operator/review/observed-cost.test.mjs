@@ -587,3 +587,21 @@ test("partial timing bounds enclose both endpoint completions for every outcome 
     }
   }
 });
+
+test("recovering the widest timing interval removes the most savings uncertainty", () => {
+  const fixed = receipt("archive", true, false);
+  fixed.evidence.archive.elapsedMs = 100;
+  delete fixed.evidence.boot.elapsedMs; // The saving is exactly 100 ms.
+  const uncertain = receipt("archive", false, false);
+  uncertain.id = "audit-2";
+  uncertain.evidence.archive.elapsedMs = 12;
+  delete uncertain.evidence.boot.elapsedMs;
+  uncertain.evidence.boot.bootMs = 5; // The saving is between 0 and 7.5 ms.
+  const tied = {...structuredClone(uncertain), id: "audit-3"};
+  const snapshot = {schema: 1, receipts: [fixed, uncertain, tied]};
+  assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+    assert.deepEqual(error.widestSavingsInterval, {id: "audit-2", widthMs: 7.5});
+    return true;
+  });
+  assert.throws(() => run(fixed), error => error.widestSavingsInterval === null);
+});

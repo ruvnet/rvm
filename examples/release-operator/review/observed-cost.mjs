@@ -62,6 +62,7 @@ function replayReceipts(receipts) {
   const timedOutcomes = {...outcomes};
   let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
+  let widestSavingsInterval = null;
   let incompleteReportingDelayLowerMs = 0;
   let incompleteFixedDurationSavingsLowerMs = 0;
   let incompleteFixedDurationSavingsUpperMs = 0;
@@ -169,9 +170,15 @@ function replayReceipts(receipts) {
         // the full first duration. For joint failures subtract the largest
         // possible second duration to obtain the smallest possible saving.
         const secondUpper = e[first].ok ? 0 : (e[second].elapsedMs ?? maxDurationMs);
-        incompleteFixedDurationSavingsLowerMs += Math.max(0, firstLower - secondUpper);
+        const lower = Math.max(0, firstLower - secondUpper);
+        const upper = firstUpper - secondLower;
+        const widthMs = upper - lower;
+        // Input is chronological. Keep the earliest receipt on an equal width.
+        if (widthMs > (widestSavingsInterval?.widthMs ?? 0))
+          widestSavingsInterval = {id: receipt.id, widthMs};
+        incompleteFixedDurationSavingsLowerMs += lower;
         timingPriorityIds.push(receipt.id);
-        incompleteFixedDurationSavingsUpperMs += firstUpper - secondLower;
+        incompleteFixedDurationSavingsUpperMs += upper;
       }
       continue;
     }
@@ -190,6 +197,7 @@ function replayReceipts(receipts) {
     error.timedOutcomes = timedOutcomes;
     error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
     error.timingPriorityIds = timingPriorityIds;
+    error.widestSavingsInterval = widestSavingsInterval;
     error.retainedReportingDelayLowerMs = observedDelayMs + incompleteReportingDelayLowerMs;
     error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
     error.retainedFixedDurationSavingsLowerMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsLowerMs;
@@ -281,6 +289,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+      widestSavingsInterval: error.widestSavingsInterval,
       retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
       retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
       retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
