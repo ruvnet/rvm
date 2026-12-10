@@ -450,3 +450,20 @@ test("paired timing coverage identifies which v1 costs the timed receipts repres
     });
   }
 });
+
+test("rounded guest startup bounds which missing boot timings could change failure order", () => {
+  const rows = [9, 9.5, 9.75, 1].map((archiveMs, i) => {
+    const row = receipt("archive", i === 3, false);
+    row.id = "audit-" + i;
+    row.evidence.archive.elapsedMs = archiveMs;
+    row.evidence.boot.bootMs = 10;
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  assert.throws(() => run(...rows), error => {
+    assert.deepEqual(error.timingPriorityIds, ["audit-2", "audit-3"]);
+    assert.equal(error.coverage.missingBoot, 4);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});

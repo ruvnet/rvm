@@ -127,7 +127,9 @@ function replayReceipts(receipts) {
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
       const firstUpper = e[first].elapsedMs ?? maxDurationMs;
-      const secondLower = e[first].ok ? 0 : (e[second].elapsedMs ?? 0);
+      // A rounded guest startup bounds full boot time even when the full timing is missing.
+      const startupLower = second === "boot" ? Math.max(0, (e.boot.bootMs ?? 0) - 0.5) : 0;
+      const secondLower = e[first].ok ? 0 : (e[second].elapsedMs ?? startupLower);
       if (!e[second].ok && firstUpper > secondLower) timingPriorityIds.push(receipt.id);
       continue;
     }
