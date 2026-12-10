@@ -565,6 +565,10 @@ test("incomplete replay bounds reporting delay using only checks reached before 
     const secondLower = first === "archive" ? 9.5 : 13.25;
     assert.throws(() => replayHistory([checkpoint, checkpoint]), error => {
       assert.equal(error.retainedReportingDelayLowerMs, 45.75 + firstLower + (firstOK ? secondLower : 0));
+      // A missing second duration adds no uncertainty after a recorded first failure.
+      const archiveUpper = 13.25, bootUpper = 86400000;
+      const expectedUpper = firstOK ? archiveUpper + bootUpper : (first === "archive" ? archiveUpper : bootUpper);
+      assert.equal(error.retainedReportingDelayUpperMs, 45.75 + expectedUpper);
       assert.equal(error.observedDelayMs, undefined);
       return true;
     });

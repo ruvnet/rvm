@@ -119,6 +119,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
       widestSavingsInterval: error.widestSavingsInterval,
       retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
+      retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
       retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
       retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
       incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs, v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs,

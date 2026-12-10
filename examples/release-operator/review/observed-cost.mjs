@@ -64,6 +64,7 @@ function replayReceipts(receipts) {
   const timingPriorityIds = [];
   let widestSavingsInterval = null;
   let incompleteReportingDelayLowerMs = 0;
+  let incompleteReportingDelayUpperMs = 0;
   let incompleteFixedDurationSavingsLowerMs = 0;
   let incompleteFixedDurationSavingsUpperMs = 0;
   let timedFixedDurationSavingsMs = 0;
@@ -168,12 +169,14 @@ function replayReceipts(receipts) {
       const firstLower = first === "boot" ? bootLower : archiveLower;
       const nextLower = second === "boot" ? bootLower : archiveLower;
       incompleteReportingDelayLowerMs += firstLower + (e[first].ok ? nextLower : 0);
+      const nextUpper = e[second].elapsedMs ?? maxDurationMs;
+      incompleteReportingDelayUpperMs += firstUpper + (e[first].ok ? nextUpper : 0);
       const secondLower = e[first].ok ? 0 : nextLower;
       if (!e[second].ok && firstUpper > secondLower) {
         // If the first check passed, the failing second check reports earlier by
         // the full first duration. For joint failures subtract the largest
         // possible second duration to obtain the smallest possible saving.
-        const secondUpper = e[first].ok ? 0 : (e[second].elapsedMs ?? maxDurationMs);
+        const secondUpper = e[first].ok ? 0 : nextUpper;
         const lower = Math.max(0, firstLower - secondUpper);
         const upper = firstUpper - secondLower;
         const widthMs = upper - lower;
@@ -203,6 +206,7 @@ function replayReceipts(receipts) {
     error.timingPriorityIds = timingPriorityIds;
     error.widestSavingsInterval = widestSavingsInterval;
     error.retainedReportingDelayLowerMs = observedDelayMs + incompleteReportingDelayLowerMs;
+    error.retainedReportingDelayUpperMs = observedDelayMs + incompleteReportingDelayUpperMs;
     error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
     error.retainedFixedDurationSavingsLowerMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsLowerMs;
     error.retainedFixedDurationSavingsUpperMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsUpperMs;
@@ -295,6 +299,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
       widestSavingsInterval: error.widestSavingsInterval,
       retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
+      retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
       retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
       retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
       incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
