@@ -1,4 +1,5 @@
 import { ReceiptLog } from "@metaharness/harness";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
@@ -480,12 +481,21 @@ test("replay checks the recorded review chain before using paired timings", () =
       log.append({runId: row.id, step, agent: "rGi", model: "deterministic", costUsd: 0,
         latencyMs: 1, input, output: {allowed: true}, verdict: "pass"});
     }
-    return {version: 1, steps: log.entries()};
+    return {version: 1, policyDigest: "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
+      planHash: createHash("sha256").update(JSON.stringify(row.evidence.order)).digest("hex"),
+      steps: log.entries()};
   }
   row.evidence.review = review("release.archive");
   assert.throws(() => run(row), /diagnostic review input/);
   row.evidence.review = review("release.boot");
   assert.equal(run(row).cases, 1);
+  for (const [field, error] of [["policyDigest", /policy digest/], ["planHash", /plan digest/]]) {
+    const complete = row.evidence.review;
+    row.evidence.review = {...complete};
+    delete row.evidence.review[field];
+    assert.throws(() => run(row), error);
+    row.evidence.review = complete;
+  }
   const steps = row.evidence.review.steps;
   steps[1].inputHash = "0".repeat(64);
   assert.throws(() => run(row), /chain broken/);

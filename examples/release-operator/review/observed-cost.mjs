@@ -73,9 +73,10 @@ function replayReceipts(receipts) {
     if (!['["archive","boot"]','["boot","archive"]'].includes(order))
       throw Error("Invalid diagnostic order");
     if (Object.hasOwn(e, "review")) {
-      if (e.review && Object.hasOwn(e.review, "policyDigest") && e.review.policyDigest !== reviewedPolicyDigest)
+      const versioned = e.review?.version === 1;
+      if (e.review && (versioned || Object.hasOwn(e.review, "policyDigest")) && e.review.policyDigest !== reviewedPolicyDigest)
         throw Error("Recorded policy digest differs from pinned review policy");
-      if (e.review && Object.hasOwn(e.review, "planHash") &&
+      if (e.review && (versioned || Object.hasOwn(e.review, "planHash")) &&
           e.review.planHash !== createHash("sha256").update(order).digest("hex"))
         throw Error("Recorded plan digest differs from diagnostic order");
       const steps = e.review?.steps;
@@ -90,10 +91,10 @@ function replayReceipts(receipts) {
         throw Error("Unexpected reorder review agent");
       if (steps.some(step => step.verdict !== "pass"))
         throw Error("Expected a passing review verdict for each diagnostic");
-      if (e.review.version === 1 || steps.some(step => Object.hasOwn(step, "prevHash") || Object.hasOwn(step, "thisHash")))
+      if (versioned || steps.some(step => Object.hasOwn(step, "prevHash") || Object.hasOwn(step, "thisHash")))
         ReceiptLog.fromJSON({receipts: steps});
       for (const step of steps.slice(0, e.order.length)) {
-        if ((e.review.version === 1 || Object.hasOwn(step, "inputHash")) && step.inputHash !== reviewInputDigest[step.step])
+        if ((versioned || Object.hasOwn(step, "inputHash")) && step.inputHash !== reviewInputDigest[step.step])
           throw Error("Recorded diagnostic review input differs from pinned capability request");
       }
     }
