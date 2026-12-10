@@ -109,6 +109,8 @@ function replayReceipts(receipts) {
         throw Error("Expected a passing review verdict for each diagnostic");
       if (versioned || steps.some(step => Object.hasOwn(step, "prevHash") || Object.hasOwn(step, "thisHash")))
         ReceiptLog.fromJSON({receipts: steps});
+      if (steps.some(step => (versioned || Object.hasOwn(step, "model")) && step.model !== "deterministic"))
+        throw Error("Recorded review model differs from the pinned deterministic reviewer");
       if (steps.some(step => (versioned || Object.hasOwn(step, "costUsd")) && step.costUsd !== 0))
         throw Error("Recorded review cost differs from the pinned zero-cost reviewer");
       for (const step of steps.slice(0, e.order.length)) {

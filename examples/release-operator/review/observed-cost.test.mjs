@@ -473,14 +473,14 @@ test("rounded guest startup bounds which missing boot timings could change failu
 
 test("replay checks the recorded review chain before using paired timings", () => {
   const row = receipt("archive", true, true);
-  function review(bootCapability, bootAllowed = true, costUsd = 0) {
+  function review(bootCapability, bootAllowed = true, costUsd = 0, model = "deterministic") {
     const log = new ReceiptLog();
     for (const step of row.evidence.order) {
       const input = {capability: step === "boot" ? bootCapability : "release.archive",
         allowedCapabilities: ["release.archive", "release.boot"], spentMicros: 0, reservedMicros: 0,
         requestedMicros: 0, budgetMicros: 0, confidence: 1, minConfidence: 1, stopped: false};
       const allowed = step !== "boot" || bootAllowed;
-      log.append({runId: row.id, step, agent: "rGi", model: "deterministic", costUsd,
+      log.append({runId: row.id, step, agent: "rGi", model, costUsd,
         latencyMs: 1, input, output: {allowed, reason: allowed ? "allowed" : "capability_denied"}, verdict: "pass"});
     }
     return {version: 1, policyDigest: "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
@@ -491,6 +491,9 @@ test("replay checks the recorded review chain before using paired timings", () =
   assert.throws(() => run(row), /diagnostic review input/);
   row.evidence.review = review("release.boot", false);
   assert.throws(() => run(row), /diagnostic review output/);
+  row.evidence.review = review("release.boot", true, 0, "other-model");
+  assert.throws(() => run(row), /review model/);
+  assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /review model/);
   row.evidence.review = review("release.boot", true, 0.01);
   assert.throws(() => run(row), /review cost/);
   assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /review cost/);
