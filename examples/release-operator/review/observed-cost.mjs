@@ -47,6 +47,12 @@ export function replay(checkpoint) {
   return replayReceipts(receipts);
 }
 
+// With fixed durations, a failing second check can report sooner if moved first.
+export function maximumFixedDurationSavingMs(first, second) {
+  if (second.ok) return 0;
+  return Math.max(0, first.elapsedMs - (first.ok ? 0 : second.elapsedMs));
+}
+
 function replayReceipts(receipts) {
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = -1;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
@@ -156,12 +162,7 @@ function replayReceipts(receipts) {
       }
       continue;
     }
-    // A failing second check can report sooner if moved first. When both
-    // fail, either ordering reports after the first check finishes.
-    if (!e[second].ok) {
-      const saving = e[first].elapsedMs - (e[first].ok ? 0 : e[second].elapsedMs);
-      timedFixedDurationSavingsMs += Math.max(0, saving);
-    }
+    timedFixedDurationSavingsMs += maximumFixedDurationSavingMs(e[first], e[second]);
     timedOutcomes[outcome]++;
     timedV1ModeledDelayMs += modeledDelay;
     coverage.complete++;

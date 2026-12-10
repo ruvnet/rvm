@@ -18,6 +18,8 @@ test("the bound equals exhaustive two-order replay for every outcome", () => {
       assert.deepEqual(result.fixedOrderDelayMs, {archiveFirst, bootFirst});
       assert.equal(result.minimumDelayMs, Math.min(archiveFirst, bootFirst));
       assert.equal(result.failingCases, Number(!a || !b));
+      assert.equal(result.maximumGainFraction,
+        (result.observedDelayMs - Math.min(archiveFirst, bootFirst)) / result.observedDelayMs);
     }
   }
 });
@@ -25,7 +27,7 @@ test("the bound equals exhaustive two-order replay for every outcome", () => {
 test("gain is pooled across receipts and undefined for zero total delay", () => {
   const data = fixture("archive", false, false);
   data.receipts.push({...fixture("boot", true, true).receipts[0], id: "audit-2"});
-  assert.equal(orderHeadroom(data).maximumGainFraction, 1 - 18 / 27);
+  assert.equal(orderHeadroom(data).maximumGainFraction, 9 / 27);
   for (const {evidence} of data.receipts) evidence.archive.elapsedMs = evidence.boot.elapsedMs = 0;
   assert.equal(orderHeadroom(data).maximumGainFraction, null);
   delete data.receipts[1].evidence.boot.elapsedMs;
@@ -44,7 +46,7 @@ test("overlapping snapshots cannot inflate headroom past the 25 percent target",
   const pooled = orderHeadroomHistory([right, left]);
   assert.equal(pooled.cases, 3);
   assert.equal(pooled.failingCases, 1);
-  assert.equal(pooled.maximumGainFraction, 1 - 33 / 42);
+  assert.equal(pooled.maximumGainFraction, 9 / 42);
   right.receipts[0].evidence.boot.elapsedMs = 4;
   assert.throws(() => orderHeadroomHistory([left, right]), /Conflicting/);
   right.receipts[0].evidence.boot.elapsedMs = 3;
@@ -217,6 +219,9 @@ test("long successful checks cannot erase a measured fixed-order advantage", () 
   failure.evidence.boot.elapsedMs = 1;
   const snapshots = [shared.slice(0, 64), shared.slice(64), [failure]].map(receipts => ({schema: 1, receipts}));
   assert.equal(freezeFixedOrder(snapshots).selected, "bootFirst");
+  const headroom = orderHeadroomHistory(snapshots);
+  const saving = failure.evidence.archive.elapsedMs - failure.evidence.boot.elapsedMs;
+  assert.equal(headroom.maximumGainFraction, saving / headroom.observedDelayMs);
   failure.evidence.archive.elapsedMs = 1;
   assert.equal(freezeFixedOrder(snapshots).selected, "archiveFirst");
 });

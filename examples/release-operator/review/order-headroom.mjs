@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { maximumFixedDurationSavingMs, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -16,8 +16,11 @@ function summarize({ receipts, score }) {
   const { observedDelayMs, v1ModeledDelayMs, cases } = score;
   const fixedOrderDelayMs = {archiveFirst: 0, bootFirst: 0};
   let minimumDelayMs = 0;
+  const savings = [];
   let failingCases = 0;
-  for (const { evidence: { archive, boot } } of receipts) {
+  for (const { evidence } of receipts) {
+    const {archive, boot, order: [first, second]} = evidence;
+    savings.push(maximumFixedDurationSavingMs(evidence[first], evidence[second]));
     const archiveFirst = archive.elapsedMs + (archive.ok ? boot.elapsedMs : 0);
     const bootFirst = boot.elapsedMs + (boot.ok ? archive.elapsedMs : 0);
     fixedOrderDelayMs.archiveFirst += archiveFirst;
@@ -28,7 +31,7 @@ function summarize({ receipts, score }) {
   return {
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs, fixedOrderDelayMs,
-    maximumGainFraction: observedDelayMs > 0 ? 1 - minimumDelayMs / observedDelayMs : null
+    maximumGainFraction: observedDelayMs > 0 ? sumPairedDeltas(savings) / observedDelayMs : null
   };
 }
 
