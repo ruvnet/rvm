@@ -135,8 +135,11 @@ test("combine independent timing files bound to identical checkpoint bytes once"
     assert.equal(result.v1ModeledDelayMs, 5);
     assert.equal(new Set(result.sources.map(s => s.timingsSha256)).size, 2);
   }
+  assert.deepEqual(replayTimingHistory([archive, archive, boot, archive, boot]),
+    replayTimingHistory([archive, boot]));
+  assert.throws(() => replayTimingHistory([archive, [checkpoint + "\n", archive[1]]]), /digest mismatch/);
   assert.throws(() => replayTimingHistory([archive, boot, pair({bootElapsedMs: 10})]), /conflicts/);
-  assert.throws(() => replayTimingHistory([archive, archive]), e => e.coverage?.missingBoot === 1);
+  assert.throws(() => replayTimingHistory([archive, archive]), e => e.coverage?.missingBoot === 1 && e.sources.length === 1);
 });
 
 test("freeze and replay a later holdout from separate archive and boot timing files", () => {

@@ -63,7 +63,7 @@ export function replayTimingFile(checkpointBytes, timingBytes) {
 export function joinTimingHistory(pairs) {
   const checkpoints = new Map();
   const retained = new Map();
-  const sources = [];
+  const sourcesByTimingDigest = new Map();
   for (const [bytes, timings] of pairs) {
     const sha = digest(bytes);
     let checkpoint = checkpoints.get(sha);
@@ -86,9 +86,11 @@ export function joinTimingHistory(pairs) {
     }
     const joined = attachTimings(bytes, timings, checkpoint);
     checkpoints.set(sha, checkpoint);
-    sources.push(joined.source);
+    // Each verified timing file binds exactly one checkpoint digest.
+    sourcesByTimingDigest.set(joined.source.timingsSha256, joined.source);
   }
   const snapshots = [...checkpoints.values()];
+  const sources = [...sourcesByTimingDigest.values()];
   return {checkpoints: snapshots, score: scoreWithSources(replayHistory, snapshots, sources), sources};
 }
 
