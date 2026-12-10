@@ -546,3 +546,21 @@ test("a timed audit from a different provider cannot enter the scheduling replay
     assert.throws(() => replayHistory([snapshot]), /audit provider/);
   }
 });
+
+test("incomplete replay bounds reporting delay using only checks reached before reporting", () => {
+  for (const first of ["archive", "boot"]) for (const firstOK of [true, false]) {
+    const row = receipt(first, true, true);
+    row.evidence[first].ok = firstOK;
+    row.evidence.boot.bootMs = 10;
+    delete row.evidence.boot.elapsedMs;
+    const timed = {...receipt("boot", false, false), id: "audit-2"};
+    const checkpoint = {schema: 1, receipts: [row, timed]};
+    const firstLower = first === "archive" ? 13.25 : 9.5;
+    const secondLower = first === "archive" ? 9.5 : 13.25;
+    assert.throws(() => replayHistory([checkpoint, checkpoint]), error => {
+      assert.equal(error.retainedReportingDelayLowerMs, 45.75 + firstLower + (firstOK ? secondLower : 0));
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+});

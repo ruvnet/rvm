@@ -62,6 +62,7 @@ function replayReceipts(receipts) {
   const timedOutcomes = {...outcomes};
   let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
+  let incompleteReportingDelayLowerMs = 0;
   let incompleteFixedDurationSavingsUpperMs = 0;
   let timedFixedDurationSavingsMs = 0;
   for (const receipt of receipts) {
@@ -156,8 +157,12 @@ function replayReceipts(receipts) {
       // only if the first check took time. An unknown duration may be positive.
       const firstUpper = e[first].elapsedMs ?? maxDurationMs;
       // A rounded guest startup bounds full boot time even when the full timing is missing.
-      const startupLower = second === "boot" ? Math.max(0, (e.boot.bootMs ?? 0) - 0.5) : 0;
-      const secondLower = e[first].ok ? 0 : (e[second].elapsedMs ?? startupLower);
+      const bootLower = e.boot.elapsedMs ?? Math.max(0, (e.boot.bootMs ?? 0) - 0.5);
+      const archiveLower = e.archive.elapsedMs ?? 0;
+      const firstLower = first === "boot" ? bootLower : archiveLower;
+      const nextLower = second === "boot" ? bootLower : archiveLower;
+      incompleteReportingDelayLowerMs += firstLower + (e[first].ok ? nextLower : 0);
+      const secondLower = e[first].ok ? 0 : nextLower;
       if (!e[second].ok && firstUpper > secondLower) {
         timingPriorityIds.push(receipt.id);
         incompleteFixedDurationSavingsUpperMs += firstUpper - secondLower;
@@ -179,6 +184,7 @@ function replayReceipts(receipts) {
     error.timedOutcomes = timedOutcomes;
     error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
     error.timingPriorityIds = timingPriorityIds;
+    error.retainedReportingDelayLowerMs = observedDelayMs + incompleteReportingDelayLowerMs;
     error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
     error.retainedFixedDurationSavingsUpperMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsUpperMs;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
@@ -268,6 +274,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+      retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
       retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
       incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
       v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
