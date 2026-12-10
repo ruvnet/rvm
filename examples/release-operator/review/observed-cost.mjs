@@ -68,6 +68,8 @@ function replayReceipts(receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
       throw Error("Unsupported audit receipt version");
+    if (Object.hasOwn(receipt, "provider") && receipt.provider !== "internal")
+      throw Error("Unexpected audit provider for the pinned diagnostic workload");
     if (Object.hasOwn(receipt, "purposeSha256") && receipt.purposeSha256 !== auditPurposeDigest)
       throw Error("Recorded audit charter differs from pinned purpose");
     const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);

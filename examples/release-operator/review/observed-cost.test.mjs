@@ -536,3 +536,13 @@ test("mixed timing coverage bounds savings across every retained receipt", () =>
     return true;
   });
 });
+
+test("a timed audit from a different provider cannot enter the scheduling replay", () => {
+  const row = receipt("boot", true, false);
+  assert.deepEqual(run({...row, provider: "internal"}), run(row));
+  for (const provider of ["external", null]) {
+    const snapshot = {schema: 1, receipts: [{...row, provider}]};
+    assert.throws(() => replay(snapshot), /audit provider/);
+    assert.throws(() => replayHistory([snapshot]), /audit provider/);
+  }
+});
