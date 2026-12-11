@@ -37,9 +37,14 @@ function summarize({ receipts, score }) {
 
 // Bind the inputs used for scoring in canonical slot order after deduplication.
 function inputsSha256(receipts) {
-  const rows = receipts.map(({id, evidence: {order, archive, boot}}) =>
-    [id, order[0], archive.ok, archive.elapsedMs, boot.ok, boot.elapsedMs]);
-  return createHash("sha256").update(JSON.stringify(["fixed-order-inputs-v1", rows])).digest("hex");
+  const hasCompletionTimes = receipts.some(row => Object.hasOwn(row, "verifiedAt"));
+  const rows = receipts.map(({id, verifiedAt, evidence: {order, archive, boot}}) => {
+    const fields = [id, order[0], archive.ok, archive.elapsedMs, boot.ok, boot.elapsedMs];
+    if (hasCompletionTimes) fields.push(verifiedAt ?? null);
+    return fields;
+  });
+  const version = hasCompletionTimes ? "fixed-order-inputs-v2" : "fixed-order-inputs-v1";
+  return createHash("sha256").update(JSON.stringify([version, rows])).digest("hex");
 }
 
 // Neumaier compensation preserves small residuals when paired gains and losses cancel.

@@ -356,3 +356,19 @@ test("a later slot cannot be a holdout if its result was available before traini
     assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
   }
 });
+
+test("a saved freeze detects backdated or removed training completion times", () => {
+  const training = fixture("archive", false, true);
+  const later = fixture("boot", false, true);
+  later.receipts[0].id = "audit-2";
+  const cutoff = 2 * 21600000 + 1000;
+  training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
+  later.receipts[0].verifiedAt = new Date(cutoff - 1).toISOString();
+  const saved = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    training.receipts[0].verifiedAt = new Date(cutoff - 2).toISOString();
+    assert.throws(() => score([training], [later], saved), /expected freeze/);
+    delete training.receipts[0].verifiedAt;
+    assert.throws(() => score([training], [later], saved), /expected freeze/);
+  }
+});
