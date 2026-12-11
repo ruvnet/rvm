@@ -338,3 +338,21 @@ test("pooled dual failure timings retain the losing receipt even when other fail
   assert.equal(score.bothFailed.selectedDelayMs, score.bothFailed.recordedDelayMs);
   assert.deepEqual(score.bothFailed.regressedReceiptIds, ["audit-2"]);
 });
+
+test("a later slot cannot be a holdout if its result was available before training ended", () => {
+  const training = fixture("archive", false, true);
+  const holdout = fixture("boot", false, true);
+  const row = holdout.receipts[0];
+  row.id = "audit-2";
+  const cutoff = 2 * 21600000 + 1000;
+  training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    for (const offset of [-1, 0]) {
+      row.verifiedAt = new Date(cutoff + offset).toISOString();
+      assert.throws(() => score([training], [holdout], frozen), /completion/);
+    }
+    row.verifiedAt = new Date(cutoff + 1).toISOString();
+    assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+  }
+});

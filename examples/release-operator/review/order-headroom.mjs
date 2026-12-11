@@ -97,21 +97,26 @@ export function rollingFixedOrderHoldout(trainingSnapshots, rollingSnapshots, ex
     }
     if (!foundLater) throw Error("Expected a later holdout receipt");
   }
-  return scoreHoldout(frozen, laterSnapshots());
+  return scoreHoldout(frozen, laterSnapshots(), training.receipts);
 }
 
 export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedFreeze) {
-  const frozen = freezeFixedOrder(trainingSnapshots);
+  const training = replayHistoryWithReceipts(trainingSnapshots);
+  const frozen = freezeTraining(training);
   if (expectedFreeze !== undefined && !isDeepStrictEqual(expectedFreeze, frozen))
     throw Error("Training inputs or order differ from the expected freeze");
-  return scoreHoldout(frozen, holdoutSnapshots);
+  return scoreHoldout(frozen, holdoutSnapshots, training.receipts);
 }
 
-function scoreHoldout(frozen, holdoutSnapshots) {
+function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
+  const completionTimes = trainingReceipts.filter(row => row.verifiedAt).map(row => Date.parse(row.verifiedAt));
+  const latestTrainingCompletion = Math.max(...completionTimes);
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
   const holdout = replayHistoryWithReceipts(holdoutSnapshots, receipts => {
     if (Number(trainingEnd.slice(6)) >= Number(receipts[0].id.slice(6)))
       throw Error("Holdout slots must follow all training slots");
+    if (receipts.some(row => row.verifiedAt && Date.parse(row.verifiedAt) <= latestTrainingCompletion))
+      throw Error("Holdout completion must follow all recorded training completions");
   }, trainingCases);
   const holdoutStart = holdout.receipts[0].id;
   const comparison = summarize(holdout);
