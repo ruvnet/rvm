@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-import {replay, replayHistory} from "./observed-cost.mjs";
+import {replay, replayHistory, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -85,6 +85,7 @@ export function joinTimingHistory(pairs) {
       });
     }
     const joined = attachTimings(bytes, timings, checkpoint);
+    validateSnapshotForPooling(joined.checkpoint);
     checkpoints.set(sha, checkpoint);
     // Each verified timing file binds exactly one checkpoint digest.
     sourcesByTimingDigest.set(joined.source.timingsSha256, joined.source);

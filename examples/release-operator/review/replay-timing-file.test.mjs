@@ -237,3 +237,18 @@ test("incomplete replay identifies the exact input bytes in direct and pooled ca
     });
   }
 });
+
+test("a contradictory boot duration stops pooled replay before the next input", () => {
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{
+    id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true, bootMs: 1200}}
+  }]});
+  const timings = JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+    rows: [{id: "audit-1", bootElapsedMs: 100}]});
+  function* pairs() {
+    yield [checkpoint, timings];
+    throw Error("Read another input after an impossible full boot duration");
+  }
+  assert.throws(() => replayTimingHistory(pairs()), /inconsistent with recorded guest startup/);
+});
