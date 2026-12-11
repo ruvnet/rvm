@@ -404,3 +404,20 @@ test("holdout coverage includes gaps after training and inside validation", () =
     ]);
   }
 });
+
+test("incomplete holdout timings preserve the boundary gap in coverage errors", () => {
+  const training = fixture("archive", true, false);
+  training.receipts[0].id = "audit-83193";
+  const holdout = fixture("archive", true, true);
+  holdout.receipts[0].id = "audit-83195";
+  delete holdout.receipts[0].evidence.archive.elapsedMs;
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    assert.throws(() => score([training], [holdout, holdout], frozen), error => {
+      assert.deepEqual(error.missingSlotRanges, [{first: 83194, last: 83194}]);
+      assert.deepEqual(error.missingTimingIds.archive, ["audit-83195"]);
+      assert.equal(error.coverage.total, 1);
+      return true;
+    });
+  }
+});

@@ -117,8 +117,9 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const completionTimes = trainingReceipts.filter(row => row.verifiedAt).map(row => Date.parse(row.verifiedAt));
   const latestTrainingCompletion = Math.max(...completionTimes);
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
+  const trainingEndSlot = Number(trainingEnd.slice(6));
   const holdout = replayHistoryWithReceipts(holdoutSnapshots, receipts => {
-    if (Number(trainingEnd.slice(6)) >= Number(receipts[0].id.slice(6)))
+    if (trainingEndSlot >= Number(receipts[0].id.slice(6)))
       throw Error("Holdout slots must follow all training slots");
     // Without a completion timestamp, slot opening is the earliest possible completion.
     const earliestCompletion = row => row.verifiedAt
@@ -126,13 +127,9 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
       : Number(row.id.slice(6)) * 21600000;
     if (receipts.some(row => earliestCompletion(row) <= latestTrainingCompletion))
       throw Error("Holdout completion must follow all recorded training completions");
-  }, trainingCases);
+  }, trainingCases, trainingEndSlot);
   const holdoutStart = holdout.receipts[0].id;
-  const firstExpectedSlot = Number(trainingEnd.slice(6)) + 1;
-  const firstObservedSlot = Number(holdoutStart.slice(6));
-  const missingHoldoutSlotRanges = [...(holdout.score.missingSlotRanges ?? [])];
-  if (firstExpectedSlot < firstObservedSlot)
-    missingHoldoutSlotRanges.unshift({first: firstExpectedSlot, last: firstObservedSlot - 1});
+  const missingHoldoutSlotRanges = holdout.score.missingSlotRanges ?? [];
   const comparison = summarize(holdout);
   // When both checks fail, the first completed check determines reporting delay.
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] };

@@ -57,9 +57,9 @@ function emptyOrderCoverage() {
   return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
 }
 
-function replayReceipts(receipts) {
+function replayReceipts(receipts, previousSlot = -1) {
   const byFirstCheck = emptyOrderCoverage();
-  let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = -1;
+  let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = previousSlot;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
   const missingSlotRanges = [];
   const missingTimingIds = {archive: [], boot: []};
@@ -91,7 +91,7 @@ function replayReceipts(receipts) {
           Math.floor(completed / 21600000) < slot)
         throw Error("Invalid completion time for the recorded audit slot");
     }
-    // Bound coverage to the first and last retained slots. A gap has no known outcome.
+    // A training cutoff also bounds the leading gap in a holdout. Missing slots have no observed outcome.
     if (previous >= 0 && slot - previous > 1)
       missingSlotRanges.push({first: previous + 1, last: slot - 1});
     previous = slot;
@@ -294,11 +294,11 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, byFirstCheck, timingPairs};
 }
 
-export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases) {
+export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases, previousSlot) {
   const receipts = uniqueReceipts(snapshots, trainingCases);
   if (!receipts.length) throw Error("Expected at least one retained audit receipt");
   validateSample?.(receipts);
-  return {receipts, score: replayReceipts(receipts)};
+  return {receipts, score: replayReceipts(receipts, previousSlot)};
 }
 
 export function replayHistory(snapshots) {
