@@ -284,8 +284,9 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, byFirstCheck, timingPairs};
 }
 
-export function replayHistoryWithReceipts(snapshots) {
+export function replayHistoryWithReceipts(snapshots, validateSample) {
   const receipts = uniqueReceipts(snapshots);
+  validateSample?.(receipts);
   return {receipts, score: replayReceipts(receipts)};
 }
 

@@ -288,3 +288,15 @@ test("incomplete rolling holdout reports distinct later cases and excludes train
   second.lastSlot = 4;
   assert.throws(run, /last slot/);
 });
+
+test("incomplete observations before the freeze cannot enter holdout coverage", () => {
+  const training = fixture("archive", true, true);
+  training.receipts[0].id = "audit-3";
+  const freeze = freezeFixedOrder([training]);
+  const stale = fixture("boot", true, false);
+  stale.receipts[0].id = "audit-2";
+  delete stale.receipts[0].evidence.boot.elapsedMs;
+  for (const evaluate of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    assert.throws(() => evaluate([training], [stale], freeze), /follow all training/);
+  }
+});

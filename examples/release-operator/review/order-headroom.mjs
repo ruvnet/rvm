@@ -109,12 +109,13 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
 
 function scoreHoldout(frozen, holdoutSnapshots) {
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
-  const holdout = replayHistoryWithReceipts(holdoutSnapshots);
+  const holdout = replayHistoryWithReceipts(holdoutSnapshots, receipts => {
+    if (Number(trainingEnd.slice(6)) >= Number(receipts[0].id.slice(6)))
+      throw Error("Holdout slots must follow all training slots");
+    if (trainingCases + receipts.length > 360)
+      throw Error("Expected at most 360 unique receipts");
+  });
   const holdoutStart = holdout.receipts[0].id;
-  if (Number(trainingEnd.slice(6)) >= Number(holdoutStart.slice(6)))
-    throw Error("Holdout slots must follow all training slots");
-  if (trainingCases + holdout.receipts.length > 360)
-    throw Error("Expected at most 360 unique receipts");
   const comparison = summarize(holdout);
   // When both checks fail, the first completed check determines reporting delay.
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 };
