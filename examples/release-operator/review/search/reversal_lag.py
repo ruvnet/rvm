@@ -38,6 +38,27 @@ def recovery_lag_bounds(width, prior, shared_count):
     return {"earliest": shared_count - limit, "latest": width - limit}
 
 
+def periodic_placement_totals(width, prior, period=32, shared=4):
+    """Sum excess delay over every placement in one repeating synthetic cycle."""
+    if not 1 <= width <= period or not 0 <= shared <= period:
+        raise ValueError("window and joint failures must fit the period")
+    # By rotation each phase contributes equally. If width equals the period,
+    # the history includes the current phase from the preceding cycle.
+    distinct_past = min(width, period - 1)
+    outside = period - 1 - distinct_past
+    total = 0
+    for joint_now in (0, 1):
+        for recent in range(distinct_past + 1):
+            other = shared - joint_now - recent
+            if not 0 <= other <= outside:
+                continue
+            history_count = recent + (joint_now if width == period else 0)
+            archive_first = 5 * (width + prior) >= 24 * (prior + history_count)
+            excess = (19 if archive_first else 0) if joint_now else (0 if archive_first else 5)
+            total += excess * comb(distinct_past, recent) * comb(outside, other)
+    return {"total_excess_ms": period * total, "placements": comb(period, shared)}
+
+
 def periodic_32_excess_ms(width, prior):
     """One steady-state cycle: archive always fails, boot joins four times."""
     excess = {}
@@ -94,6 +115,7 @@ def limits(width, prior):
         # the history before the current incident.
         "shared_burst_excess_ms": full_burst,
         "periodic_32_excess_ms": periodic_32_excess_ms(width, prior),
+        "periodic_32_all_placements": periodic_placement_totals(width, prior),
         "shortest_burst_beating_fixed_archive_first": first_win if first_win <= width else None,
         # None means boot was already first before the burst.
         "shortest_shared_burst_switching_to_boot": shared_limit + 1 if shared_limit >= 0 else None,

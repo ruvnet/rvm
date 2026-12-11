@@ -1,5 +1,5 @@
 import unittest
-from itertools import product
+from itertools import combinations, product
 
 from reversal_lag import PRIORS, WIDTHS, limits, recovery_lag_bounds, shared_burst_cost
 
@@ -18,6 +18,25 @@ def first_switch(width, prior, target):
 
 
 class ReversalTests(unittest.TestCase):
+    def test_periodic_mean_matches_every_placement_on_small_cycles(self):
+        from reversal_lag import periodic_placement_totals
+        for period in (4, 8):
+            for width in (2, period):
+                for shared in range(period + 1):
+                    total = count = 0
+                    for positions in combinations(range(period), shared):
+                        count += 1
+                        for phase in range(period):
+                            recent = sum((phase - age) % period in positions
+                                         for age in range(1, width + 1))
+                            archive_first = 5 * (1 + width) >= 24 * (1 + recent)
+                            if phase in positions and archive_first:
+                                total += 19
+                            if phase not in positions and not archive_first:
+                                total += 5
+                    self.assertEqual(periodic_placement_totals(width, 1, period, shared),
+                                     {"total_excess_ms": total, "placements": count})
+
     def test_same_frequency_spaced_and_clustered(self):
         for width in WIDTHS:
             for prior in PRIORS:
