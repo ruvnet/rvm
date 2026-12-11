@@ -135,6 +135,7 @@ function replayReceipts(receipts, previousSlot = -1) {
           throw Error("Recorded diagnostic review output differs from pinned policy approval");
       }
     }
+    const internalV1 = receipt.version === 1 && receipt.provider === "internal";
     let complete = true;
     for (const check of e.order) {
       const result = e[check];
@@ -142,11 +143,11 @@ function replayReceipts(receipts, previousSlot = -1) {
       if (Object.hasOwn(result, "error") && (result.ok || result.error !== failureCategory[check]))
         throw Error("Diagnostic failure category disagrees with recorded outcome or check");
       if (check === "archive" && result.ok &&
-          ((receipt.version === 1 && receipt.provider === "internal") ||
+          (internalV1 ||
            Object.keys(archiveFixture).some(key => Object.hasOwn(result, key))) &&
           Object.entries(archiveFixture).some(([key, expected]) => result[key] !== expected))
         throw Error("Recorded archive fixture differs from pinned QA probe");
-      if (check === "boot" && result.ok && Object.hasOwn(result, "debianVersion") &&
+      if (check === "boot" && result.ok && (internalV1 || Object.hasOwn(result, "debianVersion")) &&
           (typeof result.debianVersion !== "string" || !/^13(?:\.\d+)*$/.test(result.debianVersion)))
         throw Error("Recorded Debian version differs from pinned boot probe");
       if (Object.hasOwn(result, "elapsedMs") && (!Number.isFinite(result.elapsedMs) ||

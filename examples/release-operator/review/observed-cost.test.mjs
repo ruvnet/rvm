@@ -677,6 +677,7 @@ test("a recorded completion cannot supply timing evidence before its audit slot 
 
 test("a successful v1 internal archive probe must identify the measured archive", () => {
   const row = {...receipt("archive", true, true), version: 1, provider: "internal"};
+  row.evidence.boot.debianVersion = "13.7";
   const snapshot = {schema: 1, receipts: [row]};
   assert.throws(() => replay(snapshot), /archive fixture/);
   assert.throws(() => replayHistory([snapshot, snapshot]), /archive fixture/);
@@ -685,4 +686,16 @@ test("a successful v1 internal archive probe must identify the measured archive"
     sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
   });
   assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
+});
+
+test("a successful internal v1 boot must identify the measured Debian release", () => {
+  const row = {...receipt("boot", false, true), version: 1, provider: "internal"};
+  const snapshot = {schema: 1, receipts: [row]};
+  assert.throws(() => replay(snapshot), /Debian version/);
+  assert.throws(() => replayHistory([snapshot, snapshot]), /Debian version/);
+  row.evidence.boot.debianVersion = "13.7";
+  assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
+  delete row.evidence.boot.debianVersion;
+  row.evidence.boot.ok = false;
+  assert.equal(replay(snapshot).cases, 1);
 });
