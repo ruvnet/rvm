@@ -32,8 +32,12 @@ function attachTimings(checkpointBytes, timingBytes, checkpoint = JSON.parse(che
       const duration = row[field];
       if (!Number.isFinite(duration) || duration < 0 || duration > 86400000)
         throw Error("Invalid full check duration");
-      if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration)
-        throw Error("Conflicting timing: supplied duration conflicts with recorded duration");
+      if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration) {
+        const error = Error("Conflicting timing: supplied duration conflicts with recorded duration");
+        error.timingConflict = {diagnostic: check, recordedMs: Number.isFinite(result.elapsedMs) ? result.elapsedMs : null, suppliedMs: duration,
+          checkpointSha256, timingsSha256: digest(timingBytes), rowIndex: timings.rows.indexOf(row)};
+        throw error;
+      }
       result.elapsedMs = duration;
     }
   }

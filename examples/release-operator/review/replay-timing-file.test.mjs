@@ -138,7 +138,17 @@ test("combine independent timing files bound to identical checkpoint bytes once"
   assert.deepEqual(replayTimingHistory([archive, archive, boot, archive, boot]),
     replayTimingHistory([archive, boot]));
   assert.throws(() => replayTimingHistory([archive, [checkpoint + "\n", archive[1]]]), /digest mismatch/);
-  assert.throws(() => replayTimingHistory([archive, boot, pair({bootElapsedMs: 10})]), /conflicts/);
+  const conflicting = pair({bootElapsedMs: 10});
+  assert.throws(() => replayTimingHistory([archive, boot, conflicting]), error => {
+    assert.match(error.message, /conflicts/);
+    assert.deepEqual(error.timingConflict, {
+      diagnostic: "boot", recordedMs: 9, suppliedMs: 10,
+      checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+      timingsSha256: createHash("sha256").update(conflicting[1]).digest("hex"),
+      rowIndex: 0
+    });
+    return true;
+  });
   assert.throws(() => replayTimingHistory([archive, archive]), e => e.coverage?.missingBoot === 1 && e.sources.length === 1);
 });
 
