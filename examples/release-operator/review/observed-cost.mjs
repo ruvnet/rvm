@@ -236,7 +236,9 @@ export function validateSnapshotForPooling(snapshot) {
   }
 }
 
-function uniqueReceipts(snapshots) {
+function uniqueReceipts(snapshots, trainingCases = 0) {
+  if (!Number.isSafeInteger(trainingCases) || trainingCases < 0 || trainingCases > 360)
+    throw Error("Invalid training case count");
   const byId = new Map();
   for (const snapshot of snapshots) {
     validateSnapshotForPooling(snapshot);
@@ -245,7 +247,7 @@ function uniqueReceipts(snapshots) {
         throw Error("Conflicting copies of receipt " + receipt.id);
       byId.set(receipt.id, receipt);
       // Four six-hour audit slots per day across the 90-day continuity trial.
-      if (byId.size > 360) throw Error("Expected at most 360 unique receipts");
+      if (trainingCases + byId.size > 360) throw Error("Expected at most 360 unique receipts");
     }
   }
   const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
@@ -284,8 +286,8 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, byFirstCheck, timingPairs};
 }
 
-export function replayHistoryWithReceipts(snapshots, validateSample) {
-  const receipts = uniqueReceipts(snapshots);
+export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases) {
+  const receipts = uniqueReceipts(snapshots, trainingCases);
   validateSample?.(receipts);
   return {receipts, score: replayReceipts(receipts)};
 }

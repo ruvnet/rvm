@@ -300,3 +300,24 @@ test("incomplete observations before the freeze cannot enter holdout coverage", 
     assert.throws(() => evaluate([training], [stale], freeze), /follow all training/);
   }
 });
+
+test("holdout replay stops reading when training and holdout exceed the trial limit", () => {
+  const training = [fixture("archive", true, true)];
+  const freeze = freezeFixedOrder(training);
+  function* later(count) {
+    for (let slot = 2; slot < count + 2; slot++) {
+      const snapshot = fixture("boot", true, false);
+      snapshot.receipts[0].id = "audit-" + slot;
+      yield snapshot;
+      yield snapshot;
+    }
+  }
+  function* overflowing() {
+    yield* later(360);
+    throw Error("Read another snapshot after exhausting the trial limit");
+  }
+  for (const evaluate of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    assert.equal(evaluate(training, later(359), freeze).holdoutCases, 359);
+    assert.throws(() => evaluate(training, overflowing(), freeze), /at most 360 unique receipts/);
+  }
+});

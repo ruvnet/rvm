@@ -112,9 +112,7 @@ function scoreHoldout(frozen, holdoutSnapshots) {
   const holdout = replayHistoryWithReceipts(holdoutSnapshots, receipts => {
     if (Number(trainingEnd.slice(6)) >= Number(receipts[0].id.slice(6)))
       throw Error("Holdout slots must follow all training slots");
-    if (trainingCases + receipts.length > 360)
-      throw Error("Expected at most 360 unique receipts");
-  });
+  }, trainingCases);
   const holdoutStart = holdout.receipts[0].id;
   const comparison = summarize(holdout);
   // When both checks fail, the first completed check determines reporting delay.
