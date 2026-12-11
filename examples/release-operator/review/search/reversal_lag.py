@@ -46,7 +46,7 @@ def periodic_placement_totals(width, prior, period=32, shared=4):
     # the history includes the current phase from the preceding cycle.
     distinct_past = min(width, period - 1)
     outside = period - 1 - distinct_past
-    total = 0
+    saved = lost = 0
     for joint_now in (0, 1):
         for recent in range(distinct_past + 1):
             other = shared - joint_now - recent
@@ -54,9 +54,19 @@ def periodic_placement_totals(width, prior, period=32, shared=4):
                 continue
             history_count = recent + (joint_now if width == period else 0)
             archive_first = 5 * (width + prior) >= 24 * (prior + history_count)
-            excess = (19 if archive_first else 0) if joint_now else (0 if archive_first else 5)
-            total += excess * comb(distinct_past, recent) * comb(outside, other)
-    return {"total_excess_ms": period * total, "placements": comb(period, shared)}
+            if archive_first:
+                continue
+            decisions = period * comb(distinct_past, recent) * comb(outside, other)
+            if joint_now:
+                saved += 19 * decisions
+            else:
+                lost += 5 * decisions
+    placements = comb(period, shared)
+    # Fixed archive first loses 19 ms to the oracle on each joint failure.
+    return {"total_excess_ms": 19 * shared * placements + lost - saved,
+            "placements": placements,
+            "saved_on_joint_vs_archive_ms": saved,
+            "lost_on_archive_only_vs_archive_ms": lost}
 
 
 def periodic_32_excess_ms(width, prior):

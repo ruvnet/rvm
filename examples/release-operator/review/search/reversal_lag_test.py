@@ -23,7 +23,7 @@ class ReversalTests(unittest.TestCase):
         for period in (4, 8):
             for width in (2, period):
                 for shared in range(period + 1):
-                    total = count = 0
+                    total = count = saved = lost = 0
                     for positions in combinations(range(period), shared):
                         count += 1
                         for phase in range(period):
@@ -34,8 +34,15 @@ class ReversalTests(unittest.TestCase):
                                 total += 19
                             if phase not in positions and not archive_first:
                                 total += 5
+                            if not archive_first:
+                                if phase in positions:
+                                    saved += 19
+                                else:
+                                    lost += 5
                     self.assertEqual(periodic_placement_totals(width, 1, period, shared),
-                                     {"total_excess_ms": total, "placements": count})
+                                     {"total_excess_ms": total, "placements": count,
+                                      "saved_on_joint_vs_archive_ms": saved,
+                                      "lost_on_archive_only_vs_archive_ms": lost})
 
     def test_same_frequency_spaced_and_clustered(self):
         for width in WIDTHS:
