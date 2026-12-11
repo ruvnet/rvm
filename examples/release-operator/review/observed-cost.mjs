@@ -134,8 +134,9 @@ function replayReceipts(receipts) {
       if (typeof result?.ok !== "boolean") throw Error("Invalid diagnostic outcome");
       if (Object.hasOwn(result, "error") && (result.ok || result.error !== failureCategory[check]))
         throw Error("Diagnostic failure category disagrees with recorded outcome or check");
-      if (check === "archive" && result.ok && Object.entries(archiveFixture).some(
-        ([key, expected]) => Object.hasOwn(result, key) && result[key] !== expected))
+      if (check === "archive" && result.ok &&
+          Object.keys(archiveFixture).some(key => Object.hasOwn(result, key)) &&
+          Object.entries(archiveFixture).some(([key, expected]) => result[key] !== expected))
         throw Error("Recorded archive fixture differs from pinned QA probe");
       if (check === "boot" && result.ok && Object.hasOwn(result, "debianVersion") &&
           (typeof result.debianVersion !== "string" || !/^13(?:\.\d+)*$/.test(result.debianVersion)))

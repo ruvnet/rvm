@@ -633,3 +633,17 @@ test("delivered audits cannot enter timing replay after their review is removed 
     }
   }
 });
+
+test("partial archive identity cannot qualify timing evidence for the pinned fixture", () => {
+  const identity = {
+    sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382",
+    bytes: 4459466, runtime: "rust-wasmi-wasip1"
+  };
+  for (const missing of Object.keys(identity)) {
+    const row = receipt("archive", true, true);
+    Object.assign(row.evidence.archive, identity);
+    delete row.evidence.archive[missing];
+    assert.throws(() => run(row), /archive fixture/);
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /archive fixture/);
+  }
+});
