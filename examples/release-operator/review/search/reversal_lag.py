@@ -115,6 +115,12 @@ def limits(width, prior):
         "shortest_exclusive_boot_reversal_beating_fixed_archive_first": (
             exclusive_first_win if exclusive_first_win <= width else None
         ),
+        # Starting boot first, fixed boot loses 5 ms per archive-only failure.
+        # Once the archive switch is reachable, onset and recovery together
+        # cost exclusive_excess even for pulses longer than the window.
+        "shortest_exclusive_archive_reversal_beating_fixed_boot_first": (
+            exclusive_excess // 5 + 1 if archive_lag <= width else None
+        ),
         "archive_after_boot": archive_lag if archive_lag <= width else None,
         "boot_after_archive": boot_lag,
         "quiet_gap_response": {

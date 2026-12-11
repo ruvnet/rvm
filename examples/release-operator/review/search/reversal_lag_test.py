@@ -36,6 +36,26 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(winning, [] if threshold is None else list(range(threshold, width + 1)))
         self.assertEqual(limits(16, 1)["shortest_exclusive_boot_reversal_beating_fixed_archive_first"], 6)
 
+    def test_archive_pulse_including_boot_recovery(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            threshold = limits(width, prior)["shortest_exclusive_archive_reversal_beating_fixed_boot_first"]
+            for length in range(1, 6 * width + 2):
+                history = ["boot"] * width
+                excess = 0
+                for failed in ["archive"] * length + ["boot"] * width:
+                    archive = prior + history.count("archive")
+                    boot = prior + history.count("boot")
+                    if 5 * archive >= 24 * boot:
+                        excess += 24 if failed == "boot" else 0
+                    else:
+                        excess += 5 if failed == "archive" else 0
+                    history = history[1:] + [failed]
+                with self.subTest(width=width, prior=prior, length=length):
+                    self.assertEqual(excess < 5 * length, threshold is not None and length >= threshold)
+                    if (width, prior) == (16, 1) and length in (28, 29):
+                        self.assertEqual(excess, 142)
+        self.assertEqual(limits(16, 1)["shortest_exclusive_archive_reversal_beating_fixed_boot_first"], 29)
+
     def test_periodic_mean_matches_every_placement_on_small_cycles(self):
         from reversal_lag import periodic_placement_totals
         for period in (4, 8):
