@@ -116,7 +116,7 @@ function scoreHoldout(frozen, holdoutSnapshots) {
   const holdoutStart = holdout.receipts[0].id;
   const comparison = summarize(holdout);
   // When both checks fail, the first completed check determines reporting delay.
-  const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 };
+  const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] };
   const first = selected === "archiveFirst" ? "archive" : "boot";
   let reorderedCases = 0;
   let selectedV1ModeledDelayMs = 0;
@@ -147,6 +147,7 @@ function scoreHoldout(frozen, holdoutSnapshots) {
     }
     savings.push(-extra);
     if (evidence.archive.ok || evidence.boot.ok) continue;
+    if (extra > 0) bothFailed.regressedReceiptIds.push(id);
     bothFailed.cases++;
     bothFailed.selectedDelayMs += evidence[first].elapsedMs;
     bothFailed.recordedDelayMs += evidence[evidence.order[0]].elapsedMs;

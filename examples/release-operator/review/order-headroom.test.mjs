@@ -77,7 +77,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
     reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
     oppositeTimingPredictions: [], worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
-    bothFailed: { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0 },
+    bothFailed: { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] },
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
     trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
     holdoutInputsSha256: "6727317addaf46a8a9142e01915ab5982a9eeb7ec89539a89ab6cbe9c8d88d49",
@@ -139,7 +139,7 @@ test("an overall improvement can conceal slower reporting when both checks fail"
     assert.ok(single.recordedDelayMs - single.selectedDelayMs >= score.worstLeaveOneOut.remainingSavedMs);
   }
   assert.equal(score.selectedDelayMs, 24);
-  assert.deepEqual(score.bothFailed, {cases: 1, selectedDelayMs: 12, recordedDelayMs: 3});
+  assert.deepEqual(score.bothFailed, {cases: 1, selectedDelayMs: 12, recordedDelayMs: 3, regressedReceiptIds: ["audit-2"]});
   assert.deepEqual(score.regressions, {cases: 1, totalExtraMs: 9, worstExtraMs: 9, worstReceipt: "audit-2"});
 });
 
@@ -320,4 +320,21 @@ test("holdout replay stops reading when training and holdout exceed the trial li
     assert.equal(evaluate(training, later(359), freeze).holdoutCases, 359);
     assert.throws(() => evaluate(training, overflowing(), freeze), /at most 360 unique receipts/);
   }
+});
+
+test("pooled dual failure timings retain the losing receipt even when other failures offset it", () => {
+  const training = fixture("boot", false, true);
+  const rows = [[false, false, 12, 3], [false, false, 3, 12], [true, false, 6, 4]]
+    .map(([archiveOk, bootOk, archiveMs, bootMs], index) => {
+      const row = fixture("boot", archiveOk, bootOk).receipts[0];
+      row.id = "audit-" + (index + 2);
+      row.evidence.archive.elapsedMs = archiveMs;
+      row.evidence.boot.elapsedMs = bootMs;
+      return row;
+    });
+  const holdout = {schema: 1, receipts: rows};
+  const score = fixedOrderHoldout([training], [holdout, holdout]);
+  assert.equal(score.regressions.cases, 2);
+  assert.equal(score.bothFailed.selectedDelayMs, score.bothFailed.recordedDelayMs);
+  assert.deepEqual(score.bothFailed.regressedReceiptIds, ["audit-2"]);
 });
