@@ -372,3 +372,18 @@ test("a saved freeze detects backdated or removed training completion times", ()
     assert.throws(() => score([training], [later], saved), /expected freeze/);
   }
 });
+
+test("an untimestamped holdout must open after the training completion", () => {
+  const training = fixture("archive", false, true);
+  const holdout = fixture("boot", false, true);
+  holdout.receipts[0].id = "audit-2";
+  const slotStart = 2 * 21600000;
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    for (const offset of [0, 1]) {
+      training.receipts[0].verifiedAt = new Date(slotStart + offset).toISOString();
+      assert.throws(() => score([training], [holdout], freezeFixedOrder([training])), /completion/);
+    }
+    training.receipts[0].verifiedAt = new Date(slotStart - 1).toISOString();
+    assert.equal(score([training], [holdout], freezeFixedOrder([training])).holdoutCases, 1);
+  }
+});

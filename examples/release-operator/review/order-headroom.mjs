@@ -120,7 +120,11 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const holdout = replayHistoryWithReceipts(holdoutSnapshots, receipts => {
     if (Number(trainingEnd.slice(6)) >= Number(receipts[0].id.slice(6)))
       throw Error("Holdout slots must follow all training slots");
-    if (receipts.some(row => row.verifiedAt && Date.parse(row.verifiedAt) <= latestTrainingCompletion))
+    // Without a completion timestamp, slot opening is the earliest possible completion.
+    const earliestCompletion = row => row.verifiedAt
+      ? Date.parse(row.verifiedAt)
+      : Number(row.id.slice(6)) * 21600000;
+    if (receipts.some(row => earliestCompletion(row) <= latestTrainingCompletion))
       throw Error("Holdout completion must follow all recorded training completions");
   }, trainingCases);
   const holdoutStart = holdout.receipts[0].id;
