@@ -84,6 +84,13 @@ function replayReceipts(receipts) {
     const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);
     if (!Number.isSafeInteger(slot) || slot <= previous || receipt.mode !== "audit" ||
         receipt.actualMoneyMovedCents !== 0) throw Error("Invalid audit sequence");
+    // A check may finish in a later slot, including across a UTC day boundary.
+    if (Object.hasOwn(receipt, "verifiedAt")) {
+      const completed = typeof receipt.verifiedAt === "string" ? Date.parse(receipt.verifiedAt) : NaN;
+      if (!Number.isFinite(completed) || new Date(completed).toISOString() !== receipt.verifiedAt ||
+          Math.floor(completed / 21600000) < slot)
+        throw Error("Invalid completion time for the recorded audit slot");
+    }
     // Bound coverage to the first and last retained slots. A gap has no known outcome.
     if (previous >= 0 && slot - previous > 1)
       missingSlotRanges.push({first: previous + 1, last: slot - 1});

@@ -658,3 +658,19 @@ test("partial archive identity cannot qualify timing evidence for the pinned fix
     assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /archive fixture/);
   }
 });
+
+test("a recorded completion cannot supply timing evidence before its audit slot opens", () => {
+  const row = receipt("archive", true, true);
+  const checkpoint = {schema: 1, receipts: [row]};
+  const start = Number(row.id.slice(6)) * 21600000;
+  const expected = replay(checkpoint);
+  for (const time of [start, start + 21600000]) {
+    row.verifiedAt = new Date(time).toISOString();
+    assert.deepEqual(replay(checkpoint), expected);
+  }
+  for (const verifiedAt of [new Date(start - 1).toISOString(), "invalid", null]) {
+    row.verifiedAt = verifiedAt;
+    assert.throws(() => replay(checkpoint), /completion time/);
+    assert.throws(() => replayHistory([checkpoint]), /completion time/);
+  }
+});
