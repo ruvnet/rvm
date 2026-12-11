@@ -21,6 +21,16 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
   assert.throws(() => receiptWindowCoverage(history, 0, 360), /window/);
   assert.throws(() => replayHistory(history), /paired/);
 });
+test("a window without snapshots reports every slot missing and cannot be scored", () => {
+  assert.deepEqual(receiptWindowCoverage([], 40, 42), {
+    firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
+    byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
+    timingPairs: {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0}
+  });
+  assert.throws(() => replayHistory([]), /at least one retained audit receipt/);
+  assert.throws(() => receiptWindowCoverage([{schema: 1, receipts: []}], 40, 42), /receipt/i);
+  assert.throws(() => receiptWindowCoverage("", 40, 42));
+});
 test("timing coverage follows the executed order across overlapping snapshots", () => {
   const rows = ["archive", "archive", "boot", "boot"].map((first, slot) =>
     ({...receipt(first, true, true), id: "audit-" + slot}));

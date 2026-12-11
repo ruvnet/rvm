@@ -241,6 +241,7 @@ export function validateSnapshotForPooling(snapshot) {
 function uniqueReceipts(snapshots, trainingCases = 0) {
   if (!Number.isSafeInteger(trainingCases) || trainingCases < 0 || trainingCases > 360)
     throw Error("Invalid training case count");
+  if (typeof snapshots === "string") throw Error("Expected a collection of audit snapshots");
   const byId = new Map();
   for (const snapshot of snapshots) {
     validateSnapshotForPooling(snapshot);
@@ -252,9 +253,7 @@ function uniqueReceipts(snapshots, trainingCases = 0) {
       if (trainingCases + byId.size > 360) throw Error("Expected at most 360 unique receipts");
     }
   }
-  const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
-  if (!receipts.length) throw Error("Expected at least one retained audit receipt");
-  return receipts;
+  return [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
 }
 
 // Count only the order actually executed. Missing slots have no observed order.
@@ -290,6 +289,7 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
 
 export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases) {
   const receipts = uniqueReceipts(snapshots, trainingCases);
+  if (!receipts.length) throw Error("Expected at least one retained audit receipt");
   validateSample?.(receipts);
   return {receipts, score: replayReceipts(receipts)};
 }
