@@ -1,0 +1,265 @@
+import unittest
+from itertools import combinations, product
+
+from reversal_lag import PRIORS, WIDTHS, limits, recovery_lag_bounds, shared_burst_cost
+
+
+def first_switch(width, prior, target):
+    # Replay individual observations directly, independent of the lag formula.
+    history = ["boot" if target == "archive" else "archive"] * width
+    for observed in range(width + 1):
+        archive_count = prior + history.count("archive")
+        boot_count = prior + history.count("boot")
+        first = "archive" if 5 * archive_count >= 24 * boot_count else "boot"
+        if first == target:
+            return observed
+        history = history[1:] + [target]
+    return None
+
+
+class ReversalTests(unittest.TestCase):
+    def test_exclusive_reversal_must_repay_the_return_to_archive(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            winning = []
+            for length in range(1, width + 1):
+                history = ["archive"] * width
+                excess = 0
+                for failed in ["boot"] * length + ["archive"] * width:
+                    first = ("archive" if 5 * (prior + history.count("archive")) >=
+                             24 * (prior + history.count("boot")) else "boot")
+                    if first != failed:
+                        excess += 24 if first == "archive" else 5
+                    history = history[1:] + [failed]
+                if excess < 24 * length:
+                    winning.append(length)
+            threshold = limits(width, prior)["shortest_exclusive_boot_reversal_beating_fixed_archive_first"]
+            self.assertEqual(winning, [] if threshold is None else list(range(threshold, width + 1)))
+        self.assertEqual(limits(16, 1)["shortest_exclusive_boot_reversal_beating_fixed_archive_first"], 6)
+
+    def test_archive_pulse_including_boot_recovery(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            threshold = limits(width, prior)["shortest_exclusive_archive_reversal_beating_fixed_boot_first"]
+            for length in range(1, 6 * width + 2):
+                history = ["boot"] * width
+                excess = 0
+                for failed in ["archive"] * length + ["boot"] * width:
+                    archive = prior + history.count("archive")
+                    boot = prior + history.count("boot")
+                    if 5 * archive >= 24 * boot:
+                        excess += 24 if failed == "boot" else 0
+                    else:
+                        excess += 5 if failed == "archive" else 0
+                    history = history[1:] + [failed]
+                with self.subTest(width=width, prior=prior, length=length):
+                    self.assertEqual(excess < 5 * length, threshold is not None and length >= threshold)
+                    if (width, prior) == (16, 1) and length in (28, 29):
+                        self.assertEqual(excess, 142)
+        self.assertEqual(limits(16, 1)["shortest_exclusive_archive_reversal_beating_fixed_boot_first"], 29)
+
+    def test_periodic_mean_matches_every_placement_on_small_cycles(self):
+        from reversal_lag import periodic_placement_totals
+        for period in (4, 8):
+            for width in (2, period):
+                for shared in range(period + 1):
+                    total = count = saved = lost = 0
+                    for positions in combinations(range(period), shared):
+                        count += 1
+                        for phase in range(period):
+                            recent = sum((phase - age) % period in positions
+                                         for age in range(1, width + 1))
+                            archive_first = 5 * (1 + width) >= 24 * (1 + recent)
+                            if phase in positions and archive_first:
+                                total += 19
+                            if phase not in positions and not archive_first:
+                                total += 5
+                            if not archive_first:
+                                if phase in positions:
+                                    saved += 19
+                                else:
+                                    lost += 5
+                    self.assertEqual(periodic_placement_totals(width, 1, period, shared),
+                                     {"total_excess_ms": total, "placements": count,
+                                      "saved_on_joint_vs_archive_ms": saved,
+                                      "lost_on_archive_only_vs_archive_ms": lost})
+
+    def test_same_frequency_spaced_and_clustered(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                report = limits(width, prior)["periodic_32_excess_ms"]
+                for label, positions in [("spaced", {0, 8, 16, 24}), ("clustered", {0, 1, 2, 3})]:
+                    history = [False] * width
+                    cost = 0
+                    for i in range(64):
+                        shared = i % 32 in positions
+                        archive_first = 5 * (width + prior) >= 24 * (prior + sum(history))
+                        if i >= 32:
+                            cost += 24 if archive_first else (5 if shared else 29)
+                        history = history[1:] + [shared]
+                    self.assertEqual(report[label], cost - (28 * 24 + 4 * 5))
+        self.assertEqual(limits(16, 1)["periodic_32_excess_ms"], {"spaced": 76, "clustered": 127})
+
+    def test_short_bursts_against_rolling_history(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                winning_lengths = []
+                for length in range(1, width + 1):
+                    history = [False] * width
+                    during = recovery = 0
+                    for index in range(length + width):
+                        shared = index < length
+                        archive_first = 5 * (prior + width) >= 24 * (prior + sum(history))
+                        if shared and archive_first:
+                            during += 19
+                        if not shared and not archive_first:
+                            recovery += 5
+                        history = history[1:] + [shared]
+                    self.assertEqual(shared_burst_cost(width, prior, length),
+                                     {"during": during, "recovery": recovery})
+                    if during + recovery < 19 * length:
+                        winning_lengths.append(length)
+                crossover = limits(width, prior)["shortest_burst_beating_fixed_archive_first"]
+                self.assertEqual(winning_lengths, [] if crossover is None else list(range(crossover, width + 1)))
+        self.assertEqual(limits(16, 1)["shortest_burst_beating_fixed_archive_first"], 7)
+        self.assertEqual(limits(16, 1)["shortest_shared_burst_switching_to_boot"], 3)
+        self.assertEqual(shared_burst_cost(16, 1, 2)["recovery"], 0)
+        self.assertEqual(shared_burst_cost(16, 1, 3)["recovery"], 70)
+
+    def test_excess_delay_against_direct_v1_replay(self):
+        costs = {"archive": 24, "boot": 5}
+        for width in WIDTHS:
+            for prior in PRIORS:
+                for target, old in [("archive", "boot"), ("boot", "archive")]:
+                    history = [old] * width
+                    elapsed = 0
+                    for _ in range(width):
+                        a = prior + history.count("archive")
+                        b = prior + history.count("boot")
+                        first = "archive" if 5 * a >= 24 * b else "boot"
+                        elapsed += costs[first] if first == target else sum(costs.values())
+                        history = history[1:] + [target]
+                    expected = elapsed - width * costs[target]
+                    report = limits(width, prior)["first_window_excess_ms"]
+                    with self.subTest(width=width, prior=prior, target=target):
+                        self.assertEqual(report[f"{target}_after_{old}"], expected)
+
+    def test_entire_grid_in_both_directions(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                with self.subTest(width=width, prior=prior):
+                    row = limits(width, prior)
+                    self.assertEqual(row["archive_after_boot"], first_switch(width, prior, "archive"))
+                    self.assertEqual(row["boot_after_archive"], first_switch(width, prior, "boot"))
+
+    def test_shared_burst_and_recovery_against_rolling_history(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                # Archive fails throughout. Boot joins for one window, then recovers.
+                history = [False] * width
+                excess = []
+                for boot_fails in (True, False):
+                    penalty = 0
+                    for _ in range(width):
+                        archive_first = 5 * (prior + width) >= 24 * (prior + sum(history))
+                        first, second = ((24, True), (5, boot_fails))
+                        if not archive_first:
+                            first, second = second, first
+                        delay = first[0] if first[1] else first[0] + second[0]
+                        penalty += delay - (5 if boot_fails else 24)
+                        history = history[1:] + [boot_fails]
+                    excess.append(penalty)
+                with self.subTest(width=width, prior=prior):
+                    report = limits(width, prior)["shared_burst_excess_ms"]
+                    self.assertEqual(excess, [report["during"], report["recovery"]])
+        self.assertEqual(limits(16, 1)["shared_burst_excess_ms"],
+                         {"during": 57, "recovery": 70})
+
+    def test_shared_failure_placement_bounds(self):
+        def recovery(history, prior):
+            width = len(history)
+            for elapsed in range(width + 1):
+                if 5 * (prior + width) >= 24 * (prior + sum(history)):
+                    return elapsed
+                history = history[1:] + (False,)
+            return None
+
+        for width in WIDTHS:
+            for prior in PRIORS:
+                for count in range(width + 1):
+                    oldest = (True,) * count + (False,) * (width - count)
+                    early, late = recovery(oldest, prior), recovery(oldest[::-1], prior)
+                    expected = None if early is None else {"earliest": early, "latest": late}
+                    self.assertEqual(recovery_lag_bounds(width, prior, count), expected)
+                if width <= 8:
+                    for history in product((False, True), repeat=width):
+                        bounds = recovery_lag_bounds(width, prior, sum(history))
+                        lag = recovery(history, prior)
+                        if bounds is None:
+                            self.assertIsNone(lag)
+                        else:
+                            self.assertLessEqual(bounds["earliest"], lag)
+                            self.assertLessEqual(lag, bounds["latest"])
+        self.assertEqual(limits(16, 1)["recovery_lag_at_first_shared_switch"],
+                         {"earliest": 1, "latest": 14})
+
+    def test_half_window_recovery_tail_counts_distinct_placements(self):
+        for width in (2, 4, 8):
+            for prior in PRIORS:
+                row = limits(width, prior)
+                limit = row["max_shared_failures_for_archive_first"]
+                tail = row["half_window_recovery_tail_at_first_switch"]
+                if limit is None:
+                    self.assertIsNone(tail)
+                    continue
+                histories = [h for h in product((False, True), repeat=width) if sum(h) == limit + 1]
+                remaining = [h[width // 2:] for h in histories]
+                slow = sum(5 * (prior + width) < 24 * (prior + sum(h)) for h in remaining)
+                self.assertEqual(tail, {"still_boot_first": slow, "placements": len(histories)})
+        self.assertEqual(limits(16, 1)["half_window_recovery_tail_at_first_switch"],
+                         {"still_boot_first": 56, "placements": 560})
+
+    def test_quiet_gap_and_archive_recurrence_across_frozen_grid(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            history = [True] * width
+            def first_choice(target, incoming):
+                for count in range(width + 1):
+                    archive_first = 5 * (prior + sum(history)) >= 24 * prior
+                    if archive_first == target:
+                        return count
+                    history.pop(0)
+                    history.append(incoming)
+                return None
+
+            lost = first_choice(False, False)
+            history = [False] * width
+            restored = first_choice(True, True)
+            self.assertEqual(limits(width, prior)["quiet_gap_response"],
+                             {"clear_until_boot_first": lost,
+                              "archive_failures_until_archive_first": restored})
+        self.assertEqual(limits(16, 1)["quiet_gap_response"],
+                         {"clear_until_boot_first": 13, "archive_failures_until_archive_first": 4})
+
+    def test_frozen_candidate(self):
+        row = limits(16, 1)
+        self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
+
+    def test_shared_failures_in_an_otherwise_archive_only_window(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                bound = limits(width, prior)["max_shared_failures_for_archive_first"]
+                for shared in range(width + 1):
+                    history = [(True, i < shared) for i in range(width)]
+                    archive = prior + sum(a for a, _ in history)
+                    boot = prior + sum(b for _, b in history)
+                    with self.subTest(width=width, prior=prior, shared=shared):
+                        self.assertEqual(bound is not None and shared <= bound,
+                                         5 * archive >= 24 * boot)
+        self.assertEqual(limits(16, 1)["max_shared_failures_for_archive_first"], 2)
+
+    def test_unreachable_archive_even_at_maximum_archive_count(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                reachable = limits(width, prior)["archive_after_boot"] is not None
+                self.assertEqual(reachable, 5 * (prior + width) >= 24 * prior)
+
+if __name__ == "__main__":
+    unittest.main()

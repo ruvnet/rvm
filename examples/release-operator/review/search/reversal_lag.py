@@ -1,0 +1,164 @@
+"""Offline analytic limits for the twenty frozen v1 candidate rules.
+
+A full window of failures exclusive to one diagnostic is followed by failures
+exclusive to the other. Lag counts newly observed outcomes before the next
+decision selects the new failing check first. Zero means already selected.
+None means unreachable even after replacing the whole window. These synthetic
+step responses do not estimate field latency or change a policy score.
+"""
+import json
+from math import comb
+
+WIDTHS = (2, 4, 8, 16, 32)
+PRIORS = (1, 2, 4, 8)
+
+
+def shared_burst_cost(width, prior, length):
+    """Excess modeled delay during a joint failure burst and one recovery window."""
+    if not 1 <= length <= width:
+        raise ValueError("burst length must be between one and the window width")
+    limit = (5 * width - 19 * prior) // 24
+    # If the burst crosses the threshold, its oldest failures remain in the
+    # window until width - length recovery observations have displaced the padding.
+    recovery_lag = 0 if length <= limit else min(width, width - limit)
+    return {"during": 19 * min(length, max(0, limit + 1)), "recovery": 5 * recovery_lag}
+
+
+def recovery_lag_bounds(width, prior, shared_count):
+    """Archive fails throughout. Bound recovery after boot stops failing."""
+    if not 0 <= shared_count <= width:
+        raise ValueError("shared count must fit the window")
+    limit = (5 * width - 19 * prior) // 24
+    if limit < 0:
+        return None  # Even a fully archive-only history cannot select archive.
+    if shared_count <= limit:
+        return {"earliest": 0, "latest": 0}
+    # The (shared_count - limit)th oldest shared failure must leave.
+    # Oldest-packed and newest-packed histories attain the two bounds.
+    return {"earliest": shared_count - limit, "latest": width - limit}
+
+
+def periodic_placement_totals(width, prior, period=32, shared=4):
+    """Sum excess delay over every placement in one repeating synthetic cycle."""
+    if not 1 <= width <= period or not 0 <= shared <= period:
+        raise ValueError("window and joint failures must fit the period")
+    # By rotation each phase contributes equally. If width equals the period,
+    # the history includes the current phase from the preceding cycle.
+    distinct_past = min(width, period - 1)
+    outside = period - 1 - distinct_past
+    saved = lost = 0
+    for joint_now in (0, 1):
+        for recent in range(distinct_past + 1):
+            other = shared - joint_now - recent
+            if not 0 <= other <= outside:
+                continue
+            history_count = recent + (joint_now if width == period else 0)
+            archive_first = 5 * (width + prior) >= 24 * (prior + history_count)
+            if archive_first:
+                continue
+            decisions = period * comb(distinct_past, recent) * comb(outside, other)
+            if joint_now:
+                saved += 19 * decisions
+            else:
+                lost += 5 * decisions
+    placements = comb(period, shared)
+    # Fixed archive first loses 19 ms to the oracle on each joint failure.
+    return {"total_excess_ms": 19 * shared * placements + lost - saved,
+            "placements": placements,
+            "saved_on_joint_vs_archive_ms": saved,
+            "lost_on_archive_only_vs_archive_ms": lost}
+
+
+def periodic_32_excess_ms(width, prior):
+    """One steady-state cycle: archive always fails, boot joins four times."""
+    excess = {}
+    for name, shared in (("spaced", {0, 8, 16, 24}), ("clustered", {0, 1, 2, 3})):
+        delay = 0
+        for phase in range(32):
+            # Wrap into the previous cycle so the first decision has a full history.
+            count = sum((phase - age) % 32 in shared for age in range(1, width + 1))
+            archive_first = 5 * (prior + width) >= 24 * (prior + count)
+            if phase in shared and archive_first:
+                delay += 19
+            elif phase not in shared and not archive_first:
+                delay += 5
+        excess[name] = delay
+    return excess
+
+
+def limits(width, prior):
+    # For k archive-only outcomes following a boot-only window, v1 chooses
+    # archive when 5*(prior+k) >= 24*(prior+width-k). Ties favor archive.
+    archive_lag = (24 * width + 19 * prior + 28) // 29
+    # In the reverse direction boot needs a strict inequality.
+    boot_lag = max(0, (5 * width - 19 * prior) // 29 + 1)
+    # Every observation contains an archive failure. If k also contain boot
+    # failures, archive remains first while 5*(prior+width) >= 24*(prior+k).
+    shared_limit = (5 * width - 19 * prior) // 24
+    # With no boot failures, archive is first once 5 * archive_count >= 19 * prior.
+    # A clear observation evicts an archive failure from a full archive-only window.
+    archive_threshold = (19 * prior + 4) // 5
+    # A boot-only pulse replaces archive-only failures, then archive alone fails
+    # for one recovery window. Below the switch length the two rules tie.
+    # Once switched, padding leaves first, so recovery costs the same as
+    # recovery from a full boot-only window. Fixed archive loses 24 ms per pulse step.
+    exclusive_excess = 24 * boot_lag + 5 * min(width, archive_lag)
+    exclusive_first_win = exclusive_excess // 24 + 1
+    full_burst = shared_burst_cost(width, prior, width)
+    # Keeping archive first costs 19 extra ms per joint failure and zero on
+    # recovery. Before a switch the rules tie. Once switched, the adaptive
+    # rule's total excess is constant through bursts up to one full window.
+    first_win = (full_burst["during"] + full_burst["recovery"]) // 19 + 1
+    return {
+        "width": width,
+        "prior": prior,
+        "shortest_exclusive_boot_reversal_beating_fixed_archive_first": (
+            exclusive_first_win if exclusive_first_win <= width else None
+        ),
+        # Starting boot first, fixed boot loses 5 ms per archive-only failure.
+        # Once the archive switch is reachable, onset and recovery together
+        # cost exclusive_excess even for pulses longer than the window.
+        "shortest_exclusive_archive_reversal_beating_fixed_boot_first": (
+            exclusive_excess // 5 + 1 if archive_lag <= width else None
+        ),
+        "archive_after_boot": archive_lag if archive_lag <= width else None,
+        "boot_after_archive": boot_lag,
+        "quiet_gap_response": {
+            "clear_until_boot_first": max(0, width - archive_threshold + 1),
+            # Starting from a completely clear window, then recurring archive failures.
+            "archive_failures_until_archive_first": archive_threshold if archive_threshold <= width else None,
+        },
+        # Excess time until the first failure report over the first width
+        # incidents after reversal. An incorrect first check adds its full
+        # modeled duration. An unreachable switch loses on every incident.
+        "first_window_excess_ms": {
+            "archive_after_boot": 5 * min(width, archive_lag),
+            "boot_after_archive": 24 * boot_lag,
+        },
+        # Archive fails throughout. After an archive-only window, boot also
+        # fails for one window, then recovers for one window. Decisions use
+        # the history before the current incident.
+        "shared_burst_excess_ms": full_burst,
+        "periodic_32_excess_ms": periodic_32_excess_ms(width, prior),
+        "periodic_32_all_placements": periodic_placement_totals(width, prior),
+        "shortest_burst_beating_fixed_archive_first": first_win if first_win <= width else None,
+        # None means boot was already first before the burst.
+        "shortest_shared_burst_switching_to_boot": shared_limit + 1 if shared_limit >= 0 else None,
+        # At the minimum count that switches the rule, placement alone
+        # determines how long archive-only recovery takes.
+        "recovery_lag_at_first_shared_switch": (
+            recovery_lag_bounds(width, prior, shared_limit + 1) if shared_limit >= 0 else None
+        ),
+        # At the first switching count, evicting even one shared failure
+        # restores archive first. Count placements surviving half a window
+        # of archive-only observations; these counts are not field odds.
+        "half_window_recovery_tail_at_first_switch": ({
+            "still_boot_first": comb(width - width // 2, shared_limit + 1),
+            "placements": comb(width, shared_limit + 1),
+        } if shared_limit >= 0 else None),
+        "max_shared_failures_for_archive_first": shared_limit if shared_limit >= 0 else None,
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps([limits(w, p) for p in PRIORS for w in WIDTHS], indent=2))
