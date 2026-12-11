@@ -119,17 +119,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (!error.coverage) throw error;
-    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck,
-      missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
-      widestSavingsInterval: error.widestSavingsInterval,
-      retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
-      retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
-      retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
-      retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
-      timedObservedDelayMs: error.timedObservedDelayMs,
-      incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs, v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs,
-      missingSlotRanges: error.missingSlotRanges, sources: error.sources}));
+    if (error.timingConflict) {
+      console.error(JSON.stringify({error: "conflicting-timing", ...error.timingConflict}));
+    } else if (error.coverage) {
+      console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck,
+        missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+        widestSavingsInterval: error.widestSavingsInterval,
+        retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
+        retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
+        retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
+        retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
+        timedObservedDelayMs: error.timedObservedDelayMs,
+        incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs, v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs,
+        missingSlotRanges: error.missingSlotRanges, sources: error.sources}));
+    } else {
+      throw error;
+    }
     process.exitCode = 1;
   }
 }

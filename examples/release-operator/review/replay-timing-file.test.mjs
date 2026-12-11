@@ -1,3 +1,8 @@
+import {spawnSync} from "node:child_process";
+import {mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -262,4 +267,26 @@ test("a contradictory boot duration stops pooled replay before the next input", 
     throw Error("Read another input after an impossible full boot duration");
   }
   assert.throws(() => replayTimingHistory(pairs()), /inconsistent with recorded guest startup/);
+});
+
+test("the command reports a conflicting timing row as JSON without producing a score", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-conflict-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{id: "audit-1", mode: "audit",
+    actualMoneyMovedCents: 0, evidence: {order: ["archive", "boot"], archive: {ok: true, elapsedMs: 7},
+      boot: {ok: true}}}]});
+  const checkpointSha256 = createHash("sha256").update(checkpoint).digest("hex");
+  const timing = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256,
+    rows: [{id: "audit-1", archiveElapsedMs: 8}]});
+  const prior = join(dir, "checkpoint.json");
+  const input = join(dir, "timing.json");
+  writeFileSync(prior, checkpoint);
+  writeFileSync(input, timing);
+  const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, prior, input], {encoding: "utf8"});
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.deepEqual(JSON.parse(result.stderr), {error: "conflicting-timing", diagnostic: "archive",
+    recordedMs: 7, suppliedMs: 8, rowIndex: 0, checkpointSha256,
+    timingsSha256: createHash("sha256").update(timing).digest("hex")});
 });
