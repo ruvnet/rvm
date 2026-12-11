@@ -98,6 +98,12 @@ def limits(width, prior):
     # With no boot failures, archive is first once 5 * archive_count >= 19 * prior.
     # A clear observation evicts an archive failure from a full archive-only window.
     archive_threshold = (19 * prior + 4) // 5
+    # A boot-only pulse replaces archive-only failures, then archive alone fails
+    # for one recovery window. Below the switch length the two rules tie.
+    # Once switched, padding leaves first, so recovery costs the same as
+    # recovery from a full boot-only window. Fixed archive loses 24 ms per pulse step.
+    exclusive_excess = 24 * boot_lag + 5 * min(width, archive_lag)
+    exclusive_first_win = exclusive_excess // 24 + 1
     full_burst = shared_burst_cost(width, prior, width)
     # Keeping archive first costs 19 extra ms per joint failure and zero on
     # recovery. Before a switch the rules tie. Once switched, the adaptive
@@ -106,6 +112,9 @@ def limits(width, prior):
     return {
         "width": width,
         "prior": prior,
+        "shortest_exclusive_boot_reversal_beating_fixed_archive_first": (
+            exclusive_first_win if exclusive_first_win <= width else None
+        ),
         "archive_after_boot": archive_lag if archive_lag <= width else None,
         "boot_after_archive": boot_lag,
         "quiet_gap_response": {

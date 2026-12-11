@@ -18,6 +18,24 @@ def first_switch(width, prior, target):
 
 
 class ReversalTests(unittest.TestCase):
+    def test_exclusive_reversal_must_repay_the_return_to_archive(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            winning = []
+            for length in range(1, width + 1):
+                history = ["archive"] * width
+                excess = 0
+                for failed in ["boot"] * length + ["archive"] * width:
+                    first = ("archive" if 5 * (prior + history.count("archive")) >=
+                             24 * (prior + history.count("boot")) else "boot")
+                    if first != failed:
+                        excess += 24 if first == "archive" else 5
+                    history = history[1:] + [failed]
+                if excess < 24 * length:
+                    winning.append(length)
+            threshold = limits(width, prior)["shortest_exclusive_boot_reversal_beating_fixed_archive_first"]
+            self.assertEqual(winning, [] if threshold is None else list(range(threshold, width + 1)))
+        self.assertEqual(limits(16, 1)["shortest_exclusive_boot_reversal_beating_fixed_archive_first"], 6)
+
     def test_periodic_mean_matches_every_placement_on_small_cycles(self):
         from reversal_lag import periodic_placement_totals
         for period in (4, 8):
