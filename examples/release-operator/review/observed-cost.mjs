@@ -232,6 +232,10 @@ function replayReceipts(receipts, previousSlot = -1) {
     error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
     error.retainedFixedDurationSavingsLowerMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsLowerMs;
     error.retainedFixedDurationSavingsUpperMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsUpperMs;
+    // On retained cases, savings cannot exceed the delay actually incurred.
+    error.retainedFixedDurationGainUpperFraction = error.retainedReportingDelayLowerMs > 0
+      ? Math.min(1, error.retainedFixedDurationSavingsUpperMs / error.retainedReportingDelayLowerMs)
+      : null;
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
   }
@@ -331,6 +335,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
       retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
       retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
+      retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
       incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
       timedObservedDelayMs: error.timedObservedDelayMs,
       v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));

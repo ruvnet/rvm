@@ -135,6 +135,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
+        retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         timedObservedDelayMs: error.timedObservedDelayMs,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs, v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs,
         missingSlotRanges: error.missingSlotRanges, sources: error.sources}));

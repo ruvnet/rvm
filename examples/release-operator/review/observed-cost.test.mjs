@@ -715,3 +715,23 @@ test("failed internal v1 probes require their recorded failure category", () => 
   }
   assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
 });
+
+test("incomplete pairs bound relative savings without publishing a timing score", () => {
+  const row = receipt("archive", true, true);
+  delete row.evidence.boot.elapsedMs;
+  function checkBound(expected) {
+    assert.throws(() => run(row), error => {
+      assert.equal(error.retainedFixedDurationGainUpperFraction, expected);
+      assert.equal(error.timedObservedDelayMs, null);
+      return true;
+    });
+  }
+  checkBound(0);
+  row.evidence.boot.ok = false;
+  row.evidence.boot.bootMs = 40;
+  checkBound(13.25 / (13.25 + 39.5));
+  delete row.evidence.archive.elapsedMs;
+  checkBound(1);
+  delete row.evidence.boot.bootMs;
+  checkBound(null);
+});
