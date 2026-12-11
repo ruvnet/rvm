@@ -79,6 +79,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
     bothFailed: { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] },
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
+    missingHoldoutSlotRanges: [{first: 2, last: 9}],
     trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
     holdoutInputsSha256: "6727317addaf46a8a9142e01915ab5982a9eeb7ec89539a89ab6cbe9c8d88d49",
     selectedDelayMs: 15, selectedV1ModeledDelayMs: 29, recordedDelayMs: 3, v1ModeledDelayMs: 5
@@ -385,5 +386,21 @@ test("an untimestamped holdout must open after the training completion", () => {
     }
     training.receipts[0].verifiedAt = new Date(slotStart - 1).toISOString();
     assert.equal(score([training], [holdout], freezeFixedOrder([training])).holdoutCases, 1);
+  }
+});
+
+test("holdout coverage includes gaps after training and inside validation", () => {
+  const training = fixture("archive", true, false);
+  training.receipts[0].id = "audit-83193";
+  const holdout = fixture("boot", true, false);
+  holdout.receipts[0].id = "audit-83195";
+  holdout.receipts.push({...holdout.receipts[0], id: "audit-83198"});
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = score([training], [holdout, holdout], frozen);
+    assert.equal(report.holdoutCases, 2);
+    assert.deepEqual(report.missingHoldoutSlotRanges, [
+      {first: 83194, last: 83194}, {first: 83196, last: 83197},
+    ]);
   }
 });

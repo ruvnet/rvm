@@ -128,6 +128,11 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
       throw Error("Holdout completion must follow all recorded training completions");
   }, trainingCases);
   const holdoutStart = holdout.receipts[0].id;
+  const firstExpectedSlot = Number(trainingEnd.slice(6)) + 1;
+  const firstObservedSlot = Number(holdoutStart.slice(6));
+  const missingHoldoutSlotRanges = [...(holdout.score.missingSlotRanges ?? [])];
+  if (firstExpectedSlot < firstObservedSlot)
+    missingHoldoutSlotRanges.unshift({first: firstExpectedSlot, last: firstObservedSlot - 1});
   const comparison = summarize(holdout);
   // When both checks fail, the first completed check determines reporting delay.
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] };
@@ -184,6 +189,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, holdoutCases: comparison.cases,
+    ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),
     selectedDelayMs, selectedV1ModeledDelayMs,
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs
   };
