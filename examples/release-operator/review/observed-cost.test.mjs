@@ -690,6 +690,7 @@ test("a successful v1 internal archive probe must identify the measured archive"
 
 test("a successful internal v1 boot must identify the measured Debian release", () => {
   const row = {...receipt("boot", false, true), version: 1, provider: "internal"};
+  row.evidence.archive.error = "Archive verification failed";
   const snapshot = {schema: 1, receipts: [row]};
   assert.throws(() => replay(snapshot), /Debian version/);
   assert.throws(() => replayHistory([snapshot, snapshot]), /Debian version/);
@@ -697,5 +698,20 @@ test("a successful internal v1 boot must identify the measured Debian release", 
   assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
   delete row.evidence.boot.debianVersion;
   row.evidence.boot.ok = false;
+  row.evidence.boot.error = "Guest boot verification failed";
   assert.equal(replay(snapshot).cases, 1);
+});
+
+test("failed internal v1 probes require their recorded failure category", () => {
+  const row = {...receipt("archive", false, false), version: 1, provider: "internal"};
+  const snapshot = {schema: 1, receipts: [row]};
+  const errors = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
+  for (const check of Object.keys(errors)) row.evidence[check].error = errors[check];
+  for (const check of Object.keys(errors)) {
+    delete row.evidence[check].error;
+    assert.throws(() => replay(snapshot), /failure category/);
+    assert.throws(() => replayHistory([snapshot, snapshot]), /failure category/);
+    row.evidence[check].error = errors[check];
+  }
+  assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
 });

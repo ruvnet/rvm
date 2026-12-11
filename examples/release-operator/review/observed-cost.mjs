@@ -140,7 +140,8 @@ function replayReceipts(receipts, previousSlot = -1) {
     for (const check of e.order) {
       const result = e[check];
       if (typeof result?.ok !== "boolean") throw Error("Invalid diagnostic outcome");
-      if (Object.hasOwn(result, "error") && (result.ok || result.error !== failureCategory[check]))
+      if ((Object.hasOwn(result, "error") || (internalV1 && !result.ok)) &&
+          (result.ok || result.error !== failureCategory[check]))
         throw Error("Diagnostic failure category disagrees with recorded outcome or check");
       if (check === "archive" && result.ok &&
           (internalV1 ||
