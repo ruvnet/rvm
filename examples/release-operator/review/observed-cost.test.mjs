@@ -451,6 +451,7 @@ test("paired timing coverage identifies which v1 costs the timed receipts repres
       assert.equal(error.timedOutcomes.bothFailed, 1);
       assert.equal(error.v1ModeledDelayMs, 29);
       assert.equal(error.timedV1ModeledDelayMs, timedFirst === "archive" ? 24 : 5);
+      assert.equal(error.timedObservedDelayMs, timedFirst === "archive" ? 13.25 : 45.75);
       assert.equal(error.observedDelayMs, undefined);
       return true;
     });

@@ -214,6 +214,7 @@ function replayReceipts(receipts) {
     error.outcomes = outcomes;
     error.timedOutcomes = timedOutcomes;
     error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
+    error.timedObservedDelayMs = coverage.complete ? observedDelayMs : null;
     error.timingPriorityIds = timingPriorityIds;
     error.widestSavingsInterval = widestSavingsInterval;
     error.retainedReportingDelayLowerMs = observedDelayMs + incompleteReportingDelayLowerMs;
@@ -321,6 +322,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
       retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
       incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
+      timedObservedDelayMs: error.timedObservedDelayMs,
       v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
     process.exitCode = 1;
   }
