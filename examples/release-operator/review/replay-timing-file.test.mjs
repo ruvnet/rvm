@@ -144,10 +144,14 @@ test("combine independent timing files bound to identical checkpoint bytes once"
     replayTimingHistory([archive, boot]));
   assert.throws(() => replayTimingHistory([archive, [checkpoint + "\n", archive[1]]]), /digest mismatch/);
   const conflicting = pair({bootElapsedMs: 10});
-  assert.throws(() => replayTimingHistory([archive, boot, conflicting]), error => {
+  assert.throws(() => replayTimingHistory([archive, boot, [checkpoint, boot[1] + "\n"], conflicting]), error => {
     assert.match(error.message, /conflicts/);
     assert.deepEqual(error.timingConflict, {
       diagnostic: "boot", recordedMs: 9, suppliedMs: 10,
+      recordedSource: {
+        checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+        timingsSha256: createHash("sha256").update(boot[1]).digest("hex"), rowIndex: 0
+      },
       checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
       timingsSha256: createHash("sha256").update(conflicting[1]).digest("hex"),
       rowIndex: 0
