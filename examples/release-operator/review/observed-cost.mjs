@@ -142,7 +142,8 @@ function replayReceipts(receipts, previousSlot = -1) {
       if (Object.hasOwn(result, "error") && (result.ok || result.error !== failureCategory[check]))
         throw Error("Diagnostic failure category disagrees with recorded outcome or check");
       if (check === "archive" && result.ok &&
-          Object.keys(archiveFixture).some(key => Object.hasOwn(result, key)) &&
+          ((receipt.version === 1 && receipt.provider === "internal") ||
+           Object.keys(archiveFixture).some(key => Object.hasOwn(result, key))) &&
           Object.entries(archiveFixture).some(([key, expected]) => result[key] !== expected))
         throw Error("Recorded archive fixture differs from pinned QA probe");
       if (check === "boot" && result.ok && Object.hasOwn(result, "debianVersion") &&

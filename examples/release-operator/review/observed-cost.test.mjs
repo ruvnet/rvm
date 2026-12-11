@@ -674,3 +674,15 @@ test("a recorded completion cannot supply timing evidence before its audit slot 
     assert.throws(() => replayHistory([checkpoint]), /completion time/);
   }
 });
+
+test("a successful v1 internal archive probe must identify the measured archive", () => {
+  const row = {...receipt("archive", true, true), version: 1, provider: "internal"};
+  const snapshot = {schema: 1, receipts: [row]};
+  assert.throws(() => replay(snapshot), /archive fixture/);
+  assert.throws(() => replayHistory([snapshot, snapshot]), /archive fixture/);
+  Object.assign(row.evidence.archive, {
+    bytes: 4459466, runtime: "rust-wasmi-wasip1",
+    sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
+  });
+  assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
+});
