@@ -219,6 +219,13 @@ test("a timing join cannot erase a conflict between original snapshots", () => {
   }
   const pairs = [source(false), source(true)];
   for (const pair of pairs) assert.equal(replayTimingFile(...pair).observedDelayMs, 10);
+  // A sidecar copied from another checkpoint cannot establish a replay conflict.
+  const mismatchedPair = [pairs[1][0], pairs[0][1]];
+  assert.throws(() => replayTimingHistory([pairs[0], mismatchedPair]), error => {
+    assert.match(error.message, /checkpoint digest mismatch/);
+    assert.equal(error.receiptConflict, undefined);
+    return true;
+  });
   for (const inputs of [pairs, pairs.toReversed()]) {
     const expected = inputs.map(([bytes]) => ({
       checkpointSha256: createHash("sha256").update(bytes).digest("hex"), receiptIndex: 0

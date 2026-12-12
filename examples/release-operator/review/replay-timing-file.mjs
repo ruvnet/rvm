@@ -8,18 +8,22 @@ import {replay, replayHistory, validateSnapshotForPooling} from "./observed-cost
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
-function attachTimings(checkpointBytes, timingBytes, checkpoint = JSON.parse(checkpointBytes), timingOrigins) {
+function readTimingPair(checkpointBytes, timingBytes) {
   const timings = JSON.parse(timingBytes);
   const checkpointSha256 = digest(checkpointBytes);
   if (timings?.model !== "full-check-elapsed-ms-v1" || timings.checkpointSha256 !== checkpointSha256)
     throw Error("Timing source or checkpoint digest mismatch");
-  if (!Array.isArray(checkpoint.receipts) || !Array.isArray(timings.rows) ||
-      checkpoint.receipts.length > 64 || timings.rows.length > 64)
+  if (!Array.isArray(timings.rows) || timings.rows.length > 64)
+    throw Error("Expected at most 64 receipts and timing pairs");
+  return {rows: timings.rows, source: {checkpointSha256, timingsSha256: digest(timingBytes)}};
+}
+
+function attachTimings(checkpoint, {rows, source}, timingOrigins) {
+  if (!Array.isArray(checkpoint.receipts) || checkpoint.receipts.length > 64)
     throw Error("Expected at most 64 receipts and timing pairs");
 
-  const source = {checkpointSha256, timingsSha256: digest(timingBytes)};
-  const byId = new Map(timings.rows.map(row => [row.id, row]));
-  if (byId.size !== timings.rows.length) throw Error("Duplicate timing pair");
+  const byId = new Map(rows.map(row => [row.id, row]));
+  if (byId.size !== rows.length) throw Error("Duplicate timing pair");
   for (const receipt of checkpoint.receipts) {
     const row = byId.get(receipt.id);
     if (!row) continue; // Replay validates the receipt's embedded timings.
@@ -36,13 +40,13 @@ function attachTimings(checkpointBytes, timingBytes, checkpoint = JSON.parse(che
       if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration) {
         const error = Error("Conflicting timing: supplied duration conflicts with recorded duration");
         error.timingConflict = {diagnostic: check, recordedMs: Number.isFinite(result.elapsedMs) ? result.elapsedMs : null, suppliedMs: duration,
-          ...source, rowIndex: timings.rows.indexOf(row)};
+          ...source, rowIndex: rows.indexOf(row)};
         const recordedSource = timingOrigins?.get(result);
         if (recordedSource) error.timingConflict.recordedSource = recordedSource;
         throw error;
       }
       if (timingOrigins && !Object.hasOwn(result, "elapsedMs"))
-        timingOrigins.set(result, {...source, rowIndex: timings.rows.indexOf(row)});
+        timingOrigins.set(result, {...source, rowIndex: rows.indexOf(row)});
       result.elapsedMs = duration;
     }
   }
@@ -60,7 +64,8 @@ function scoreWithSources(score, input, sources) {
 }
 
 export function joinTimingFile(checkpointBytes, timingBytes) {
-  const joined = attachTimings(checkpointBytes, timingBytes);
+  const pair = readTimingPair(checkpointBytes, timingBytes);
+  const joined = attachTimings(JSON.parse(checkpointBytes), pair);
   return {...joined, score: scoreWithSources(replay, joined.checkpoint, [joined.source])};
 }
 
@@ -75,7 +80,8 @@ export function joinTimingHistory(pairs) {
   const timingOrigins = new WeakMap();
   const sourcesByTimingDigest = new Map();
   for (const [bytes, timings] of pairs) {
-    const sha = digest(bytes);
+    const pair = readTimingPair(bytes, timings);
+    const sha = pair.source.checkpointSha256;
     let checkpoint = checkpoints.get(sha);
     if (!checkpoint) {
       checkpoint = JSON.parse(bytes);
@@ -97,7 +103,7 @@ export function joinTimingHistory(pairs) {
         return receipt;
       });
     }
-    const joined = attachTimings(bytes, timings, checkpoint, timingOrigins);
+    const joined = attachTimings(checkpoint, pair, timingOrigins);
     // Each verified timing file binds exactly one checkpoint digest.
     sourcesByTimingDigest.set(joined.source.timingsSha256, joined.source);
     try {
