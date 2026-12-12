@@ -82,15 +82,18 @@ export function joinTimingHistory(pairs) {
       if (!Array.isArray(checkpoint.receipts) || checkpoint.receipts.length > 64)
         throw Error("Expected at most 64 receipts");
       // Share timing evidence only between identical original receipt records.
-      checkpoint.receipts = checkpoint.receipts.map(receipt => {
+      checkpoint.receipts = checkpoint.receipts.map((receipt, receiptIndex) => {
         const copy = retained.get(receipt.id);
         if (copy) {
-          if (!isDeepStrictEqual(copy.original, receipt))
-            throw Error("Conflicting copies of receipt " + receipt.id);
+          if (!isDeepStrictEqual(copy.original, receipt)) {
+            const error = Error("Conflicting copies of receipt " + receipt.id);
+            error.receiptConflict = {first: copy.source, conflicting: {checkpointSha256: sha, receiptIndex}};
+            throw error;
+          }
           return copy.joined;
         }
         if (retained.size >= 360) throw Error("Expected at most 360 unique receipts");
-        retained.set(receipt.id, {original: structuredClone(receipt), joined: receipt});
+        retained.set(receipt.id, {original: structuredClone(receipt), joined: receipt, source: {checkpointSha256: sha, receiptIndex}});
         return receipt;
       });
     }
@@ -130,7 +133,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.timingConflict) {
+    if (error.receiptConflict) {
+      console.error(JSON.stringify({error: "conflicting-receipts", ...error.receiptConflict}));
+    } else if (error.timingConflict) {
       console.error(JSON.stringify({error: "conflicting-timing", ...error.timingConflict}));
     } else if (error.timingInterval) {
       console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, sources: error.sources}));

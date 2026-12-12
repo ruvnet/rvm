@@ -219,8 +219,16 @@ test("a timing join cannot erase a conflict between original snapshots", () => {
   }
   const pairs = [source(false), source(true)];
   for (const pair of pairs) assert.equal(replayTimingFile(...pair).observedDelayMs, 10);
-  assert.throws(() => replayTimingHistory(pairs), /Conflicting/);
-  assert.throws(() => replayTimingHistory(pairs.toReversed()), /Conflicting/);
+  for (const inputs of [pairs, pairs.toReversed()]) {
+    const expected = inputs.map(([bytes]) => ({
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"), receiptIndex: 0
+    }));
+    assert.throws(() => replayTimingHistory(inputs), error => {
+      assert.match(error.message, /Conflicting/);
+      assert.deepEqual(error.receiptConflict, {first: expected[0], conflicting: expected[1]});
+      return true;
+    });
+  }
 });
 
 test("rolling timing replay stops reading at the first excess unique receipt", () => {
