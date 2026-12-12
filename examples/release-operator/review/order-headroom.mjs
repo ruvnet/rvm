@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { maximumFixedDurationSavingMs, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { bootDurationLowerMs, maximumFixedDurationSavingMs, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -165,8 +165,9 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
         throw Error("Holdout completion must follow all recorded training completions");
       // Sequential checks: the first result existed before the second check ran.
       // Allow the full 1 ms omitted by the holdout's ISO timestamp.
-      const second = row.evidence[row.evidence.order[1]];
-      if (row.verifiedAt && second.elapsedMs >= gapMs + 1)
+      const secondLower = row.evidence.order[1] === "boot"
+        ? bootDurationLowerMs(row.evidence.boot) : (row.evidence.archive.elapsedMs ?? 0);
+      if (row.verifiedAt && secondLower >= gapMs + 1)
         throw Error("Holdout first diagnostic completed before the training cutoff");
     }
   }, trainingCases, trainingEndSlot);

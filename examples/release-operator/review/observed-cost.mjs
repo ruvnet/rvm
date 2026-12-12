@@ -53,6 +53,11 @@ export function maximumFixedDurationSavingMs(first, second) {
   return Math.max(0, first.elapsedMs - (first.ok ? 0 : second.elapsedMs));
 }
 
+// The measured guest startup is nested within the full check and rounded to milliseconds.
+export function bootDurationLowerMs(boot) {
+  return boot.elapsedMs ?? Math.max(0, (boot.bootMs ?? 0) - 0.5);
+}
+
 function emptyOrderCoverage() {
   return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
 }
@@ -181,7 +186,7 @@ function replayReceipts(receipts, previousSlot = -1) {
       }
     }
     // A rounded guest startup bounds full boot time even when the full timing is missing.
-    const bootLower = e.boot.elapsedMs ?? Math.max(0, (e.boot.bootMs ?? 0) - 0.5);
+    const bootLower = bootDurationLowerMs(e.boot);
     const archiveLower = e.archive.elapsedMs ?? 0;
     // Both probes run sequentially, including after a failure. Allow the
     // receipt timestamp its millisecond resolution when checking fractional timings.

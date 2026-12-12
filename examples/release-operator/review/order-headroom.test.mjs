@@ -556,3 +556,21 @@ test("fractional training time can prove the first holdout result predates the f
     assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
   }
 });
+
+test("guest startup alone can disqualify an incomplete holdout from timing recovery", () => {
+  const training = fixture("archive", true, true);
+  const cutoff = 2 * 21600000 + 1000;
+  training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
+  const frozen = freezeFixedOrder([training]);
+  const holdout = fixture("archive", true, true);
+  const row = holdout.receipts[0];
+  row.id = "audit-2";
+  row.verifiedAt = new Date(cutoff + 5).toISOString();
+  delete row.evidence.boot.elapsedMs;
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    row.evidence.boot.bootMs = 7;
+    assert.throws(() => score([training], [holdout], frozen), /first diagnostic/);
+    row.evidence.boot.bootMs = 6;
+    assert.throws(() => score([training], [holdout], frozen), error => error.coverage?.missingBoot === 1);
+  }
+});
