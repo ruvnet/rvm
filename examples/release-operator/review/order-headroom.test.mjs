@@ -548,12 +548,16 @@ test("fractional training time can prove the first holdout result predates the f
   row.id = "audit-2";
   row.evidence.boot.elapsedMs = 0;
   row.evidence.archive.elapsedMs = 1.5;
-  const frozen = freezeFixedOrder([training]);
-  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
-    row.verifiedAt = new Date(2 * 21600000 + 1).toISOString();
-    assert.throws(() => score([training], [holdout], frozen), /first diagnostic/);
-    row.verifiedAt = new Date(2 * 21600000 + 2).toISOString();
-    assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+  const nextSlot = 2 * 21600000;
+  for (const verifiedAt of [undefined, new Date(nextSlot).toISOString()]) {
+    if (verifiedAt) training.receipts[0].verifiedAt = verifiedAt;
+    const frozen = freezeFixedOrder([training]);
+    for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+      row.verifiedAt = new Date(nextSlot + 1).toISOString();
+      assert.throws(() => score([training], [holdout], frozen), /first diagnostic/);
+      row.verifiedAt = new Date(nextSlot + 2).toISOString();
+      assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+    }
   }
 });
 

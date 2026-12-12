@@ -124,11 +124,12 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const trainingEndSlot = Number(frozen.trainingEnd.slice(6));
   const originMs = trainingEndSlot * 21600000;
   const completionTimes = trainingReceipts.map(row => {
-    if (row.verifiedAt) return Date.parse(row.verifiedAt) - originMs;
-    // Both sequential checks must finish before the receipt can be used for training.
-    // Slot opening is the earliest possible start.
+    // Both probes run after slot opening. Their elapsed times can place completion
+    // later than the millisecond recorded in verifiedAt.
+    const slotStart = (Number(row.id.slice(6)) - trainingEndSlot) * 21600000;
     const {archive, boot} = row.evidence;
-    return (Number(row.id.slice(6)) - trainingEndSlot) * 21600000 + archive.elapsedMs + boot.elapsedMs;
+    const earliestFinish = slotStart + archive.elapsedMs + boot.elapsedMs;
+    return row.verifiedAt ? Math.max(earliestFinish, Date.parse(row.verifiedAt) - originMs) : earliestFinish;
   });
   const latestTrainingCompletion = Math.max(...completionTimes);
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
