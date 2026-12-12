@@ -77,7 +77,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
     reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
     oppositeTimingPredictions: [], worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
-    bothFailed: { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] },
+    bothFailed: { cases: 0, netExtraMs: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] },
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
     missingHoldoutSlotRanges: [{first: 2, last: 9}],
     trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
@@ -140,7 +140,7 @@ test("an overall improvement can conceal slower reporting when both checks fail"
     assert.ok(single.recordedDelayMs - single.selectedDelayMs >= score.worstLeaveOneOut.remainingSavedMs);
   }
   assert.equal(score.selectedDelayMs, 24);
-  assert.deepEqual(score.bothFailed, {cases: 1, selectedDelayMs: 12, recordedDelayMs: 3, regressedReceiptIds: ["audit-2"]});
+  assert.deepEqual(score.bothFailed, {cases: 1, netExtraMs: 9, selectedDelayMs: 12, recordedDelayMs: 3, regressedReceiptIds: ["audit-2"]});
   assert.deepEqual(score.regressions, {cases: 1, totalExtraMs: 9, worstExtraMs: 9, worstReceipt: "audit-2"});
 });
 
@@ -337,6 +337,7 @@ test("pooled dual failure timings retain the losing receipt even when other fail
   const score = fixedOrderHoldout([training], [holdout, holdout]);
   assert.equal(score.regressions.cases, 2);
   assert.equal(score.bothFailed.selectedDelayMs, score.bothFailed.recordedDelayMs);
+  assert.equal(score.bothFailed.netExtraMs, 0);
   assert.deepEqual(score.bothFailed.regressedReceiptIds, ["audit-2"]);
 });
 
@@ -420,4 +421,20 @@ test("incomplete holdout timings preserve the boundary gap in coverage errors", 
       return true;
     });
   }
+});
+
+test("joint failure replay retains a paired loss that disappears in rounded totals", () => {
+  const training = fixture("archive", false, true);
+  const holdout = fixture("archive", false, false);
+  const shared = holdout.receipts[0];
+  shared.id = "audit-2";
+  shared.evidence.archive.elapsedMs = 86400000;
+  const changed = fixture("boot", false, false).receipts[0];
+  changed.id = "audit-3";
+  changed.evidence.archive.elapsedMs = 1 + 1e-9;
+  changed.evidence.boot.elapsedMs = 1;
+  holdout.receipts.push(changed);
+  const {bothFailed} = fixedOrderHoldout([training], [holdout, holdout]);
+  assert.equal(bothFailed.selectedDelayMs, bothFailed.recordedDelayMs);
+  assert.equal(bothFailed.netExtraMs, changed.evidence.archive.elapsedMs - 1);
 });

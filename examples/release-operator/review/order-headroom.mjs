@@ -132,6 +132,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const missingHoldoutSlotRanges = holdout.score.missingSlotRanges ?? [];
   const comparison = summarize(holdout);
   // When both checks fail, the first completed check determines reporting delay.
+  const jointFailureDeltas = [];
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] };
   const first = selected === "archiveFirst" ? "archive" : "boot";
   let reorderedCases = 0;
@@ -163,11 +164,13 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
     }
     savings.push(-extra);
     if (evidence.archive.ok || evidence.boot.ok) continue;
+    jointFailureDeltas.push(extra);
     if (extra > 0) bothFailed.regressedReceiptIds.push(id);
     bothFailed.cases++;
     bothFailed.selectedDelayMs += evidence[first].elapsedMs;
     bothFailed.recordedDelayMs += evidence[evidence.order[0]].elapsedMs;
   }
+  bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
   // Removing the largest saving gives the smallest remaining total saving.
   // Use the first chronological receipt on ties. A singleton has no holdout left.
