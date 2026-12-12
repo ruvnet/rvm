@@ -127,7 +127,13 @@ function leaveOneOutSavings(receipts, savings) {
 }
 
 function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
-  const completionTimes = trainingReceipts.filter(row => row.verifiedAt).map(row => Date.parse(row.verifiedAt));
+  const completionTimes = trainingReceipts.map(row => {
+    if (row.verifiedAt) return Date.parse(row.verifiedAt);
+    // Both sequential checks must finish before the receipt can be used for training.
+    // Slot opening is the earliest possible start. Compare at timestamp resolution.
+    const {archive, boot} = row.evidence;
+    return Number(row.id.slice(6)) * 21600000 + Math.floor(archive.elapsedMs + boot.elapsedMs);
+  });
   const latestTrainingCompletion = Math.max(...completionTimes);
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
   const trainingEndSlot = Number(trainingEnd.slice(6));

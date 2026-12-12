@@ -520,3 +520,21 @@ test("distinguish training ties from opposing timing evidence with the same froz
   assert.equal(evaluate().selected, "archiveFirst");
   assert.deepEqual(evaluate().trainingOrderEvidence, {archiveFaster: 1, bootFaster: 1, tied: 1});
 });
+
+test("training durations can prove holdout overlap without a training timestamp", () => {
+  const training = fixture("archive", false, true);
+  training.receipts[0].evidence.archive.elapsedMs = 21600000;
+  training.receipts[0].evidence.boot.elapsedMs = 10;
+  const holdout = fixture("boot", true, false);
+  const row = holdout.receipts[0];
+  row.id = "audit-2";
+  row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 1;
+  const nextSlot = 2 * 21600000;
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    row.verifiedAt = new Date(nextSlot + 5).toISOString();
+    assert.throws(() => score([training], [holdout], frozen), /completion/);
+    row.verifiedAt = new Date(nextSlot + 20).toISOString();
+    assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+  }
+});
