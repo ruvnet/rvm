@@ -731,7 +731,10 @@ test("incomplete pairs bound relative savings without publishing a timing score"
   row.evidence.boot.bootMs = 40;
   checkBound(13.25 / (13.25 + 39.5));
   delete row.evidence.archive.elapsedMs;
-  checkBound(1);
+  checkBound(86400000 / (86400000 + 39.5));
+  row.evidence.boot.elapsedMs = 86400000;
+  checkBound(0.5);
+  delete row.evidence.boot.elapsedMs;
   delete row.evidence.boot.bootMs;
   checkBound(null);
 });

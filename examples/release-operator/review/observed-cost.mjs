@@ -68,6 +68,7 @@ function replayReceipts(receipts, previousSlot = -1) {
   let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
   let widestSavingsInterval = null;
+  let minimumReportingDelayLowerMs = 0;
   let incompleteReportingDelayLowerMs = 0;
   let incompleteReportingDelayUpperMs = 0;
   let incompleteFixedDurationSavingsLowerMs = 0;
@@ -178,15 +179,20 @@ function replayReceipts(receipts, previousSlot = -1) {
     byFirstCheck[first].recorded++;
     const modeledDelay = v1ReportingDelayMs(e, first);
     v1ModeledDelayMs += modeledDelay;
+    // A rounded guest startup bounds full boot time even when the full timing is missing.
+    const bootLower = e.boot.elapsedMs ?? Math.max(0, (e.boot.bootMs ?? 0) - 0.5);
+    const archiveLower = e.archive.elapsedMs ?? 0;
+    const firstLower = first === "boot" ? bootLower : archiveLower;
+    const nextLower = second === "boot" ? bootLower : archiveLower;
+    // Even perfect ordering must incur the cheaper of the two reporting delays.
+    minimumReportingDelayLowerMs += Math.min(
+      firstLower + (e[first].ok ? nextLower : 0),
+      nextLower + (e[second].ok ? firstLower : 0)
+    );
     if (!complete) {
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
       const firstUpper = e[first].elapsedMs ?? maxDurationMs;
-      // A rounded guest startup bounds full boot time even when the full timing is missing.
-      const bootLower = e.boot.elapsedMs ?? Math.max(0, (e.boot.bootMs ?? 0) - 0.5);
-      const archiveLower = e.archive.elapsedMs ?? 0;
-      const firstLower = first === "boot" ? bootLower : archiveLower;
-      const nextLower = second === "boot" ? bootLower : archiveLower;
       incompleteReportingDelayLowerMs += firstLower + (e[first].ok ? nextLower : 0);
       const nextUpper = e[second].elapsedMs ?? maxDurationMs;
       incompleteReportingDelayUpperMs += firstUpper + (e[first].ok ? nextUpper : 0);
@@ -232,10 +238,16 @@ function replayReceipts(receipts, previousSlot = -1) {
     error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
     error.retainedFixedDurationSavingsLowerMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsLowerMs;
     error.retainedFixedDurationSavingsUpperMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsUpperMs;
-    // On retained cases, savings cannot exceed the delay actually incurred.
-    error.retainedFixedDurationGainUpperFraction = error.retainedReportingDelayLowerMs > 0
-      ? Math.min(1, error.retainedFixedDurationSavingsUpperMs / error.retainedReportingDelayLowerMs)
-      : null;
+    // Gain = saving / (saving + unavoidable delay). Bound each term in
+    // the direction that maximizes gain, withholding ratios for possible zero totals.
+    const savingsUpper = error.retainedFixedDurationSavingsUpperMs;
+    error.retainedFixedDurationGainUpperFraction = null;
+    if (error.retainedReportingDelayLowerMs > 0) {
+      error.retainedFixedDurationGainUpperFraction = savingsUpper === 0 ? 0 : Math.min(
+        savingsUpper / error.retainedReportingDelayLowerMs,
+        savingsUpper / (savingsUpper + minimumReportingDelayLowerMs)
+      );
+    }
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
     throw error;
   }
