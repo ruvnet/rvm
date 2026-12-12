@@ -811,3 +811,19 @@ test("incomplete timing bounds per-case oracle gain without producing a replay s
   delete row.evidence.archive.elapsedMs;
   check(null);
 });
+
+test("a single fixed order cannot claim savings from switching both directions", () => {
+  const a = receipt("archive", true, false);
+  a.evidence.archive.elapsedMs = 60;
+  delete a.evidence.boot.elapsedMs;
+  const b = {...receipt("boot", false, true), id: "audit-2"};
+  b.evidence.boot.elapsedMs = 40;
+  const c = {...receipt("archive", false, true), id: "audit-3"};
+  c.evidence.boot.elapsedMs = 10;
+  assert.throws(() => run(a, b, c), error => {
+    assert.equal(error.retainedFixedDurationSavingsUpperMs, 100);
+    assert.deepEqual(error.fixedOrderSavingsUpperMs, {archiveFirst: 40, bootFirst: 50});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});

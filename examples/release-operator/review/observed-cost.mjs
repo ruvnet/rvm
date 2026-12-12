@@ -80,6 +80,7 @@ function replayReceipts(receipts, previousSlot = -1) {
   let incompleteFixedDurationSavingsLowerMs = 0;
   let incompleteFixedDurationSavingsUpperMs = 0;
   let timedFixedDurationSavingsMs = 0;
+  const fixedOrderSavingsUpperMs = {archiveFirst: 0, bootFirst: 0};
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
@@ -210,6 +211,11 @@ function replayReceipts(receipts, previousSlot = -1) {
     v1ModeledDelayMs += modeledDelay;
     const firstLower = first === "boot" ? bootLower : archiveLower;
     const nextLower = second === "boot" ? bootLower : archiveLower;
+    const firstUpper = e[first].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - nextLower);
+    // Only a fixed order starting with the second diagnostic reorders this case.
+    // Bound the time saved on a second failure, and charge time lost on a first failure.
+    fixedOrderSavingsUpperMs[second + "First"] +=
+      (e[second].ok ? 0 : firstUpper) - (e[first].ok ? 0 : nextLower);
     // Even perfect ordering must incur the cheaper of the two reporting delays.
     minimumReportingDelayLowerMs += Math.min(
       firstLower + (e[first].ok ? nextLower : 0),
@@ -218,7 +224,6 @@ function replayReceipts(receipts, previousSlot = -1) {
     if (!complete) {
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
-      const firstUpper = e[first].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - nextLower);
       const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
       const nextUpper = e[second].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - firstLower);
       const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
@@ -255,6 +260,7 @@ function replayReceipts(receipts, previousSlot = -1) {
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    error.fixedOrderSavingsUpperMs = fixedOrderSavingsUpperMs;
     error.byFirstCheck = byFirstCheck;
     error.missingTimingIds = missingTimingIds;
     error.v1ModeledDelayMs = v1ModeledDelayMs;
@@ -386,6 +392,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
+        fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
         retainedFixedDurationGainLowerFraction: error.retainedFixedDurationGainLowerFraction,
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
