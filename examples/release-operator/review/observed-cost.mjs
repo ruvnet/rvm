@@ -86,11 +86,13 @@ function replayReceipts(receipts, previousSlot = -1) {
     if (!Number.isSafeInteger(slot) || slot <= previous || receipt.mode !== "audit" ||
         receipt.actualMoneyMovedCents !== 0) throw Error("Invalid audit sequence");
     // A check may finish in a later slot, including across a UTC day boundary.
+    let slotElapsedMs;
     if (Object.hasOwn(receipt, "verifiedAt")) {
       const completed = typeof receipt.verifiedAt === "string" ? Date.parse(receipt.verifiedAt) : NaN;
       if (!Number.isFinite(completed) || new Date(completed).toISOString() !== receipt.verifiedAt ||
           Math.floor(completed / 21600000) < slot)
         throw Error("Invalid completion time for the recorded audit slot");
+      slotElapsedMs = completed - slot * 21600000;
     }
     // A training cutoff also bounds the leading gap in a holdout. Missing slots have no observed outcome.
     if (previous >= 0 && slot - previous > 1)
@@ -168,6 +170,11 @@ function replayReceipts(receipts, previousSlot = -1) {
         continue;
       }
     }
+    // Both probes run sequentially, including after a failure. Allow the
+    // receipt timestamp its millisecond resolution when checking fractional timings.
+    if (slotElapsedMs !== undefined &&
+        (e.archive.elapsedMs ?? 0) + (e.boot.elapsedMs ?? 0) > slotElapsedMs + 1)
+      throw Error("Recorded diagnostic elapsed time exceeds the audit slot interval");
     if (Object.hasOwn(e, "passed") && e.passed !== (e.archive.ok && e.boot.ok))
       throw Error("Recorded verdict disagrees with diagnostic outcomes");
     const [first, second] = e.order;

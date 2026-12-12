@@ -664,7 +664,7 @@ test("a recorded completion cannot supply timing evidence before its audit slot 
   const checkpoint = {schema: 1, receipts: [row]};
   const start = Number(row.id.slice(6)) * 21600000;
   const expected = replay(checkpoint);
-  for (const time of [start, start + 21600000]) {
+  for (const time of [start + 59, start + 21600000]) {
     row.verifiedAt = new Date(time).toISOString();
     assert.deepEqual(replay(checkpoint), expected);
   }
@@ -737,4 +737,15 @@ test("incomplete pairs bound relative savings without publishing a timing score"
   delete row.evidence.boot.elapsedMs;
   delete row.evidence.boot.bootMs;
   checkBound(null);
+});
+
+test("sequential check durations must fit between slot opening and receipt completion", () => {
+  const row = receipt("archive", false, true);
+  const start = Number(row.id.slice(6)) * 21600000;
+  row.verifiedAt = new Date(start + 40).toISOString();
+  const snapshot = {schema: 1, receipts: [row]};
+  assert.throws(() => replay(snapshot), /elapsed time exceeds/);
+  assert.throws(() => replayHistory([snapshot, snapshot]), /elapsed time exceeds/);
+  row.verifiedAt = new Date(start + 59).toISOString();
+  assert.equal(replay(snapshot).cases, 1);
 });
