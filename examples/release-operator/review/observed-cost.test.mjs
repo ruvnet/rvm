@@ -793,3 +793,21 @@ test("rank missing pairs by reporting delay uncertainty even when every check pa
   rows[1].evidence.archive.elapsedMs = 50;
   assert.throws(() => replay(snapshot), error => error.widestReportingDelayInterval.id === "audit-3");
 });
+
+test("incomplete timing bounds per-case oracle gain without producing a replay score", () => {
+  const row = receipt("archive", true, false);
+  row.verifiedAt = new Date(21600000 + 99).toISOString();
+  row.evidence.archive.elapsedMs = 60;
+  delete row.evidence.boot.elapsedMs;
+  const check = expected => assert.throws(() => run(row), error => {
+    assert.equal(error.retainedFixedDurationGainLowerFraction, expected);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  // At most 100 ms elapsed. Moving the failing boot first saves the 60 ms archive.
+  check(0.6);
+  row.evidence.boot.ok = true;
+  check(0);
+  delete row.evidence.archive.elapsedMs;
+  check(null);
+});

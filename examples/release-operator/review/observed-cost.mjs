@@ -265,6 +265,11 @@ function replayReceipts(receipts, previousSlot = -1) {
     error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
     error.retainedFixedDurationSavingsLowerMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsLowerMs;
     error.retainedFixedDurationSavingsUpperMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsUpperMs;
+    // Divide guaranteed per-case oracle savings by the largest possible
+    // recorded delay. A possible zero denominator leaves the ratio undefined.
+    error.retainedFixedDurationGainLowerFraction = error.retainedReportingDelayLowerMs > 0
+      ? error.retainedFixedDurationSavingsLowerMs / error.retainedReportingDelayUpperMs
+      : null;
     // Gain = saving / (saving + unavoidable delay). Bound each term in
     // the direction that maximizes gain, withholding ratios for possible zero totals.
     const savingsUpper = error.retainedFixedDurationSavingsUpperMs;
@@ -377,6 +382,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
+        retainedFixedDurationGainLowerFraction: error.retainedFixedDurationGainLowerFraction,
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
         timedObservedDelayMs: error.timedObservedDelayMs,
