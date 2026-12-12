@@ -79,6 +79,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
     bothFailed: { cases: 0, netExtraMs: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] },
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
+    trainingOrderEvidence: {archiveFaster: 1, bootFaster: 0, tied: 0},
     missingHoldoutSlotRanges: [{first: 2, last: 9}],
     trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
     holdoutInputsSha256: "6727317addaf46a8a9142e01915ab5982a9eeb7ec89539a89ab6cbe9c8d88d49",
@@ -501,4 +502,21 @@ test("one joint failure can reverse the holdout comparison with v1", () => {
       {omittedReceipt: "audit-2", remainingSavedMs: -2});
     assert.equal(result.worstLeaveOneOut.remainingSavedMs, 0);
   }
+});
+
+test("distinguish training ties from opposing timing evidence with the same frozen choice", () => {
+  const training = fixture("boot", true, true);
+  const holdout = fixture("boot", false, true);
+  holdout.receipts[0].id = "audit-4";
+  const evaluate = () => fixedOrderHoldout([training, training], [holdout]);
+  assert.equal(evaluate().selected, "archiveFirst");
+  assert.deepEqual(evaluate().trainingOrderEvidence, {archiveFaster: 0, bootFaster: 0, tied: 1});
+  for (const [slot, archiveOK] of [[2, true], [3, false]]) {
+    const row = fixture("boot", archiveOK, !archiveOK).receipts[0];
+    row.id = "audit-" + slot;
+    row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 8;
+    training.receipts.push(row);
+  }
+  assert.equal(evaluate().selected, "archiveFirst");
+  assert.deepEqual(evaluate().trainingOrderEvidence, {archiveFaster: 1, bootFaster: 1, tied: 1});
 });

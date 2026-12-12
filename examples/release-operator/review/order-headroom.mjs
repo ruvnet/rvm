@@ -131,6 +131,13 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const latestTrainingCompletion = Math.max(...completionTimes);
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
   const trainingEndSlot = Number(trainingEnd.slice(6));
+  const trainingOrderEvidence = {archiveFaster: 0, bootFaster: 0, tied: 0};
+  for (const {evidence} of trainingReceipts) {
+    const difference = archiveMinusBootDelayMs(evidence);
+    if (difference < 0) trainingOrderEvidence.archiveFaster++;
+    else if (difference > 0) trainingOrderEvidence.bootFaster++;
+    else trainingOrderEvidence.tied++;
+  }
   // Use the same training outcomes and tie rule, but choose this comparator
   // using only the original v1 costs. Both orders are fixed before holdout.
   const v1Difference = trainingReceipts.reduce((sum, {evidence}) =>
@@ -219,7 +226,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
-    trainingCases, holdoutCases: comparison.cases,
+    trainingCases, trainingOrderEvidence, holdoutCases: comparison.cases,
     ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),
     selectedDelayMs, selectedV1ModeledDelayMs, v1TrainingComparator,
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs
