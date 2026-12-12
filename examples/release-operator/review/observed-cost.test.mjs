@@ -843,3 +843,20 @@ test("a fixed order savings bound retains the residual across cancelling failure
     return true;
   });
 });
+
+test("positive possible savings can coexist with a fixed order regression", () => {
+  const firstFailure = receipt("archive", false, true);
+  firstFailure.verifiedAt = new Date(21600000 + 49).toISOString();
+  firstFailure.evidence.archive.elapsedMs = 5;
+  firstFailure.evidence.boot.bootMs = 10;
+  delete firstFailure.evidence.boot.elapsedMs;
+  const secondFailure = {...receipt("archive", true, false), id: "audit-2"};
+  secondFailure.evidence.archive.elapsedMs = 20;
+  // Reordering costs 9.5 to 45 ms in the first case and saves 20 ms in the second.
+  assert.throws(() => run(firstFailure, secondFailure), error => {
+    assert.deepEqual(error.fixedOrderSavingsUpperMs, {archiveFirst: 0, bootFirst: 10.5});
+    assert.deepEqual(error.fixedOrderSavingsLowerMs, {archiveFirst: 0, bootFirst: -25});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});

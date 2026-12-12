@@ -94,7 +94,8 @@ function replayReceipts(receipts, previousSlot = -1) {
   let incompleteFixedDurationSavingsLowerMs = 0;
   let incompleteFixedDurationSavingsUpperMs = 0;
   let timedFixedDurationSavingsMs = 0;
-  const fixedOrderDeltas = {archiveFirst: [], bootFirst: []};
+  const lowerDeltas = {archiveFirst: [], bootFirst: []};
+  const upperDeltas = {archiveFirst: [], bootFirst: []};
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
@@ -226,12 +227,19 @@ function replayReceipts(receipts, previousSlot = -1) {
     const firstLower = first === "boot" ? bootLower : archiveLower;
     const nextLower = second === "boot" ? bootLower : archiveLower;
     const firstUpper = e[first].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - nextLower);
+    const nextUpper = e[second].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - firstLower);
     // Only a fixed order starting with the second diagnostic reorders this case.
     // Bound the time saved on a second failure, and charge time lost on a first failure.
     // Accumulate each term separately so subtraction cannot erase a small residual.
-    const deltas = fixedOrderDeltas[second + "First"];
-    if (!e[second].ok) deltas.push(firstUpper);
-    if (!e[first].ok) deltas.push(-nextLower);
+    const orderKey = second + "First";
+    if (!e[second].ok) {
+      lowerDeltas[orderKey].push(firstLower);
+      upperDeltas[orderKey].push(firstUpper);
+    }
+    if (!e[first].ok) {
+      lowerDeltas[orderKey].push(-nextUpper);
+      upperDeltas[orderKey].push(-nextLower);
+    }
     // Even perfect ordering must incur the cheaper of the two reporting delays.
     minimumReportingDelayLowerMs += Math.min(
       firstLower + (e[first].ok ? nextLower : 0),
@@ -241,7 +249,6 @@ function replayReceipts(receipts, previousSlot = -1) {
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
       const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
-      const nextUpper = e[second].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - firstLower);
       const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
       incompleteReportingDelayLowerMs += reportingLower;
       incompleteReportingDelayUpperMs += reportingUpper;
@@ -276,9 +283,13 @@ function replayReceipts(receipts, previousSlot = -1) {
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    error.fixedOrderSavingsLowerMs = {
+      archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
+      bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
+    };
     error.fixedOrderSavingsUpperMs = {
-      archiveFirst: sumPairedDeltas(fixedOrderDeltas.archiveFirst),
-      bootFirst: sumPairedDeltas(fixedOrderDeltas.bootFirst)
+      archiveFirst: sumPairedDeltas(upperDeltas.archiveFirst),
+      bootFirst: sumPairedDeltas(upperDeltas.bootFirst)
     };
     error.byFirstCheck = byFirstCheck;
     error.missingTimingIds = missingTimingIds;
@@ -411,6 +422,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
+        fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
         fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
         retainedFixedDurationGainLowerFraction: error.retainedFixedDurationGainLowerFraction,
