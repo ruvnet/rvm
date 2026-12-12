@@ -827,3 +827,19 @@ test("a single fixed order cannot claim savings from switching both directions",
     return true;
   });
 });
+
+test("a fixed order savings bound retains the residual across cancelling failure costs", () => {
+  const tiny = 2 ** -30, large = 2 ** 24;
+  const jointFailure = receipt("archive", false, false);
+  jointFailure.evidence.archive.elapsedMs = tiny;
+  jointFailure.evidence.boot.elapsedMs = large;
+  const bootFailure = {...receipt("archive", true, false), id: "audit-2"};
+  bootFailure.evidence.archive.elapsedMs = large;
+  delete bootFailure.evidence.boot.elapsedMs;
+  // Boot first saves exactly (tiny - large) + large, including the incomplete case.
+  assert.throws(() => run(jointFailure, bootFailure), error => {
+    assert.equal(error.fixedOrderSavingsUpperMs.bootFirst, tiny);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});

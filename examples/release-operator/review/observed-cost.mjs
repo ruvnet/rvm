@@ -58,6 +58,20 @@ export function bootDurationLowerMs(boot) {
   return boot.elapsedMs ?? Math.max(0, (boot.bootMs ?? 0) - 0.5);
 }
 
+// Neumaier compensation preserves small residuals when paired gains and losses cancel.
+export function sumPairedDeltas(deltas) {
+  let sum = 0;
+  let correction = 0;
+  for (const delta of deltas) {
+    const next = sum + delta;
+    correction += Math.abs(sum) >= Math.abs(delta)
+      ? (sum - next) + delta
+      : (delta - next) + sum;
+    sum = next;
+  }
+  return sum + correction;
+}
+
 function emptyOrderCoverage() {
   return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
 }
@@ -80,7 +94,7 @@ function replayReceipts(receipts, previousSlot = -1) {
   let incompleteFixedDurationSavingsLowerMs = 0;
   let incompleteFixedDurationSavingsUpperMs = 0;
   let timedFixedDurationSavingsMs = 0;
-  const fixedOrderSavingsUpperMs = {archiveFirst: 0, bootFirst: 0};
+  const fixedOrderDeltas = {archiveFirst: [], bootFirst: []};
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
@@ -214,8 +228,10 @@ function replayReceipts(receipts, previousSlot = -1) {
     const firstUpper = e[first].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - nextLower);
     // Only a fixed order starting with the second diagnostic reorders this case.
     // Bound the time saved on a second failure, and charge time lost on a first failure.
-    fixedOrderSavingsUpperMs[second + "First"] +=
-      (e[second].ok ? 0 : firstUpper) - (e[first].ok ? 0 : nextLower);
+    // Accumulate each term separately so subtraction cannot erase a small residual.
+    const deltas = fixedOrderDeltas[second + "First"];
+    if (!e[second].ok) deltas.push(firstUpper);
+    if (!e[first].ok) deltas.push(-nextLower);
     // Even perfect ordering must incur the cheaper of the two reporting delays.
     minimumReportingDelayLowerMs += Math.min(
       firstLower + (e[first].ok ? nextLower : 0),
@@ -260,7 +276,10 @@ function replayReceipts(receipts, previousSlot = -1) {
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
-    error.fixedOrderSavingsUpperMs = fixedOrderSavingsUpperMs;
+    error.fixedOrderSavingsUpperMs = {
+      archiveFirst: sumPairedDeltas(fixedOrderDeltas.archiveFirst),
+      bootFirst: sumPairedDeltas(fixedOrderDeltas.bootFirst)
+    };
     error.byFirstCheck = byFirstCheck;
     error.missingTimingIds = missingTimingIds;
     error.v1ModeledDelayMs = v1ModeledDelayMs;

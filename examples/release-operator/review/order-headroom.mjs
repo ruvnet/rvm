@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { bootDurationLowerMs, maximumFixedDurationSavingMs, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -45,20 +45,6 @@ function inputsSha256(receipts) {
   });
   const version = hasCompletionTimes ? "fixed-order-inputs-v2" : "fixed-order-inputs-v1";
   return createHash("sha256").update(JSON.stringify([version, rows])).digest("hex");
-}
-
-// Neumaier compensation preserves small residuals when paired gains and losses cancel.
-function sumPairedDeltas(deltas) {
-  let sum = 0;
-  let correction = 0;
-  for (const delta of deltas) {
-    const next = sum + delta;
-    correction += Math.abs(sum) >= Math.abs(delta)
-      ? (sum - next) + delta
-      : (delta - next) + sum;
-    sum = next;
-  }
-  return sum + correction;
 }
 
 // This descriptor can be recorded before any holdout receipts exist.
