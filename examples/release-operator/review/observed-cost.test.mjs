@@ -521,6 +521,11 @@ test("replay checks the recorded review chain before using paired timings", () =
     assert.throws(() => run(row), error);
     row.evidence.review = complete;
   }
+  // Two sequential 1 ms reviews finish before either diagnostic starts.
+  row.verifiedAt = new Date(21600000 + 59).toISOString();
+  assert.throws(() => run(row), error => error.timingInterval?.availableUpperMs === 58);
+  row.verifiedAt = new Date(21600000 + 61).toISOString();
+  assert.equal(run(row).observedDelayMs, 59);
   const steps = row.evidence.review.steps;
   steps[1].inputHash = "0".repeat(64);
   assert.throws(() => run(row), /chain broken/);

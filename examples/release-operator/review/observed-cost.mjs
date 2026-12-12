@@ -105,6 +105,7 @@ function replayReceipts(receipts, previousSlot = -1) {
       throw Error("Invalid diagnostic order");
     if (Object.hasOwn(e, "delivery") && e.review?.version !== 1)
       throw Error("Recorded diagnostic delivery requires version 1 review");
+    let reviewElapsedMs = 0;
     if (Object.hasOwn(e, "review")) {
       const versioned = e.review?.version === 1;
       if (e.review && Object.hasOwn(e.review, "version") && !versioned)
@@ -128,6 +129,14 @@ function replayReceipts(receipts, previousSlot = -1) {
         throw Error("Expected a passing review verdict for each diagnostic");
       if (versioned || steps.some(step => Object.hasOwn(step, "prevHash") || Object.hasOwn(step, "thisHash")))
         ReceiptLog.fromJSON({receipts: steps});
+      // The pinned reviewer completes its sequential decisions before verify(order).
+      if (versioned) {
+        for (const step of steps) {
+          if (!Number.isFinite(step.latencyMs) || step.latencyMs < 0)
+            throw Error("Invalid recorded review latency");
+          reviewElapsedMs += step.latencyMs;
+        }
+      }
       if (steps.some(step => (versioned || Object.hasOwn(step, "model")) && step.model !== "deterministic"))
         throw Error("Recorded review model differs from the pinned deterministic reviewer");
       if (steps.some(step => (versioned || Object.hasOwn(step, "costUsd")) && step.costUsd !== 0))
@@ -176,7 +185,7 @@ function replayReceipts(receipts, previousSlot = -1) {
     const archiveLower = e.archive.elapsedMs ?? 0;
     // Both probes run sequentially, including after a failure. Allow the
     // receipt timestamp its millisecond resolution when checking fractional timings.
-    const intervalUpper = slotElapsedMs === undefined ? Infinity : slotElapsedMs + 1;
+    const intervalUpper = slotElapsedMs === undefined ? Infinity : slotElapsedMs + 1 - reviewElapsedMs;
     if (archiveLower + bootLower > intervalUpper) {
       const error = Error("Recorded diagnostic elapsed time exceeds the audit slot interval");
       error.timingInterval = {receiptId: receipt.id, archiveLowerMs: archiveLower,
