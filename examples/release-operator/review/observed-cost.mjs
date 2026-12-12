@@ -177,8 +177,12 @@ function replayReceipts(receipts, previousSlot = -1) {
     // Both probes run sequentially, including after a failure. Allow the
     // receipt timestamp its millisecond resolution when checking fractional timings.
     const intervalUpper = slotElapsedMs === undefined ? Infinity : slotElapsedMs + 1;
-    if (archiveLower + bootLower > intervalUpper)
-      throw Error("Recorded diagnostic elapsed time exceeds the audit slot interval");
+    if (archiveLower + bootLower > intervalUpper) {
+      const error = Error("Recorded diagnostic elapsed time exceeds the audit slot interval");
+      error.timingInterval = {receiptId: receipt.id, archiveLowerMs: archiveLower,
+        bootLowerMs: bootLower, availableUpperMs: intervalUpper};
+      throw error;
+    }
     if (Object.hasOwn(e, "passed") && e.passed !== (e.archive.ok && e.boot.ok))
       throw Error("Recorded verdict disagrees with diagnostic outcomes");
     const [first, second] = e.order;
@@ -354,18 +358,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const result = paths.length === 1 ? replay(snapshots().next().value) : replayHistory(snapshots());
     console.log(JSON.stringify({...result, ...provenance()}));
   } catch (error) {
-    if (!error.coverage) throw error;
-    console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
-      widestSavingsInterval: error.widestSavingsInterval,
-      widestReportingDelayInterval: error.widestReportingDelayInterval,
-      retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
-      retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
-      retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
-      retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
-      retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
-      incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
-      timedObservedDelayMs: error.timedObservedDelayMs,
-      v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
+    if (error.timingInterval) {
+      console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, ...provenance()}));
+    } else if (error.coverage) {
+      console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+        widestSavingsInterval: error.widestSavingsInterval,
+        widestReportingDelayInterval: error.widestReportingDelayInterval,
+        retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
+        retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
+        retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
+        retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
+        retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
+        incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
+        timedObservedDelayMs: error.timedObservedDelayMs,
+        v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
+    } else {
+      throw error;
+    }
     process.exitCode = 1;
   }
 }

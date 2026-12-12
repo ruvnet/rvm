@@ -294,3 +294,51 @@ test("the command reports a conflicting timing row as JSON without producing a s
     recordedMs: 7, suppliedMs: 8, rowIndex: 0, checkpointSha256,
     timingsSha256: createHash("sha256").update(timing).digest("hex")});
 });
+
+test("both replay commands identify an impossible elapsed interval without scoring it", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-interval-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const receipt = {id: "audit-2", mode: "audit", verifiedAt: new Date(2 * 21600000 + 9).toISOString(),
+    actualMoneyMovedCents: 0, evidence: {order: ["boot", "archive"],
+      archive: {ok: true}, boot: {ok: true, bootMs: 7}}};
+  const checkpoint = join(dir, "checkpoint.json");
+  const timing = join(dir, "timing.json");
+  for (const joined of [false, true]) {
+    if (joined) delete receipt.evidence.archive.elapsedMs;
+    else receipt.evidence.archive.elapsedMs = 4;
+    const bytes = JSON.stringify({schema: 1, receipts: [receipt]});
+    writeFileSync(checkpoint, bytes);
+    const inputSha256 = createHash("sha256").update(bytes).digest("hex");
+    const sidecar = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: inputSha256,
+      rows: [{id: receipt.id, archiveElapsedMs: 4}]});
+    writeFileSync(timing, sidecar);
+    const cli = joined ? "./replay-timing-file.mjs" : "./observed-cost.mjs";
+    const args = [fileURLToPath(new URL(cli, import.meta.url)), checkpoint];
+    if (joined) args.push(timing);
+    const result = spawnSync(process.execPath, args, {encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    const diagnostic = JSON.parse(result.stderr);
+    assert.deepEqual(diagnostic, {error: "invalid-timing-interval", receiptId: "audit-2",
+      archiveLowerMs: 4, bootLowerMs: 6.5, availableUpperMs: 10,
+      ...(joined ? {sources: [{checkpointSha256: inputSha256,
+        timingsSha256: createHash("sha256").update(sidecar).digest("hex")}]} : {inputSha256})});
+  }
+});
+
+test("pooled interval rejection retains both timing sources that establish the contradiction", () => {
+  const bytes = JSON.stringify({schema: 1, receipts: [{id: "audit-2", mode: "audit",
+    verifiedAt: new Date(2 * 21600000 + 9).toISOString(), actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true}}}]});
+  const sha = value => createHash("sha256").update(value).digest("hex");
+  const checkpointSha256 = sha(bytes);
+  const files = [{archiveElapsedMs: 4}, {bootElapsedMs: 7}].map(duration =>
+    JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256,
+      rows: [{id: "audit-2", ...duration}]}));
+  assert.throws(() => replayTimingHistory(files.map(file => [bytes, file])), error => {
+    assert.deepEqual(error.timingInterval, {receiptId: "audit-2", archiveLowerMs: 4,
+      bootLowerMs: 7, availableUpperMs: 10});
+    assert.deepEqual(error.sources, files.map(file => ({checkpointSha256, timingsSha256: sha(file)})));
+    return true;
+  });
+});

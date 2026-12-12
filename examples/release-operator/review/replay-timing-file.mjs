@@ -54,7 +54,7 @@ function scoreWithSources(score, input, sources) {
   try {
     return score(input);
   } catch (error) {
-    if (error.coverage) error.sources = sources;
+    if (error.coverage || error.timingInterval) error.sources = sources;
     throw error;
   }
 }
@@ -95,10 +95,15 @@ export function joinTimingHistory(pairs) {
       });
     }
     const joined = attachTimings(bytes, timings, checkpoint, timingOrigins);
-    validateSnapshotForPooling(joined.checkpoint);
-    checkpoints.set(sha, checkpoint);
     // Each verified timing file binds exactly one checkpoint digest.
     sourcesByTimingDigest.set(joined.source.timingsSha256, joined.source);
+    try {
+      validateSnapshotForPooling(joined.checkpoint);
+    } catch (error) {
+      if (error.timingInterval) error.sources = [...sourcesByTimingDigest.values()];
+      throw error;
+    }
+    checkpoints.set(sha, checkpoint);
   }
   const snapshots = [...checkpoints.values()];
   const sources = [...sourcesByTimingDigest.values()];
@@ -127,6 +132,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (error.timingConflict) {
       console.error(JSON.stringify({error: "conflicting-timing", ...error.timingConflict}));
+    } else if (error.timingInterval) {
+      console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, sources: error.sources}));
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck,
         missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
