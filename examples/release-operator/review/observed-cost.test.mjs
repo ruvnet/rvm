@@ -860,3 +860,21 @@ test("positive possible savings can coexist with a fixed order regression", () =
     return true;
   });
 });
+
+test("internal v1 probe failures cannot carry a successful probe payload into replay", () => {
+  const row = {...receipt("archive", false, false), version: 1, provider: "internal"};
+  row.evidence.archive.error = "Archive verification failed";
+  row.evidence.boot.error = "Guest boot verification failed";
+  const snapshot = {schema: 1, receipts: [row]};
+  for (const [check, field, value] of [
+    ["archive", "bytes", 4459466], ["archive", "sha256", "0".repeat(64)],
+    ["archive", "runtime", "rust-wasmi-wasip1"], ["boot", "debianVersion", "13.7"],
+    ["boot", "bootMs", 10]
+  ]) {
+    row.evidence[check][field] = value;
+    assert.throws(() => replay(snapshot), /failure contains success evidence/);
+    assert.throws(() => replayHistory([snapshot]), /failure contains success evidence/);
+    delete row.evidence[check][field];
+  }
+  assert.equal(replay(snapshot).observedDelayMs, row.evidence.archive.elapsedMs);
+});

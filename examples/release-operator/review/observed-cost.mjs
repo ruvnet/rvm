@@ -25,6 +25,8 @@ const archiveFixture = {
   bytes: 4459466,
   runtime: "rust-wasmi-wasip1"
 };
+// probe.mjs returns these fields only after a successful diagnostic.
+const successFields = {archive: Object.keys(archiveFixture), boot: ["debianVersion", "bootMs"]};
 const maxDurationMs = 86400000;
 const v1Costs = {archive: 24, boot: 5};
 
@@ -177,6 +179,8 @@ function replayReceipts(receipts, previousSlot = -1) {
       if ((Object.hasOwn(result, "error") || (internalV1 && !result.ok)) &&
           (result.ok || result.error !== failureCategory[check]))
         throw Error("Diagnostic failure category disagrees with recorded outcome or check");
+      if (internalV1 && !result.ok && successFields[check].some(field => Object.hasOwn(result, field)))
+        throw Error("Internal diagnostic failure contains success evidence");
       if (check === "archive" && result.ok &&
           (internalV1 ||
            Object.keys(archiveFixture).some(key => Object.hasOwn(result, key))) &&
