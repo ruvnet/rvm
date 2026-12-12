@@ -82,6 +82,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
     missingHoldoutSlotRanges: [{first: 2, last: 9}],
     trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
     holdoutInputsSha256: "6727317addaf46a8a9142e01915ab5982a9eeb7ec89539a89ab6cbe9c8d88d49",
+    v1TrainingComparator: {selected: "archiveFirst", holdoutDelayMs: 15, savedByMeasuredOrderMs: 0},
     selectedDelayMs: 15, selectedV1ModeledDelayMs: 29, recordedDelayMs: 3, v1ModeledDelayMs: 5
   });
   assert.throws(() => fixedOrderHoldout([early], [early, late]), /follow/);
@@ -457,5 +458,26 @@ test("holdout rejects a first result known before training completed", () => {
       second.elapsedMs = 5.5;
       assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
     }
+  }
+});
+
+test("compare the measured freeze against an order chosen on v1 training costs alone", () => {
+  const training = fixture("boot", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 2;
+  training.receipts[0].evidence.boot.elapsedMs = 12;
+  const holdout = fixture("boot", false, false);
+  const row = holdout.receipts[0];
+  row.id = "audit-2";
+  row.evidence.archive.elapsedMs = 3;
+  row.evidence.boot.elapsedMs = 9;
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const evaluate = () => score([training], [holdout], freezeFixedOrder([training]));
+    assert.equal(evaluate().selected, "archiveFirst");
+    assert.deepEqual(evaluate().v1TrainingComparator,
+      {selected: "bootFirst", holdoutDelayMs: 9, savedByMeasuredOrderMs: 6});
+    row.evidence.boot.elapsedMs = 1;
+    assert.deepEqual(evaluate().v1TrainingComparator,
+      {selected: "bootFirst", holdoutDelayMs: 1, savedByMeasuredOrderMs: -2});
+    row.evidence.boot.elapsedMs = 9;
   }
 });

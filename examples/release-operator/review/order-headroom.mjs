@@ -66,9 +66,12 @@ export function freezeFixedOrder(trainingSnapshots) {
   return freezeTraining(replayHistoryWithReceipts(trainingSnapshots));
 }
 
+function archiveMinusBootDelayMs({archive, boot}) {
+  return (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs);
+}
+
 function freezeTraining(training) {
-  const differences = training.receipts.map(({evidence: {archive, boot}}) =>
-    (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs));
+  const differences = training.receipts.map(row => archiveMinusBootDelayMs(row.evidence));
   const selected = sumPairedDeltas(differences) <= 0 ? "archiveFirst" : "bootFirst";
   return Object.freeze({
     model: "fixed-order-freeze-v1", selected,
@@ -118,6 +121,11 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const latestTrainingCompletion = Math.max(...completionTimes);
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
   const trainingEndSlot = Number(trainingEnd.slice(6));
+  // Use the same training outcomes and tie rule, but choose this comparator
+  // using only the original v1 costs. Both orders are fixed before holdout.
+  const v1Difference = trainingReceipts.reduce((sum, {evidence}) =>
+    sum + v1ReportingDelayMs(evidence, "archive") - v1ReportingDelayMs(evidence, "boot"), 0);
+  const v1Selection = v1Difference <= 0 ? "archiveFirst" : "bootFirst";
   const holdout = replayHistoryWithReceipts(holdoutSnapshots, receipts => {
     if (trainingEndSlot >= Number(receipts[0].id.slice(6)))
       throw Error("Holdout slots must follow all training slots");
@@ -180,6 +188,13 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   }
   bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
+  const v1TrainingComparator = {
+    selected: v1Selection,
+    holdoutDelayMs: comparison.fixedOrderDelayMs[v1Selection],
+    savedByMeasuredOrderMs: selected === v1Selection ? 0 : sumPairedDeltas(
+      holdout.receipts.map(({evidence}) => (v1Selection === "archiveFirst" ? 1 : -1) * archiveMinusBootDelayMs(evidence))
+    )
+  };
   // Removing the largest saving gives the smallest remaining total saving.
   // Use the first chronological receipt on ties. A singleton has no holdout left.
   const omitted = savings.indexOf(Math.max(...savings));
@@ -198,7 +213,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, holdoutCases: comparison.cases,
     ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),
-    selectedDelayMs, selectedV1ModeledDelayMs,
+    selectedDelayMs, selectedV1ModeledDelayMs, v1TrainingComparator,
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs
   };
 }
