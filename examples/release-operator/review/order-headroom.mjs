@@ -57,7 +57,13 @@ function archiveMinusBootDelayMs({archive, boot}) {
 }
 
 function freezeTraining(training) {
-  const differences = training.receipts.map(row => archiveMinusBootDelayMs(row.evidence));
+  // Keep gains and losses separate until compensated summation, including
+  // when both checks fail and their durations have very different magnitudes.
+  const differences = [];
+  for (const {evidence: {archive, boot}} of training.receipts) {
+    if (!boot.ok) differences.push(archive.elapsedMs);
+    if (!archive.ok) differences.push(-boot.elapsedMs);
+  }
   const selected = sumPairedDeltas(differences) <= 0 ? "archiveFirst" : "bootFirst";
   return Object.freeze({
     model: "fixed-order-freeze-v1", selected,

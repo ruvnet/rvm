@@ -574,3 +574,19 @@ test("guest startup alone can disqualify an incomplete holdout from timing recov
     assert.throws(() => score([training], [holdout], frozen), error => error.coverage?.missingBoot === 1);
   }
 });
+
+test("freezing preserves a within-receipt residual after two failure costs cancel", () => {
+  const training = fixture("archive", false, false);
+  const joint = training.receipts[0].evidence;
+  const duration = 2 ** 24;
+  joint.archive.elapsedMs = 2 ** -30;
+  joint.boot.elapsedMs = duration;
+  const later = fixture("boot", true, false).receipts[0];
+  later.id = "audit-2";
+  later.evidence.archive.elapsedMs = duration;
+  training.receipts.push(later);
+  // Archive minus boot is (tiny - duration) + duration, strictly positive.
+  assert.equal(freezeFixedOrder([training]).selected, "bootFirst");
+  joint.archive.elapsedMs = 0;
+  assert.equal(freezeFixedOrder([training]).selected, "archiveFirst");
+});
