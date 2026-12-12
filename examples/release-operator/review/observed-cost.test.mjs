@@ -749,3 +749,23 @@ test("sequential check durations must fit between slot opening and receipt compl
   row.verifiedAt = new Date(start + 59).toISOString();
   assert.equal(replay(snapshot).cases, 1);
 });
+
+test("missing durations share the available receipt interval", () => {
+  const row = receipt("archive", true, true);
+  delete row.evidence.archive.elapsedMs;
+  delete row.evidence.boot.elapsedMs;
+  row.evidence.boot.bootMs = 30;
+  row.verifiedAt = new Date(21600000 + 100).toISOString();
+  function checkUpper(expected) {
+    assert.throws(() => run(row), error => {
+      assert.equal(error.retainedReportingDelayUpperMs, expected);
+      assert.equal(error.timedObservedDelayMs, null);
+      return true;
+    });
+  }
+  checkUpper(101);
+  row.evidence.archive.ok = false;
+  checkUpper(71.5);
+  row.evidence.boot.bootMs = 103;
+  assert.throws(() => run(row), /elapsed time exceeds/);
+});

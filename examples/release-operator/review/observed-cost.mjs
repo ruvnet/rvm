@@ -170,10 +170,13 @@ function replayReceipts(receipts, previousSlot = -1) {
         continue;
       }
     }
+    // A rounded guest startup bounds full boot time even when the full timing is missing.
+    const bootLower = e.boot.elapsedMs ?? Math.max(0, (e.boot.bootMs ?? 0) - 0.5);
+    const archiveLower = e.archive.elapsedMs ?? 0;
     // Both probes run sequentially, including after a failure. Allow the
     // receipt timestamp its millisecond resolution when checking fractional timings.
-    if (slotElapsedMs !== undefined &&
-        (e.archive.elapsedMs ?? 0) + (e.boot.elapsedMs ?? 0) > slotElapsedMs + 1)
+    const intervalUpper = slotElapsedMs === undefined ? Infinity : slotElapsedMs + 1;
+    if (archiveLower + bootLower > intervalUpper)
       throw Error("Recorded diagnostic elapsed time exceeds the audit slot interval");
     if (Object.hasOwn(e, "passed") && e.passed !== (e.archive.ok && e.boot.ok))
       throw Error("Recorded verdict disagrees with diagnostic outcomes");
@@ -186,9 +189,6 @@ function replayReceipts(receipts, previousSlot = -1) {
     byFirstCheck[first].recorded++;
     const modeledDelay = v1ReportingDelayMs(e, first);
     v1ModeledDelayMs += modeledDelay;
-    // A rounded guest startup bounds full boot time even when the full timing is missing.
-    const bootLower = e.boot.elapsedMs ?? Math.max(0, (e.boot.bootMs ?? 0) - 0.5);
-    const archiveLower = e.archive.elapsedMs ?? 0;
     const firstLower = first === "boot" ? bootLower : archiveLower;
     const nextLower = second === "boot" ? bootLower : archiveLower;
     // Even perfect ordering must incur the cheaper of the two reporting delays.
@@ -199,10 +199,10 @@ function replayReceipts(receipts, previousSlot = -1) {
     if (!complete) {
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
-      const firstUpper = e[first].elapsedMs ?? maxDurationMs;
+      const firstUpper = e[first].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - nextLower);
       incompleteReportingDelayLowerMs += firstLower + (e[first].ok ? nextLower : 0);
-      const nextUpper = e[second].elapsedMs ?? maxDurationMs;
-      incompleteReportingDelayUpperMs += firstUpper + (e[first].ok ? nextUpper : 0);
+      const nextUpper = e[second].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - firstLower);
+      incompleteReportingDelayUpperMs += Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
       const secondLower = e[first].ok ? 0 : nextLower;
       if (!e[second].ok && firstUpper > secondLower) {
         // If the first check passed, the failing second check reports earlier by
