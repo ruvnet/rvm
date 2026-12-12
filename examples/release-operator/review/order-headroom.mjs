@@ -125,8 +125,16 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
     const earliestCompletion = row => row.verifiedAt
       ? Date.parse(row.verifiedAt)
       : Number(row.id.slice(6)) * 21600000;
-    if (receipts.some(row => earliestCompletion(row) <= latestTrainingCompletion))
-      throw Error("Holdout completion must follow all recorded training completions");
+    for (const row of receipts) {
+      const gapMs = earliestCompletion(row) - latestTrainingCompletion;
+      if (gapMs <= 0)
+        throw Error("Holdout completion must follow all recorded training completions");
+      // Sequential checks: the first result existed before the second check ran.
+      // Allow the full 1 ms omitted by the holdout's ISO timestamp.
+      const second = row.evidence[row.evidence.order[1]];
+      if (row.verifiedAt && second.elapsedMs >= gapMs + 1)
+        throw Error("Holdout first diagnostic completed before the training cutoff");
+    }
   }, trainingCases, trainingEndSlot);
   const holdoutStart = holdout.receipts[0].id;
   const missingHoldoutSlotRanges = holdout.score.missingSlotRanges ?? [];

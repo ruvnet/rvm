@@ -354,7 +354,7 @@ test("a later slot cannot be a holdout if its result was available before traini
       row.verifiedAt = new Date(cutoff + offset).toISOString();
       assert.throws(() => score([training], [holdout], frozen), /completion/);
     }
-    row.verifiedAt = new Date(cutoff + 1).toISOString();
+    row.verifiedAt = new Date(cutoff + row.evidence.archive.elapsedMs + 1).toISOString();
     assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
   }
 });
@@ -437,4 +437,25 @@ test("joint failure replay retains a paired loss that disappears in rounded tota
   const {bothFailed} = fixedOrderHoldout([training], [holdout, holdout]);
   assert.equal(bothFailed.selectedDelayMs, bothFailed.recordedDelayMs);
   assert.equal(bothFailed.netExtraMs, changed.evidence.archive.elapsedMs - 1);
+});
+
+test("holdout rejects a first result known before training completed", () => {
+  const training = fixture("archive", false, true);
+  const cutoff = 2 * 21600000 + 1000;
+  training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
+  const frozen = freezeFixedOrder([training]);
+  for (const first of ["archive", "boot"]) {
+    const holdout = fixture(first, false, false);
+    const row = holdout.receipts[0];
+    row.id = "audit-2";
+    row.verifiedAt = new Date(cutoff + 5).toISOString();
+    const second = row.evidence[row.evidence.order[1]];
+    for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+      second.elapsedMs = 6;
+      assert.throws(() => score([training], [holdout], frozen), /first diagnostic/);
+      // The completion timestamp omits the submillisecond part.
+      second.elapsedMs = 5.5;
+      assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+    }
+  }
 });
