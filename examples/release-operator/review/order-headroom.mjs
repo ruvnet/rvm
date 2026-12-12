@@ -116,6 +116,16 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   return scoreHoldout(frozen, holdoutSnapshots, training.receipts);
 }
 
+// Omitting the largest saving minimizes what remains. On ties use the first receipt.
+function leaveOneOutSavings(receipts, savings) {
+  if (savings.length < 2) return null;
+  const omitted = savings.indexOf(Math.max(...savings));
+  return {
+    omittedReceipt: receipts[omitted].id,
+    remainingSavedMs: sumPairedDeltas(savings.filter((_, i) => i !== omitted))
+  };
+}
+
 function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const completionTimes = trainingReceipts.filter(row => row.verifiedAt).map(row => Date.parse(row.verifiedAt));
   const latestTrainingCompletion = Math.max(...completionTimes);
@@ -188,20 +198,18 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   }
   bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
+  const v1Savings = holdout.receipts.map(({evidence}) => {
+    if (selected === v1Selection) return 0;
+    const delta = archiveMinusBootDelayMs(evidence);
+    return v1Selection === "archiveFirst" ? delta : -delta;
+  });
   const v1TrainingComparator = {
     selected: v1Selection,
     holdoutDelayMs: comparison.fixedOrderDelayMs[v1Selection],
-    savedByMeasuredOrderMs: selected === v1Selection ? 0 : sumPairedDeltas(
-      holdout.receipts.map(({evidence}) => (v1Selection === "archiveFirst" ? 1 : -1) * archiveMinusBootDelayMs(evidence))
-    )
+    savedByMeasuredOrderMs: sumPairedDeltas(v1Savings),
+    worstLeaveOneOut: leaveOneOutSavings(holdout.receipts, v1Savings)
   };
-  // Removing the largest saving gives the smallest remaining total saving.
-  // Use the first chronological receipt on ties. A singleton has no holdout left.
-  const omitted = savings.indexOf(Math.max(...savings));
-  const worstLeaveOneOut = savings.length > 1 ? {
-    omittedReceipt: holdout.receipts[omitted].id,
-    remainingSavedMs: sumPairedDeltas(savings.filter((_, i) => i !== omitted))
-  } : null;
+  const worstLeaveOneOut = leaveOneOutSavings(holdout.receipts, savings);
   // Signed uniform change to reporting delay per reordered case that makes the
   // pooled replay tie the recorded order. An unchanged case has no such penalty.
   const breakEvenDeltaMsPerReorderedCase = reorderedCases
