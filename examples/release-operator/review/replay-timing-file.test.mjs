@@ -1,0 +1,344 @@
+import {spawnSync} from "node:child_process";
+import {mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {joinTimingFile, joinTimingHistory, replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
+import {freezeFixedOrder, fixedOrderHoldout} from "./order-headroom.mjs";
+
+test("join full durations to exact checkpoint bytes and distinct audit IDs", () => {
+  const receipt = id => ({id, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true, bootMs: 1}}});
+  const receipts = [receipt("audit-1"), receipt("audit-2")];
+  receipts[0].evidence.archive.elapsedMs = 7;
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const pair = (id, archiveElapsedMs) => ({id, archiveElapsedMs, bootElapsedMs: 13});
+  const rows = [pair("audit-2", 3), pair("audit-1", 7)];
+  const timings = {model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows};
+  const run = (pairs, input = bytes) => replayTimingFile(input, JSON.stringify({...timings, rows: pairs}));
+  const score = run(rows);
+  assert.equal(score.observedDelayMs, 10);
+  assert.equal(score.v1ModeledDelayMs, 48);
+  const later = JSON.stringify({schema: 1, receipts: [receipt("audit-2"), receipt("audit-3")]});
+  const laterTimings = {...timings, checkpointSha256: createHash("sha256").update(later).digest("hex"),
+    rows: [pair("audit-2", 3), pair("audit-3", 11)]};
+  const pooled = () => replayTimingHistory([[bytes, JSON.stringify(timings)], [later, JSON.stringify(laterTimings)]]);
+  const history = pooled();
+  assert.equal(history.cases, 3);
+  assert.equal(history.observedDelayMs, 21);
+  assert.equal(history.v1ModeledDelayMs, 72);
+  assert.deepEqual(history.sources.map(s => s.checkpointSha256), [timings.checkpointSha256, laterTimings.checkpointSha256]);
+  laterTimings.rows[0].archiveElapsedMs++;
+  assert.throws(pooled, /Conflicting/);
+  assert.throws(() => run(rows, bytes + "\n"), /digest/);
+  assert.throws(() => run([rows[0], rows[0]]), /pair/);
+  assert.throws(() => run([rows[0]]), /pair/);
+  assert.throws(() => run([rows[0], pair("audit-1", 8)]), /conflicts/);
+  assert.throws(() => run([rows[0], {id: "audit-1", archiveElapsedMs: 7, bootMs: 1}]), /duration/);
+});
+
+test("replay embedded and separately retained timing pairs in the same checkpoint", () => {
+  const receipts = [1, 2].map(slot => ({id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true, bootMs: 1}}}));
+  Object.assign(receipts[0].evidence.archive, {elapsedMs: 7});
+  Object.assign(receipts[0].evidence.boot, {elapsedMs: 13});
+  const row = {id: "audit-2", archiveElapsedMs: 3, bootElapsedMs: 11};
+  function run(rows) {
+    const bytes = JSON.stringify({schema: 1, receipts});
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows});
+    return replayTimingFile(bytes, timings);
+  }
+  const score = run([row]);
+  assert.equal(score.cases, 2);
+  assert.equal(score.observedDelayMs, 10);
+  assert.equal(score.v1ModeledDelayMs, 48);
+  assert.throws(() => run([row, row]), /duplicate/i);
+  assert.throws(() => run([row, {...row, id: "audit-3"}]), /unknown/i);
+  delete receipts[0].evidence.boot.elapsedMs;
+  assert.throws(() => run([row]), error => error.coverage?.missingBoot === 1);
+});
+
+test("combine complementary full durations across a receipt and its bound timing row", () => {
+  const evidence = {order: ["archive", "boot"], archive: {ok: true, elapsedMs: 7}, boot: {ok: true, bootMs: 1}};
+  const checkpoint = JSON.stringify({schema: 1, receipts: [
+    {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0, evidence}
+  ]});
+  const checkpointSha256 = createHash("sha256").update(checkpoint).digest("hex");
+  const run = fields => replayTimingFile(checkpoint, JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256, rows: [{id: "audit-1", ...fields}]}));
+  const score = run({bootElapsedMs: 11});
+  assert.equal(score.observedDelayMs, 18);
+  assert.equal(score.v1ModeledDelayMs, 29);
+  assert.throws(() => run({archiveElapsedMs: 7}), /duration/);
+  assert.throws(() => run({bootElapsedMs: null}), /duration/);
+  assert.throws(() => run({bootElapsedMs: 11, archiveElapsedMs: 8}), /conflicts/);
+});
+
+test("freeze and evaluate separately retained timings with traceable source bytes", () => {
+  function source(id, archiveElapsedMs) {
+    const checkpoint = JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0,
+      evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: false}}}]});
+    const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: sha(checkpoint),
+      rows: [{id, archiveElapsedMs, bootElapsedMs: 3}]});
+    const joined = joinTimingFile(checkpoint, timings);
+    assert.deepEqual(joined.source, {checkpointSha256: sha(checkpoint), timingsSha256: sha(timings)});
+    return joined.checkpoint;
+  }
+  const train = source("audit-1", 7);
+  const freeze = freezeFixedOrder([train]);
+  const holdout = source("audit-2", 11);
+  const result = fixedOrderHoldout([train], [holdout], freeze);
+  assert.equal(result.selected, "bootFirst");
+  assert.equal(result.selectedDelayMs, 3);
+  assert.equal(result.recordedDelayMs, 14);
+  assert.equal(result.v1ModeledDelayMs, 29);
+  assert.throws(() => fixedOrderHoldout([source("audit-1", 8)], [holdout], freeze), /freeze/);
+  assert.throws(() => fixedOrderHoldout([train], [train], freeze), /follow/);
+});
+
+test("direct timing join rejects incomplete receipts before returning inputs", () => {
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true, elapsedMs: 7}, boot: {ok: true, bootMs: 3}}}]});
+  const timings = JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"), rows: []});
+  assert.throws(() => joinTimingFile(checkpoint, timings), error =>
+    error.coverage?.missingBoot === 1 && error.v1ModeledDelayMs === 29);
+});
+
+test("partial recorded timing rows preserve coverage and the v1 comparator", () => {
+  const receipts = [1, 2].map(slot => ({id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true, bootMs: 1}}}));
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const timings = {model: "full-check-elapsed-ms-v1", checkpointSha256: createHash("sha256").update(bytes).digest("hex"),
+    rows: [{id: "audit-1", archiveElapsedMs: 7}, {id: "audit-2", bootElapsedMs: 11}]};
+  assert.throws(() => replayTimingFile(bytes, JSON.stringify(timings)), error => {
+    assert.deepEqual(error.coverage, {total: 2, complete: 0, missingArchive: 1, missingBoot: 1});
+    assert.deepEqual(error.missingTimingIds, {archive: ["audit-2"], boot: ["audit-1"]});
+    assert.equal(error.v1ModeledDelayMs, 58);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
+
+test("combine independent timing files bound to identical checkpoint bytes once", () => {
+  const id = "audit-1";
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["boot", "archive"], archive: {ok: true}, boot: {ok: false}}}]});
+  const pair = fields => [checkpoint, JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"), rows: [{id, ...fields}]})];
+  const archive = pair({archiveElapsedMs: 17}), boot = pair({bootElapsedMs: 9});
+  for (const pairs of [[archive, boot], [boot, archive]]) {
+    const result = replayTimingHistory(pairs);
+    assert.equal(result.cases, 1);
+    assert.equal(result.observedDelayMs, 9);
+    assert.equal(result.v1ModeledDelayMs, 5);
+    assert.equal(new Set(result.sources.map(s => s.timingsSha256)).size, 2);
+  }
+  assert.deepEqual(replayTimingHistory([archive, archive, boot, archive, boot]),
+    replayTimingHistory([archive, boot]));
+  assert.throws(() => replayTimingHistory([archive, [checkpoint + "\n", archive[1]]]), /digest mismatch/);
+  const conflicting = pair({bootElapsedMs: 10});
+  assert.throws(() => replayTimingHistory([archive, boot, [checkpoint, boot[1] + "\n"], conflicting]), error => {
+    assert.match(error.message, /conflicts/);
+    assert.deepEqual(error.timingConflict, {
+      diagnostic: "boot", recordedMs: 9, suppliedMs: 10,
+      recordedSource: {
+        checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+        timingsSha256: createHash("sha256").update(boot[1]).digest("hex"), rowIndex: 0
+      },
+      checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+      timingsSha256: createHash("sha256").update(conflicting[1]).digest("hex"),
+      rowIndex: 0
+    });
+    return true;
+  });
+  assert.throws(() => replayTimingHistory([archive, archive]), e => e.coverage?.missingBoot === 1 && e.sources.length === 1);
+});
+
+test("freeze and replay a later holdout from separate archive and boot timing files", () => {
+  function pairs(id) {
+    const bytes = JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0,
+      evidence: {order: ["boot", "archive"], archive: {ok: false}, boot: {ok: true}}}]});
+    const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+    return [{archiveElapsedMs: 12}, {bootElapsedMs: 3}].map(fields => [bytes,
+      JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows: [{id, ...fields}]})]);
+  }
+  const training = joinTimingHistory(pairs("audit-1"));
+  const frozen = freezeFixedOrder(training.checkpoints);
+  const later = pairs("audit-2");
+  assert.throws(() => joinTimingHistory(later.slice(0, 1)), e => e.coverage?.missingBoot === 1);
+  const holdout = joinTimingHistory(later);
+  const result = fixedOrderHoldout(training.checkpoints, holdout.checkpoints, frozen);
+  assert.equal(result.selected, "archiveFirst");
+  assert.equal(result.holdoutCases, 1);
+  assert.equal(result.selectedDelayMs, 12);
+  assert.equal(result.recordedDelayMs, 15);
+  assert.equal(result.v1ModeledDelayMs, 29);
+  assert.deepEqual(replayTimingHistory(later), {...holdout.score, sources: holdout.sources});
+  assert.throws(() => fixedOrderHoldout(training.checkpoints, training.checkpoints, frozen), /follow/);
+});
+
+test("join split timings for a repeated receipt across rolling snapshots", () => {
+  const receipt = {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["boot", "archive"], archive: {ok: false}, boot: {ok: true}}};
+  const next = {...receipt, id: "audit-2"};
+  const pair = (receipts, rows) => {
+    const bytes = JSON.stringify({schema: 1, receipts});
+    return [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows})];
+  };
+  const archive = pair([receipt], [{id: receipt.id, archiveElapsedMs: 7}]);
+  const rows = [{id: receipt.id, bootElapsedMs: 3}, {id: next.id, archiveElapsedMs: 11, bootElapsedMs: 5}];
+  const later = pair([receipt, next], rows);
+  for (const inputs of [[archive, later], [later, archive]]) {
+    const score = replayTimingHistory(inputs);
+    assert.equal(score.cases, 2);
+    assert.equal(score.observedDelayMs, 26);
+    assert.equal(score.v1ModeledDelayMs, 58);
+  }
+  const changed = {...receipt, evidence: {...receipt.evidence, boot: {ok: false}}};
+  assert.throws(() => replayTimingHistory([archive, pair([changed, next], rows)]), /Conflicting/);
+});
+
+test("a timing join cannot erase a conflict between original snapshots", () => {
+  function source(embedded) {
+    const archive = embedded ? {ok: true, elapsedMs: 7} : {ok: true};
+    const checkpoint = JSON.stringify({schema: 1, receipts: [{
+      id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+      evidence: {order: ["archive", "boot"], archive, boot: {ok: true, elapsedMs: 3}}
+    }]});
+    return [checkpoint, JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+      rows: embedded ? [] : [{id: "audit-1", archiveElapsedMs: 7}]})];
+  }
+  const pairs = [source(false), source(true)];
+  for (const pair of pairs) assert.equal(replayTimingFile(...pair).observedDelayMs, 10);
+  assert.throws(() => replayTimingHistory(pairs), /Conflicting/);
+  assert.throws(() => replayTimingHistory(pairs.toReversed()), /Conflicting/);
+});
+
+test("rolling timing replay stops reading at the first excess unique receipt", () => {
+  function* pairs() {
+    for (let start = 0; start < 361; start += 60) {
+      const receipts = Array.from({length: Math.min(60, 361 - start)}, (_, offset) => ({
+        id: "audit-" + (start + offset), mode: "audit", actualMoneyMovedCents: 0,
+        evidence: {order: ["archive", "boot"], archive: {ok: true, elapsedMs: 7},
+          boot: {ok: true, elapsedMs: 3}}
+      }));
+      const bytes = JSON.stringify({schema: 1, receipts});
+      yield [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1",
+        checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows: []})];
+    }
+    throw Error("Read beyond the trial limit");
+  }
+  assert.throws(() => replayTimingHistory(pairs()), /at most 360 unique receipts/);
+});
+
+test("incomplete replay identifies the exact input bytes in direct and pooled calls", () => {
+  const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true}}}]});
+  const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: sha(checkpoint), rows: []});
+  const pair = [checkpoint, timings];
+  const later = [checkpoint, timings + "\n"];
+  for (const [run, pairs] of [[() => replayTimingFile(...pair), [pair]], [() => replayTimingHistory([pair, later]), [pair, later]]]) {
+    assert.throws(run, error => {
+      assert.equal(error.coverage.complete, 0);
+      assert.equal(error.timedObservedDelayMs, null);
+      assert.equal(error.observedDelayMs, undefined);
+      assert.deepEqual(error.sources, pairs.map(([c, t]) => ({checkpointSha256: sha(c), timingsSha256: sha(t)})));
+      return true;
+    });
+  }
+});
+
+test("a contradictory boot duration stops pooled replay before the next input", () => {
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{
+    id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true, bootMs: 1200}}
+  }]});
+  const timings = JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+    rows: [{id: "audit-1", bootElapsedMs: 100}]});
+  function* pairs() {
+    yield [checkpoint, timings];
+    throw Error("Read another input after an impossible full boot duration");
+  }
+  assert.throws(() => replayTimingHistory(pairs()), /inconsistent with recorded guest startup/);
+});
+
+test("the command reports a conflicting timing row as JSON without producing a score", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-conflict-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{id: "audit-1", mode: "audit",
+    actualMoneyMovedCents: 0, evidence: {order: ["archive", "boot"], archive: {ok: true, elapsedMs: 7},
+      boot: {ok: true}}}]});
+  const checkpointSha256 = createHash("sha256").update(checkpoint).digest("hex");
+  const timing = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256,
+    rows: [{id: "audit-1", archiveElapsedMs: 8}]});
+  const prior = join(dir, "checkpoint.json");
+  const input = join(dir, "timing.json");
+  writeFileSync(prior, checkpoint);
+  writeFileSync(input, timing);
+  const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, prior, input], {encoding: "utf8"});
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.deepEqual(JSON.parse(result.stderr), {error: "conflicting-timing", diagnostic: "archive",
+    recordedMs: 7, suppliedMs: 8, rowIndex: 0, checkpointSha256,
+    timingsSha256: createHash("sha256").update(timing).digest("hex")});
+});
+
+test("both replay commands identify an impossible elapsed interval without scoring it", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-interval-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const receipt = {id: "audit-2", mode: "audit", verifiedAt: new Date(2 * 21600000 + 9).toISOString(),
+    actualMoneyMovedCents: 0, evidence: {order: ["boot", "archive"],
+      archive: {ok: true}, boot: {ok: true, bootMs: 7}}};
+  const checkpoint = join(dir, "checkpoint.json");
+  const timing = join(dir, "timing.json");
+  for (const joined of [false, true]) {
+    if (joined) delete receipt.evidence.archive.elapsedMs;
+    else receipt.evidence.archive.elapsedMs = 4;
+    const bytes = JSON.stringify({schema: 1, receipts: [receipt]});
+    writeFileSync(checkpoint, bytes);
+    const inputSha256 = createHash("sha256").update(bytes).digest("hex");
+    const sidecar = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: inputSha256,
+      rows: [{id: receipt.id, archiveElapsedMs: 4}]});
+    writeFileSync(timing, sidecar);
+    const cli = joined ? "./replay-timing-file.mjs" : "./observed-cost.mjs";
+    const args = [fileURLToPath(new URL(cli, import.meta.url)), checkpoint];
+    if (joined) args.push(timing);
+    const result = spawnSync(process.execPath, args, {encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    const diagnostic = JSON.parse(result.stderr);
+    assert.deepEqual(diagnostic, {error: "invalid-timing-interval", receiptId: "audit-2",
+      archiveLowerMs: 4, bootLowerMs: 6.5, availableUpperMs: 10,
+      ...(joined ? {sources: [{checkpointSha256: inputSha256,
+        timingsSha256: createHash("sha256").update(sidecar).digest("hex")}]} : {inputSha256})});
+  }
+});
+
+test("pooled interval rejection retains both timing sources that establish the contradiction", () => {
+  const bytes = JSON.stringify({schema: 1, receipts: [{id: "audit-2", mode: "audit",
+    verifiedAt: new Date(2 * 21600000 + 9).toISOString(), actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true}}}]});
+  const sha = value => createHash("sha256").update(value).digest("hex");
+  const checkpointSha256 = sha(bytes);
+  const files = [{archiveElapsedMs: 4}, {bootElapsedMs: 7}].map(duration =>
+    JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256,
+      rows: [{id: "audit-2", ...duration}]}));
+  assert.throws(() => replayTimingHistory(files.map(file => [bytes, file])), error => {
+    assert.deepEqual(error.timingInterval, {receiptId: "audit-2", archiveLowerMs: 4,
+      bootLowerMs: 7, availableUpperMs: 10});
+    assert.deepEqual(error.sources, files.map(file => ({checkpointSha256, timingsSha256: sha(file)})));
+    return true;
+  });
+});

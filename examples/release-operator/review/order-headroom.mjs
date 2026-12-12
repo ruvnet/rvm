@@ -1,0 +1,243 @@
+// Sensitivity analysis only. Reordering assumes each check retains its recorded
+// duration and outcome in either position. Only one order was actually observed.
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { maximumFixedDurationSavingMs, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
+
+export function orderHeadroom(checkpoint) {
+  return orderHeadroomHistory([checkpoint]);
+}
+
+export function orderHeadroomHistory(snapshots) {
+  return summarize(replayHistoryWithReceipts(snapshots));
+}
+
+function summarize({ receipts, score }) {
+  const { observedDelayMs, v1ModeledDelayMs, cases } = score;
+  const fixedOrderDelayMs = {archiveFirst: 0, bootFirst: 0};
+  let minimumDelayMs = 0;
+  const savings = [];
+  let failingCases = 0;
+  for (const { evidence } of receipts) {
+    const {archive, boot, order: [first, second]} = evidence;
+    savings.push(maximumFixedDurationSavingMs(evidence[first], evidence[second]));
+    const archiveFirst = archive.elapsedMs + (archive.ok ? boot.elapsedMs : 0);
+    const bootFirst = boot.elapsedMs + (boot.ok ? archive.elapsedMs : 0);
+    fixedOrderDelayMs.archiveFirst += archiveFirst;
+    fixedOrderDelayMs.bootFirst += bootFirst;
+    minimumDelayMs += Math.min(archiveFirst, bootFirst);
+    if (!archive.ok || !boot.ok) failingCases++;
+  }
+  return {
+    model: "fixed-duration-order-headroom-v1", cases, failingCases,
+    observedDelayMs, v1ModeledDelayMs, minimumDelayMs, fixedOrderDelayMs,
+    maximumGainFraction: observedDelayMs > 0 ? sumPairedDeltas(savings) / observedDelayMs : null
+  };
+}
+
+// Bind the inputs used for scoring in canonical slot order after deduplication.
+function inputsSha256(receipts) {
+  const hasCompletionTimes = receipts.some(row => Object.hasOwn(row, "verifiedAt"));
+  const rows = receipts.map(({id, verifiedAt, evidence: {order, archive, boot}}) => {
+    const fields = [id, order[0], archive.ok, archive.elapsedMs, boot.ok, boot.elapsedMs];
+    if (hasCompletionTimes) fields.push(verifiedAt ?? null);
+    return fields;
+  });
+  const version = hasCompletionTimes ? "fixed-order-inputs-v2" : "fixed-order-inputs-v1";
+  return createHash("sha256").update(JSON.stringify([version, rows])).digest("hex");
+}
+
+// Neumaier compensation preserves small residuals when paired gains and losses cancel.
+function sumPairedDeltas(deltas) {
+  let sum = 0;
+  let correction = 0;
+  for (const delta of deltas) {
+    const next = sum + delta;
+    correction += Math.abs(sum) >= Math.abs(delta)
+      ? (sum - next) + delta
+      : (delta - next) + sum;
+    sum = next;
+  }
+  return sum + correction;
+}
+
+// This descriptor can be recorded before any holdout receipts exist.
+export function freezeFixedOrder(trainingSnapshots) {
+  return freezeTraining(replayHistoryWithReceipts(trainingSnapshots));
+}
+
+function archiveMinusBootDelayMs({archive, boot}) {
+  return (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs);
+}
+
+function freezeTraining(training) {
+  const differences = training.receipts.map(row => archiveMinusBootDelayMs(row.evidence));
+  const selected = sumPairedDeltas(differences) <= 0 ? "archiveFirst" : "bootFirst";
+  return Object.freeze({
+    model: "fixed-order-freeze-v1", selected,
+    trainingEnd: training.receipts.at(-1).id, trainingCases: training.receipts.length,
+    trainingInputsSha256: inputsSha256(training.receipts)
+  });
+}
+
+// A rolling checkpoint can retain training rows. Only identical copies may
+// be removed, and only observations after the frozen cutoff can be scored.
+export function rollingFixedOrderHoldout(trainingSnapshots, rollingSnapshots, expectedFreeze) {
+  const training = replayHistoryWithReceipts(trainingSnapshots);
+  const frozen = freezeTraining(training);
+  if (!isDeepStrictEqual(expectedFreeze, frozen))
+    throw Error("Training inputs or order differ from the expected freeze");
+  const byId = new Map(training.receipts.map(row => [row.id, row]));
+  function* laterSnapshots() {
+    let foundLater = false;
+    for (const snapshot of rollingSnapshots) {
+      validateSnapshotForPooling(snapshot);
+      const receipts = snapshot.receipts.filter(row => {
+        if (!byId.has(row.id)) return true;
+        if (!isDeepStrictEqual(byId.get(row.id), row))
+          throw Error("Conflicting copy of training receipt " + row.id);
+        return false;
+      });
+      if (receipts.length) {
+        foundLater = true;
+        yield {schema: snapshot.schema, receipts};
+      }
+    }
+    if (!foundLater) throw Error("Expected a later holdout receipt");
+  }
+  return scoreHoldout(frozen, laterSnapshots(), training.receipts);
+}
+
+export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedFreeze) {
+  const training = replayHistoryWithReceipts(trainingSnapshots);
+  const frozen = freezeTraining(training);
+  if (expectedFreeze !== undefined && !isDeepStrictEqual(expectedFreeze, frozen))
+    throw Error("Training inputs or order differ from the expected freeze");
+  return scoreHoldout(frozen, holdoutSnapshots, training.receipts);
+}
+
+// Omitting the largest saving minimizes what remains. On ties use the first receipt.
+function leaveOneOutSavings(receipts, savings) {
+  if (savings.length < 2) return null;
+  const omitted = savings.indexOf(Math.max(...savings));
+  return {
+    omittedReceipt: receipts[omitted].id,
+    remainingSavedMs: sumPairedDeltas(savings.filter((_, i) => i !== omitted))
+  };
+}
+
+function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
+  // Work relative to the final training slot so epoch-sized numbers do not
+  // discard the fractional milliseconds in measured durations.
+  const trainingEndSlot = Number(frozen.trainingEnd.slice(6));
+  const originMs = trainingEndSlot * 21600000;
+  const completionTimes = trainingReceipts.map(row => {
+    if (row.verifiedAt) return Date.parse(row.verifiedAt) - originMs;
+    // Both sequential checks must finish before the receipt can be used for training.
+    // Slot opening is the earliest possible start.
+    const {archive, boot} = row.evidence;
+    return (Number(row.id.slice(6)) - trainingEndSlot) * 21600000 + archive.elapsedMs + boot.elapsedMs;
+  });
+  const latestTrainingCompletion = Math.max(...completionTimes);
+  const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
+  const trainingOrderEvidence = {archiveFaster: 0, bootFaster: 0, tied: 0};
+  for (const {evidence} of trainingReceipts) {
+    const difference = archiveMinusBootDelayMs(evidence);
+    if (difference < 0) trainingOrderEvidence.archiveFaster++;
+    else if (difference > 0) trainingOrderEvidence.bootFaster++;
+    else trainingOrderEvidence.tied++;
+  }
+  // Use the same training outcomes and tie rule, but choose this comparator
+  // using only the original v1 costs. Both orders are fixed before holdout.
+  const v1Difference = trainingReceipts.reduce((sum, {evidence}) =>
+    sum + v1ReportingDelayMs(evidence, "archive") - v1ReportingDelayMs(evidence, "boot"), 0);
+  const v1Selection = v1Difference <= 0 ? "archiveFirst" : "bootFirst";
+  const holdout = replayHistoryWithReceipts(holdoutSnapshots, receipts => {
+    if (trainingEndSlot >= Number(receipts[0].id.slice(6)))
+      throw Error("Holdout slots must follow all training slots");
+    // Without a completion timestamp, slot opening is the earliest possible completion.
+    const earliestCompletion = row => row.verifiedAt
+      ? Date.parse(row.verifiedAt) - originMs
+      : (Number(row.id.slice(6)) - trainingEndSlot) * 21600000;
+    for (const row of receipts) {
+      const gapMs = earliestCompletion(row) - latestTrainingCompletion;
+      if (gapMs <= 0)
+        throw Error("Holdout completion must follow all recorded training completions");
+      // Sequential checks: the first result existed before the second check ran.
+      // Allow the full 1 ms omitted by the holdout's ISO timestamp.
+      const second = row.evidence[row.evidence.order[1]];
+      if (row.verifiedAt && second.elapsedMs >= gapMs + 1)
+        throw Error("Holdout first diagnostic completed before the training cutoff");
+    }
+  }, trainingCases, trainingEndSlot);
+  const holdoutStart = holdout.receipts[0].id;
+  const missingHoldoutSlotRanges = holdout.score.missingSlotRanges ?? [];
+  const comparison = summarize(holdout);
+  // When both checks fail, the first completed check determines reporting delay.
+  const jointFailureDeltas = [];
+  const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] };
+  const first = selected === "archiveFirst" ? "archive" : "boot";
+  let reorderedCases = 0;
+  let selectedV1ModeledDelayMs = 0;
+  const savings = [];
+  const oppositeTimingPredictions = [];
+  const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
+  for (const { id, evidence } of holdout.receipts) {
+    const selectedV1 = v1ReportingDelayMs(evidence, first);
+    selectedV1ModeledDelayMs += selectedV1;
+    const [recordedFirst, recordedSecond] = evidence.order;
+    let extra = 0;
+    if (recordedFirst !== first) {
+      reorderedCases++;
+      // A successful first check requires waiting for both. Only the time
+      // omitted by an early failure differs between the two reporting delays.
+      extra = (evidence[recordedFirst].ok ? 0 : evidence[recordedSecond].elapsedMs)
+        - (evidence[first].ok ? 0 : evidence[recordedFirst].elapsedMs);
+      const modeledExtra = selectedV1 - v1ReportingDelayMs(evidence, recordedFirst);
+      if (Math.sign(extra) * Math.sign(modeledExtra) < 0) oppositeTimingPredictions.push(id);
+      if (extra > 0) {
+        regressions.cases++;
+        regressions.totalExtraMs += extra;
+        if (extra > regressions.worstExtraMs) {
+          regressions.worstExtraMs = extra;
+          regressions.worstReceipt = id;
+        }
+      }
+    }
+    savings.push(-extra);
+    if (evidence.archive.ok || evidence.boot.ok) continue;
+    jointFailureDeltas.push(extra);
+    if (extra > 0) bothFailed.regressedReceiptIds.push(id);
+    bothFailed.cases++;
+    bothFailed.selectedDelayMs += evidence[first].elapsedMs;
+    bothFailed.recordedDelayMs += evidence[evidence.order[0]].elapsedMs;
+  }
+  bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
+  const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
+  const v1Savings = holdout.receipts.map(({evidence}) => {
+    if (selected === v1Selection) return 0;
+    const delta = archiveMinusBootDelayMs(evidence);
+    return v1Selection === "archiveFirst" ? delta : -delta;
+  });
+  const v1TrainingComparator = {
+    selected: v1Selection,
+    holdoutDelayMs: comparison.fixedOrderDelayMs[v1Selection],
+    savedByMeasuredOrderMs: sumPairedDeltas(v1Savings),
+    worstLeaveOneOut: leaveOneOutSavings(holdout.receipts, v1Savings)
+  };
+  const worstLeaveOneOut = leaveOneOutSavings(holdout.receipts, savings);
+  // Signed uniform change to reporting delay per reordered case that makes the
+  // pooled replay tie the recorded order. An unchanged case has no such penalty.
+  const breakEvenDeltaMsPerReorderedCase = reorderedCases
+    ? sumPairedDeltas(savings) / reorderedCases : null;
+  return {
+    model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
+    reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
+    trainingInputsSha256,
+    holdoutInputsSha256: inputsSha256(holdout.receipts),
+    trainingCases, trainingOrderEvidence, holdoutCases: comparison.cases,
+    ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),
+    selectedDelayMs, selectedV1ModeledDelayMs, v1TrainingComparator,
+    recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs
+  };
+}

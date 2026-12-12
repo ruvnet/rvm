@@ -1,0 +1,795 @@
+import { ReceiptLog } from "@metaharness/harness";
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {receiptWindowCoverage, replay, replayHistory} from "./observed-cost.mjs";
+
+test("a declared audit window exposes absent leading and trailing slots", () => {
+  const rows = [1, 3, 5, 8].map(slot => ({...receipt("boot", true, true), id: "audit-" + slot}));
+  delete rows[1].evidence.archive.elapsedMs;
+  const history = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  assert.deepEqual(receiptWindowCoverage(history, 2, 6), {
+    timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
+    firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
+    byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
+  });
+  assert.throws(() => receiptWindowCoverage(history, 0, 360), /window/);
+  assert.throws(() => replayHistory(history), /paired/);
+});
+test("a window without snapshots reports every slot missing and cannot be scored", () => {
+  assert.deepEqual(receiptWindowCoverage([], 40, 42), {
+    firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
+    byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
+    timingPairs: {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0}
+  });
+  assert.throws(() => replayHistory([]), /at least one retained audit receipt/);
+  assert.throws(() => receiptWindowCoverage([{schema: 1, receipts: []}], 40, 42), /receipt/i);
+  assert.throws(() => receiptWindowCoverage("", 40, 42));
+});
+test("timing coverage follows the executed order across overlapping snapshots", () => {
+  const rows = ["archive", "archive", "boot", "boot"].map((first, slot) =>
+    ({...receipt(first, true, true), id: "audit-" + slot}));
+  rows[1].evidence.archive.elapsedMs = 0;
+  delete rows[2].evidence.boot.elapsedMs;
+  rows[2].evidence.boot.bootMs = 1200;
+  const snapshots = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const result = receiptWindowCoverage(snapshots, 1, 3);
+  assert.deepEqual(result.byFirstCheck, {archive: {recorded: 1, timed: 1}, boot: {recorded: 2, timed: 1}});
+  assert.equal(result.recorded, 3);
+  assert.throws(() => replayHistory(snapshots), error => {
+    assert.deepEqual(error.byFirstCheck, {archive: {recorded: 2, timed: 2}, boot: {recorded: 2, timed: 1}});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
+test("a rolling history can span the full 90 day trial", () => {
+  const rows = Array.from({length: 361}, (_, i) => ({
+    ...receipt("archive", false, true), id: "audit-" + i
+  }));
+  const snapshot = receipts => ({schema: 1, receipts});
+  const history = [];
+  for (let start = 0; start < 360; start += 60)
+    history.push(snapshot(rows.slice(start, Math.min(start + 64, 360))));
+  assert.throws(() => replay(snapshot(rows.slice(0, 65))), /64/);
+  assert.deepEqual(replayHistory(history), {
+    model: "observed-cost-replay-v1", cases: 360,
+    observedDelayMs: 360 * 13.25, v1ModeledDelayMs: 360 * 24
+  });
+  assert.throws(() => replayHistory([...history, snapshot(rows.slice(360))]), /360/);
+  delete rows[359].evidence.boot.elapsedMs;
+  assert.throws(() => replayHistory(history), e => e.coverage?.total === 360 && e.coverage.complete === 359);
+});
+test("overlapping snapshots count identical receipts once and reject conflicts", () => {
+  const a = receipt("archive", true, false);
+  const b = {...receipt("boot", false, true), id: "audit-10"};
+  const c = {...receipt("archive", false, true), id: "audit-11"};
+  const checkpoint = (...receipts) => ({schema: 1, receipts});
+  const left = checkpoint(a, b), right = checkpoint(structuredClone(b), c);
+  assert.deepEqual(replayHistory([right, left]), replay(checkpoint(a, b, c)));
+  assert.throws(() => replayHistory([checkpoint(b, b)]), /sequence/);
+  delete b.evidence.archive.elapsedMs;
+  assert.throws(() => replayHistory([left, right]), /Conflicting/);
+  delete right.receipts[0].evidence.archive.elapsedMs;
+  assert.throws(() => replayHistory([left, right]), error => {
+    assert.deepEqual(error.coverage, {total: 3, complete: 2, missingArchive: 1, missingBoot: 0});
+    return true;
+  });
+});
+test("a recorded overall verdict must agree with the individual diagnostics", () => {
+  for (const archiveOK of [false, true]) {
+    for (const bootOK of [false, true]) {
+      const row = receipt("archive", archiveOK, bootOK);
+      row.evidence.passed = archiveOK && bootOK;
+      assert.equal(run(row).cases, 1);
+      for (const invalid of [!row.evidence.passed, "true", null]) {
+        row.evidence.passed = invalid;
+        assert.throws(() => run(row), /verdict/);
+      }
+    }
+  }
+});
+function receipt(first, archiveOK, bootOK) {
+  return {id:"audit-1",mode:"audit",actualMoneyMovedCents:0,evidence:{
+    order:first==="boot"?["boot","archive"]:["archive","boot"],
+    archive:{ok:archiveOK,elapsedMs:13.25},boot:{ok:bootOK,elapsedMs:45.75}}};
+}
+const run = (...receipts) => replay({schema:1,receipts});
+test("an unsupported receipt version cannot enter a v1 replay through a valid checkpoint", () => {
+  const row = receipt("archive", false, true);
+  const score = run(row);
+  assert.deepEqual(run({...row, version: 1}), score);
+  for (const version of [2, "1", null]) {
+    const snapshot = {schema: 1, receipts: [{...row, version}]};
+    assert.throws(() => replay(snapshot), /receipt version/);
+    assert.throws(() => replayHistory([snapshot]), /receipt version/);
+  }
+});
+test("timing replay rejects receipts that declare a different audit charter", () => {
+  const row = receipt("archive", false, true);
+  const purposeSha256 = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec";
+  assert.deepEqual(run({...row, purposeSha256}), run(row));
+  for (const digest of ["0".repeat(64), null]) {
+    const snapshot = {schema: 1, receipts: [{...row, purposeSha256: digest}]};
+    assert.throws(() => replay(snapshot), /charter/);
+    assert.throws(() => replayHistory([snapshot]), /charter/);
+  }
+});
+test("only canonical string receipt IDs contribute to replay", () => {
+  const row = receipt("archive", true, true);
+  for (const id of [["audit-1"], [["audit-1"]], null, 1, "audit-01", "audit-9007199254740992"]) {
+    assert.throws(() => run({...row, id}), /sequence/);
+  }
+  assert.equal(run({...row, id: "audit-0"}, row).cases, 2);
+});
+test("all eight recorded outcomes reproduce the v1 score alongside measured delay",()=>{
+  for (const first of ["archive","boot"]) for (const a of [false,true]) for(const b of [false,true]) {
+    const row=receipt(first,a,b);
+    const observed = first==="archive" && !a ? 13.25 : first==="boot" && !b ? 45.75 : 59;
+    const model = first==="archive" && !a ? 24 : first==="boot" && !b ? 5 : 29;
+    assert.deepEqual(run(row),{model:"observed-cost-replay-v1",cases:1,observedDelayMs:observed,v1ModeledDelayMs:model});
+  }
+});
+test("partial and duplicate datasets cannot produce a score",()=>{
+  const valid=receipt("archive",false,true);
+  const partial=structuredClone(valid);
+  partial.id="audit-2";delete partial.evidence.boot.elapsedMs;
+  partial.evidence.boot.bootMs=1598;
+  assert.throws(()=>run(valid,partial),/paired/);
+  assert.throws(()=>run(valid,valid),/sequence/);
+  for (const value of [null,-1,Infinity,"2"]) {
+    partial.evidence.boot.elapsedMs=value;
+    assert.throws(()=>run(partial),/paired/);
+  }
+});
+test("incomplete history reports timing coverage across all rows without publishing a partial score", () => {
+  const rows = Array.from({length: 4}, (_, i) => ({
+    ...receipt("boot", true, true), id: "audit-" + i
+  }));
+  delete rows[1].evidence.archive.elapsedMs;
+  delete rows[2].evidence.boot.elapsedMs;
+  delete rows[3].evidence.archive.elapsedMs;
+  delete rows[3].evidence.boot.elapsedMs;
+  assert.throws(() => run(...rows), error => {
+    assert.deepEqual(error.coverage, {total: 4, complete: 1, missingArchive: 2, missingBoot: 2});
+    return true;
+  });
+  rows[3].evidence.boot.elapsedMs = -1;
+  assert.throws(() => run(...rows), error => error.coverage === undefined && /paired/.test(error.message));
+});
+
+test("incomplete timing coverage identifies which outcomes could benefit from reordering", () => {
+  const rows = [];
+  for (const first of ["archive", "boot"]) {
+    for (const archiveOK of [false, true]) {
+      for (const bootOK of [false, true]) {
+        const row = receipt(first, archiveOK, bootOK);
+        row.id = "audit-" + rows.length;
+        delete row.evidence.archive.elapsedMs;
+        rows.push(row);
+      }
+    }
+  }
+  const bootFirst = receipt("boot", false, true);
+  bootFirst.id = "audit-8";
+  rows.push(bootFirst);
+  const snapshots = [rows.slice(0, 5), rows.slice(3)].map(receipts => ({schema: 1, receipts}));
+  assert.throws(() => replayHistory(snapshots), error => {
+    assert.deepEqual(error.outcomes, {
+      bothPassed: 2, onlyFirstFailed: 2, onlySecondFailed: 3, bothFailed: 2
+    });
+    assert.equal(error.coverage.total, 9);
+    assert.equal(error.coverage.complete, 1);
+    // Archive first: 2 * 24 + 2 * 29. Boot first: 2 * 5 + 3 * 29.
+    assert.equal(error.v1ModeledDelayMs, 203);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
+
+test("gaps in retained slots are separate from missing check durations", () => {
+  const row = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const snapshot = (...receipts) => ({schema: 1, receipts});
+  const first = snapshot(row(10), row(13));
+  const last = snapshot(row(12), row(13), row(Number.MAX_SAFE_INTEGER));
+  const gaps = [{first: 11, last: 11}, {first: 14, last: Number.MAX_SAFE_INTEGER - 1}];
+  const score = replayHistory([last, first]);
+  assert.equal(score.cases, 4);
+  assert.deepEqual(score.missingSlotRanges, gaps);
+  delete first.receipts[0].evidence.boot.elapsedMs;
+  assert.throws(() => replayHistory([first, last]), error => {
+    assert.deepEqual(error.missingSlotRanges, gaps);
+    assert.equal(error.coverage.total, 4);
+    assert.equal(error.coverage.missingBoot, 1);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
+
+test("identical timing totals can conceal opposite coverage of failed checks", () => {
+  for (const timedFailure of [false, true]) {
+    const healthy = receipt("archive", true, true);
+    const failed = {...receipt("boot", false, false), id: "audit-2"};
+    delete (timedFailure ? healthy : failed).evidence.archive.elapsedMs;
+    healthy.id = "audit-1";
+    const snapshot = {schema: 1, receipts: [healthy, failed]};
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.coverage.complete, 1);
+      assert.equal(error.outcomes.bothFailed, 1);
+      assert.deepEqual(error.timedOutcomes, {bothPassed: Number(!timedFailure),
+        onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: Number(timedFailure)});
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+});
+
+test("prioritize missing timing pairs where swapping could report a failure earlier", () => {
+  for (const first of ["archive", "boot"]) {
+    const rows = [[true,true], [false,true], [true,false], [false,false], [true,false], [false,false]]
+      .map(([firstOK, secondOK], i) => {
+        const r = receipt(first, true, true);
+        r.id = "audit-" + i;
+        const [a, b] = r.evidence.order;
+        r.evidence[a].ok = firstOK;
+        r.evidence[b].ok = secondOK;
+        delete r.evidence[b].elapsedMs;
+        return r;
+      });
+    rows[4].evidence[first].elapsedMs = 0;
+    delete rows[5].evidence[first].elapsedMs;
+    rows[5].evidence[rows[5].evidence.order[1]].elapsedMs = 86400000;
+    assert.throws(() => run(...rows), error => {
+      assert.deepEqual(error.timingPriorityIds, ["audit-2", "audit-3"]);
+      assert.equal(error.coverage.complete, 0);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+});
+
+test("a relabeled audit cannot reuse timing evidence from another review run", () => {
+  const original = receipt("archive", true, false);
+  original.evidence.review = {steps: original.evidence.order.map(step => ({step, agent: "rGi", runId: original.id, verdict: "pass"}))};
+  const copy = structuredClone(original);
+  copy.id = "audit-2";
+  const snapshot = receipts => ({schema: 1, receipts});
+  assert.equal(run(original).cases, 1);
+  assert.throws(() => run(original, copy), /review run/);
+  copy.evidence.review.steps[0].runId = copy.id;
+  assert.throws(() => replayHistory([snapshot([original]), snapshot([copy])]), /review run/);
+});
+
+test("only admitted diagnostic steps contribute reviewed timing evidence", () => {
+  const row = receipt("boot", true, false);
+  const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+  steps.push({step: "admit-reorder", agent: "autogenous-wasm", runId: row.id, verdict: "pass"});
+  row.evidence.review = {steps};
+  assert.equal(run(row).observedDelayMs, row.evidence.boot.elapsedMs);
+  for (const step of steps) {
+    step.verdict = "deny";
+    assert.throws(() => run(row), /review verdict/);
+    delete step.verdict;
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /review verdict/);
+    step.verdict = "pass";
+  }
+});
+
+test("a reviewed boot-first plan requires the pinned reorder admission", () => {
+  const row = receipt("boot", true, false);
+  const diagnostics = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+  const admission = {step: "admit-reorder", agent: "autogenous-wasm", runId: row.id, verdict: "pass"};
+  row.evidence.review = {steps: [...diagnostics, admission]};
+  assert.equal(run(row).observedDelayMs, row.evidence.boot.elapsedMs);
+  for (const tail of [[], [admission, admission], [{...admission, agent: "rGi"}],
+      [{...admission, step: "boot"}], [{...admission, runId: "audit-2"}], [{...admission, verdict: "gated"}]]) {
+    row.evidence.review.steps = [...diagnostics, ...tail];
+    assert.throws(() => run(row), /review/);
+  }
+});
+
+test("reviewed durations require an rGi decision for each diagnostic", () => {
+  for (const first of ["archive", "boot"]) {
+    const row = receipt(first, true, false);
+    const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+    if (first === "boot") steps.push({step: "admit-reorder", agent: "autogenous-wasm", runId: row.id, verdict: "pass"});
+    row.evidence.review = {steps};
+    assert.equal(run(row).cases, 1);
+    for (const diagnostic of steps.slice(0, 2)) {
+      diagnostic.agent = "autogenous-wasm";
+      assert.throws(() => run(row), /diagnostic review agent/i);
+      delete diagnostic.agent;
+      assert.throws(() => run(row), /diagnostic review agent/i);
+      diagnostic.agent = "rGi";
+    }
+  }
+});
+
+test("a recorded plan digest must bind the order used for timing replay", () => {
+  const hashes = {
+    archive: "f4cf451de17290f09f9fe0a8617ea0c958110ab775a196c2530cb8cc1c26023f",
+    boot: "2649cf698659f8584c3d7e08d8bd6bafcc576958aef2adb8464d0ca44d96856d"
+  };
+  for (const first of ["boot", "archive"]) {
+    const row = receipt(first, true, false);
+    const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+    if (first === "boot") steps.push({step: "admit-reorder", agent: "autogenous-wasm", runId: row.id, verdict: "pass"});
+    row.evidence.review = {steps, planHash: hashes[first]};
+    assert.equal(run(row).cases, 1);
+    row.evidence.review.planHash = hashes[row.evidence.order[1]];
+    assert.throws(() => run(row), /plan digest/);
+  }
+});
+
+test("reviewed timing pairs reject a substituted recorded policy digest", () => {
+  const row = receipt("archive", true, false);
+  const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+  row.evidence.review = {steps, policyDigest: "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5"};
+  assert.equal(run(row).cases, 1);
+  row.evidence.review.policyDigest = "0".repeat(64);
+  assert.throws(() => run(row), /policy digest/i);
+});
+
+test("window timing coverage identifies which full duration completes each partial pair", () => {
+  const rows = [1, 2, 3, 4, 5].map(slot =>
+    ({...receipt("archive", true, true), id: "audit-" + slot}));
+  delete rows[0].evidence.boot.elapsedMs;
+  delete rows[1].evidence.archive.elapsedMs;
+  rows[1].evidence.boot.elapsedMs = 0;
+  delete rows[2].evidence.archive.elapsedMs;
+  delete rows[2].evidence.boot.elapsedMs;
+  rows[2].evidence.boot.bootMs = 10;
+  const snapshots = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const coverage = receiptWindowCoverage(snapshots, 1, 4);
+  assert.deepEqual(coverage.timingPairs, {both: 1, archiveOnly: 1, bootOnly: 1, neither: 1});
+});
+
+test("CLI stops opening checkpoints at the first excess unique receipt", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-limit-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const paths = [];
+  for (let start = 0; start < 361; start += 64) {
+    const receipts = Array.from({length: Math.min(64, 361 - start)}, (_, i) =>
+      ({...receipt("archive", true, true), id: "audit-" + (start + i)}));
+    const path = join(dir, String(start));
+    writeFileSync(path, JSON.stringify({schema: 1, receipts}));
+    paths.push(path);
+  }
+  const cli = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, ...paths, join(dir, "absent")], {encoding: "utf8"});
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /at most 360 unique receipts/);
+});
+
+test("an explicit diagnostic failure category must match the check and its outcome", () => {
+  const errors = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
+  for (const check of ["archive", "boot"]) {
+    const row = receipt("archive", true, true);
+    row.evidence[check].error = errors[check];
+    assert.throws(() => run(row), /failure category/);
+    row.evidence[check].ok = false;
+    assert.equal(run(row).cases, 1);
+    row.evidence[check].error = errors[check === "archive" ? "boot" : "archive"];
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /failure category/);
+  }
+});
+
+test("full boot time must contain the rounded guest startup interval", () => {
+  const row = receipt("boot", true, true);
+  row.evidence.boot.bootMs = 2341;
+  row.evidence.boot.elapsedMs = 250;
+  assert.throws(() => run(row), /guest startup/);
+  row.evidence.boot.elapsedMs = 2340.49;
+  assert.throws(() => run(row), /guest startup/);
+  row.evidence.boot.elapsedMs = 2340.5;
+  assert.equal(run(row).cases, 1);
+  delete row.evidence.boot.elapsedMs;
+  assert.throws(() => run(row), e => e.coverage?.missingBoot === 1);
+});
+
+test("declared checkpoint metadata detects lost receipts before scoring or pooling", () => {
+  const row = receipt("archive", true, true);
+  const checkpoint = {schema: 1, generation: 1, lastSlot: 1, receipts: [row]};
+  assert.deepEqual(replay(checkpoint), run(row));
+  for (const patch of [{generation: 2}, {lastSlot: 2}, {generation: "1"}, {lastSlot: "1"}]) {
+    const incomplete = {...checkpoint, ...patch};
+    assert.throws(() => replay(incomplete), /checkpoint history/);
+    assert.throws(() => replayHistory([checkpoint, incomplete]), /checkpoint history/);
+  }
+  const retained = Array.from({length: 64}, (_, i) => ({...row, id: "audit-" + (i + 7)}));
+  assert.equal(replay({...checkpoint, generation: 68, lastSlot: 70, receipts: retained}).cases, 64);
+});
+
+test("successful archive timings belong to the pinned fixture when identity is supplied", () => {
+  const row = receipt("archive", true, true);
+  const original = run(row);
+  Object.assign(row.evidence.archive, {
+    sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382",
+    bytes: 4459466,
+    runtime: "rust-wasmi-wasip1"
+  });
+  assert.deepEqual(run(row), original);
+  for (const patch of [{sha256: "0".repeat(64)}, {bytes: 4459465}, {runtime: "other"}]) {
+    const changed = structuredClone(row);
+    Object.assign(changed.evidence.archive, patch);
+    assert.throws(() => run(changed), /archive fixture/);
+    delete changed.evidence.boot.elapsedMs;
+    assert.throws(() => replayHistory([{schema: 1, receipts: [changed]}]), /archive fixture/);
+  }
+});
+
+test("successful boot timings with a declared guest version require Debian 13", () => {
+  const row = receipt("boot", true, true);
+  const expected = run(row);
+  for (const version of ["13", "13.7", "13.7.1"]) {
+    row.evidence.boot.debianVersion = version;
+    assert.deepEqual(run(row), expected);
+  }
+  for (const version of ["12.9", "130", "13.x", 13, null]) {
+    row.evidence.boot.debianVersion = version;
+    assert.throws(() => run(row), /Debian version/);
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /Debian version/);
+  }
+});
+
+test("missing full boot timing distinguishes recoverable coverage from impossible startup data", () => {
+  const row = receipt("archive", true, true);
+  delete row.evidence.boot.elapsedMs;
+  for (const invalid of [-1, null, "2341", 1.5, 86400001]) {
+    row.evidence.boot.bootMs = invalid;
+    assert.throws(() => run(row), /guest startup/);
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /guest startup/);
+  }
+  row.evidence.boot.bootMs = 2341;
+  assert.throws(() => run(row), error => error.coverage?.missingBoot === 1);
+});
+
+test("paired timing coverage identifies which v1 costs the timed receipts represent", () => {
+  for (const timedFirst of ["archive", "boot"]) {
+    const rows = ["archive", "boot"].map((first, i) => {
+      const row = {...receipt(first, false, false), id: "audit-" + i};
+      if (first !== timedFirst) delete row.evidence.archive.elapsedMs;
+      return row;
+    });
+    const snapshot = {schema: 1, receipts: rows};
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.coverage.complete, 1);
+      assert.equal(error.timedOutcomes.bothFailed, 1);
+      assert.equal(error.v1ModeledDelayMs, 29);
+      assert.equal(error.timedV1ModeledDelayMs, timedFirst === "archive" ? 24 : 5);
+      assert.equal(error.timedObservedDelayMs, timedFirst === "archive" ? 13.25 : 45.75);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+});
+
+test("rounded guest startup bounds which missing boot timings could change failure order", () => {
+  const rows = [9, 9.5, 9.75, 1].map((archiveMs, i) => {
+    const row = receipt("archive", i === 3, false);
+    row.id = "audit-" + i;
+    row.evidence.archive.elapsedMs = archiveMs;
+    row.evidence.boot.bootMs = 10;
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  assert.throws(() => run(...rows), error => {
+    assert.deepEqual(error.timingPriorityIds, ["audit-2", "audit-3"]);
+    assert.equal(error.coverage.missingBoot, 4);
+    assert.equal(error.incompleteFixedDurationSavingsUpperMs, 1.25);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
+
+test("replay checks the recorded review chain before using paired timings", () => {
+  const row = receipt("archive", true, true);
+  function review(bootCapability, bootAllowed = true, costUsd = 0, model = "deterministic") {
+    const log = new ReceiptLog();
+    for (const step of row.evidence.order) {
+      const input = {capability: step === "boot" ? bootCapability : "release.archive",
+        allowedCapabilities: ["release.archive", "release.boot"], spentMicros: 0, reservedMicros: 0,
+        requestedMicros: 0, budgetMicros: 0, confidence: 1, minConfidence: 1, stopped: false};
+      const allowed = step !== "boot" || bootAllowed;
+      log.append({runId: row.id, step, agent: "rGi", model, costUsd,
+        latencyMs: 1, input, output: {allowed, reason: allowed ? "allowed" : "capability_denied"}, verdict: "pass"});
+    }
+    return {version: 1, policyDigest: "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
+      planHash: createHash("sha256").update(JSON.stringify(row.evidence.order)).digest("hex"),
+      steps: log.entries()};
+  }
+  row.evidence.review = review("release.archive");
+  assert.throws(() => run(row), /diagnostic review input/);
+  row.evidence.review = review("release.boot", false);
+  assert.throws(() => run(row), /diagnostic review output/);
+  row.evidence.review = review("release.boot", true, 0, "other-model");
+  assert.throws(() => run(row), /review model/);
+  assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /review model/);
+  row.evidence.review = review("release.boot", true, 0.01);
+  assert.throws(() => run(row), /review cost/);
+  assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /review cost/);
+  row.evidence.review = review("release.boot");
+  assert.equal(run(row).cases, 1);
+  for (const [field, error] of [["policyDigest", /policy digest/], ["planHash", /plan digest/]]) {
+    const complete = row.evidence.review;
+    row.evidence.review = {...complete};
+    delete row.evidence.review[field];
+    assert.throws(() => run(row), error);
+    row.evidence.review = complete;
+  }
+  // Two sequential 1 ms reviews finish before either diagnostic starts.
+  row.verifiedAt = new Date(21600000 + 59).toISOString();
+  assert.throws(() => run(row), error => error.timingInterval?.availableUpperMs === 58);
+  row.verifiedAt = new Date(21600000 + 61).toISOString();
+  assert.equal(run(row).observedDelayMs, 59);
+  const steps = row.evidence.review.steps;
+  steps[1].inputHash = "0".repeat(64);
+  assert.throws(() => run(row), /chain broken/);
+  for (const step of steps) {
+    delete step.prevHash;
+    delete step.thisHash;
+  }
+  assert.throws(() => run(row), /chain broken/);
+});
+
+test("only unversioned reviews can use the legacy step format", () => {
+  const row = receipt("archive", true, true);
+  const steps = row.evidence.order.map(step => ({step, agent: "rGi", runId: row.id, verdict: "pass"}));
+  row.evidence.review = {steps};
+  assert.equal(run(row).cases, 1);
+  for (const version of [2, "1", null]) {
+    row.evidence.review.version = version;
+    assert.throws(() => run(row), /Unsupported diagnostic review version/);
+  }
+});
+
+test("mixed timing coverage bounds savings across every retained receipt", () => {
+  const timed = receipt("boot", false, false); // Swapping saves 45.75 - 13.25.
+  const missing = receipt("archive", false, false);
+  missing.id = "audit-2";
+  missing.evidence.archive.elapsedMs = 10;
+  missing.evidence.boot.bootMs = 9;
+  delete missing.evidence.boot.elapsedMs;
+  const snapshot = {schema: 1, receipts: [timed, missing]};
+  assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+    assert.equal(error.incompleteFixedDurationSavingsUpperMs, 1.5);
+    assert.equal(error.retainedFixedDurationSavingsUpperMs, 34);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
+
+test("a timed audit from a different provider cannot enter the scheduling replay", () => {
+  const row = receipt("boot", true, false);
+  assert.deepEqual(run({...row, provider: "internal"}), run(row));
+  for (const provider of ["external", null]) {
+    const snapshot = {schema: 1, receipts: [{...row, provider}]};
+    assert.throws(() => replay(snapshot), /audit provider/);
+    assert.throws(() => replayHistory([snapshot]), /audit provider/);
+  }
+});
+
+test("incomplete replay bounds reporting delay using only checks reached before reporting", () => {
+  for (const first of ["archive", "boot"]) for (const firstOK of [true, false]) {
+    const row = receipt(first, true, true);
+    row.evidence[first].ok = firstOK;
+    row.evidence.boot.bootMs = 10;
+    delete row.evidence.boot.elapsedMs;
+    const timed = {...receipt("boot", false, false), id: "audit-2"};
+    const checkpoint = {schema: 1, receipts: [row, timed]};
+    const firstLower = first === "archive" ? 13.25 : 9.5;
+    const secondLower = first === "archive" ? 9.5 : 13.25;
+    assert.throws(() => replayHistory([checkpoint, checkpoint]), error => {
+      assert.equal(error.retainedReportingDelayLowerMs, 45.75 + firstLower + (firstOK ? secondLower : 0));
+      // A missing second duration adds no uncertainty after a recorded first failure.
+      const archiveUpper = 13.25, bootUpper = 86400000;
+      const expectedUpper = firstOK ? archiveUpper + bootUpper : (first === "archive" ? archiveUpper : bootUpper);
+      assert.equal(error.retainedReportingDelayUpperMs, 45.75 + expectedUpper);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+});
+
+test("partial timing bounds enclose both endpoint completions for every outcome and order", () => {
+  for (const first of ["archive", "boot"]) for (const missing of ["archive", "boot"]) {
+    for (const archiveOK of [true, false]) for (const bootOK of [true, false]) {
+      const row = receipt(first, archiveOK, bootOK);
+      row.evidence.boot.bootMs = 10;
+      delete row.evidence[missing].elapsedMs;
+      const second = row.evidence.order[1];
+      const savings = [missing === "boot" ? 9.5 : 0, 86400000].map(duration => {
+        const e = structuredClone(row.evidence);
+        e[missing].elapsedMs = duration;
+        const delay = (a, b) => e[a].elapsedMs + (e[a].ok ? e[b].elapsedMs : 0);
+        return Math.max(0, delay(first, second) - delay(second, first));
+      });
+      assert.throws(() => run(row), error => {
+        assert.equal(error.retainedFixedDurationSavingsLowerMs, Math.min(...savings));
+        assert.equal(error.retainedFixedDurationSavingsUpperMs, Math.max(...savings));
+        assert.equal(error.observedDelayMs, undefined);
+        return true;
+      });
+    }
+  }
+});
+
+test("recovering the widest timing interval removes the most savings uncertainty", () => {
+  const fixed = receipt("archive", true, false);
+  fixed.evidence.archive.elapsedMs = 100;
+  delete fixed.evidence.boot.elapsedMs; // The saving is exactly 100 ms.
+  const uncertain = receipt("archive", false, false);
+  uncertain.id = "audit-2";
+  uncertain.evidence.archive.elapsedMs = 12;
+  delete uncertain.evidence.boot.elapsedMs;
+  uncertain.evidence.boot.bootMs = 5; // The saving is between 0 and 7.5 ms.
+  const tied = {...structuredClone(uncertain), id: "audit-3"};
+  const snapshot = {schema: 1, receipts: [fixed, uncertain, tied]};
+  assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+    assert.deepEqual(error.widestSavingsInterval, {id: "audit-2", widthMs: 7.5});
+    return true;
+  });
+  assert.throws(() => run(fixed), error => error.widestSavingsInterval === null);
+});
+
+test("delivered audits cannot enter timing replay after their review is removed or downgraded", () => {
+  for (const status of ["baseline", "canary", "active"]) {
+    const row = receipt("archive", true, true);
+    row.evidence.delivery = {status, digest: "a".repeat(64)};
+    const snapshot = {schema: 1, receipts: [row]};
+    for (const review of [undefined, {steps: row.evidence.order.map(step =>
+      ({step, agent: "rGi", runId: row.id, verdict: "pass"}))}]) {
+      if (review) row.evidence.review = review;
+      assert.throws(() => replay(snapshot), /delivery requires version 1 review/);
+      assert.throws(() => replayHistory([snapshot]), /delivery requires version 1 review/);
+    }
+  }
+});
+
+test("partial archive identity cannot qualify timing evidence for the pinned fixture", () => {
+  const identity = {
+    sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382",
+    bytes: 4459466, runtime: "rust-wasmi-wasip1"
+  };
+  for (const missing of Object.keys(identity)) {
+    const row = receipt("archive", true, true);
+    Object.assign(row.evidence.archive, identity);
+    delete row.evidence.archive[missing];
+    assert.throws(() => run(row), /archive fixture/);
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /archive fixture/);
+  }
+});
+
+test("a recorded completion cannot supply timing evidence before its audit slot opens", () => {
+  const row = receipt("archive", true, true);
+  const checkpoint = {schema: 1, receipts: [row]};
+  const start = Number(row.id.slice(6)) * 21600000;
+  const expected = replay(checkpoint);
+  for (const time of [start + 59, start + 21600000]) {
+    row.verifiedAt = new Date(time).toISOString();
+    assert.deepEqual(replay(checkpoint), expected);
+  }
+  for (const verifiedAt of [new Date(start - 1).toISOString(), "invalid", null]) {
+    row.verifiedAt = verifiedAt;
+    assert.throws(() => replay(checkpoint), /completion time/);
+    assert.throws(() => replayHistory([checkpoint]), /completion time/);
+  }
+});
+
+test("a successful v1 internal archive probe must identify the measured archive", () => {
+  const row = {...receipt("archive", true, true), version: 1, provider: "internal"};
+  row.evidence.boot.debianVersion = "13.7";
+  const snapshot = {schema: 1, receipts: [row]};
+  assert.throws(() => replay(snapshot), /archive fixture/);
+  assert.throws(() => replayHistory([snapshot, snapshot]), /archive fixture/);
+  Object.assign(row.evidence.archive, {
+    bytes: 4459466, runtime: "rust-wasmi-wasip1",
+    sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
+  });
+  assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
+});
+
+test("a successful internal v1 boot must identify the measured Debian release", () => {
+  const row = {...receipt("boot", false, true), version: 1, provider: "internal"};
+  row.evidence.archive.error = "Archive verification failed";
+  const snapshot = {schema: 1, receipts: [row]};
+  assert.throws(() => replay(snapshot), /Debian version/);
+  assert.throws(() => replayHistory([snapshot, snapshot]), /Debian version/);
+  row.evidence.boot.debianVersion = "13.7";
+  assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
+  delete row.evidence.boot.debianVersion;
+  row.evidence.boot.ok = false;
+  row.evidence.boot.error = "Guest boot verification failed";
+  assert.equal(replay(snapshot).cases, 1);
+});
+
+test("failed internal v1 probes require their recorded failure category", () => {
+  const row = {...receipt("archive", false, false), version: 1, provider: "internal"};
+  const snapshot = {schema: 1, receipts: [row]};
+  const errors = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
+  for (const check of Object.keys(errors)) row.evidence[check].error = errors[check];
+  for (const check of Object.keys(errors)) {
+    delete row.evidence[check].error;
+    assert.throws(() => replay(snapshot), /failure category/);
+    assert.throws(() => replayHistory([snapshot, snapshot]), /failure category/);
+    row.evidence[check].error = errors[check];
+  }
+  assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
+});
+
+test("incomplete pairs bound relative savings without publishing a timing score", () => {
+  const row = receipt("archive", true, true);
+  delete row.evidence.boot.elapsedMs;
+  function checkBound(expected) {
+    assert.throws(() => run(row), error => {
+      assert.equal(error.retainedFixedDurationGainUpperFraction, expected);
+      assert.equal(error.timedObservedDelayMs, null);
+      return true;
+    });
+  }
+  checkBound(0);
+  row.evidence.boot.ok = false;
+  row.evidence.boot.bootMs = 40;
+  checkBound(13.25 / (13.25 + 39.5));
+  delete row.evidence.archive.elapsedMs;
+  checkBound(86400000 / (86400000 + 39.5));
+  row.evidence.boot.elapsedMs = 86400000;
+  checkBound(0.5);
+  delete row.evidence.boot.elapsedMs;
+  delete row.evidence.boot.bootMs;
+  checkBound(null);
+});
+
+test("sequential check durations must fit between slot opening and receipt completion", () => {
+  const row = receipt("archive", false, true);
+  const start = Number(row.id.slice(6)) * 21600000;
+  row.verifiedAt = new Date(start + 40).toISOString();
+  const snapshot = {schema: 1, receipts: [row]};
+  assert.throws(() => replay(snapshot), /elapsed time exceeds/);
+  assert.throws(() => replayHistory([snapshot, snapshot]), /elapsed time exceeds/);
+  row.verifiedAt = new Date(start + 59).toISOString();
+  assert.equal(replay(snapshot).cases, 1);
+});
+
+test("missing durations share the available receipt interval", () => {
+  const row = receipt("archive", true, true);
+  delete row.evidence.archive.elapsedMs;
+  delete row.evidence.boot.elapsedMs;
+  row.evidence.boot.bootMs = 30;
+  row.verifiedAt = new Date(21600000 + 100).toISOString();
+  function checkUpper(expected) {
+    assert.throws(() => run(row), error => {
+      assert.equal(error.retainedReportingDelayUpperMs, expected);
+      assert.equal(error.timedObservedDelayMs, null);
+      return true;
+    });
+  }
+  checkUpper(101);
+  row.evidence.archive.ok = false;
+  checkUpper(71.5);
+  row.evidence.boot.bootMs = 103;
+  assert.throws(() => run(row), /elapsed time exceeds/);
+});
+
+test("rank missing pairs by reporting delay uncertainty even when every check passed", () => {
+  const rows = [40, 100, 100].map((ms, i) => {
+    const row = receipt("archive", true, true);
+    row.id = "audit-" + (i + 1);
+    row.verifiedAt = new Date((i + 1) * 21600000 + ms).toISOString();
+    delete row.evidence.archive.elapsedMs;
+    row.evidence.boot.elapsedMs = 20;
+    return row;
+  });
+  const snapshot = {schema: 1, receipts: rows};
+  assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+    assert.equal(error.widestSavingsInterval, null);
+    assert.deepEqual(error.widestReportingDelayInterval, {id: "audit-2", widthMs: 81});
+    return true;
+  });
+  rows[1].evidence.archive.elapsedMs = 50;
+  assert.throws(() => replay(snapshot), error => error.widestReportingDelayInterval.id === "audit-3");
+});

@@ -1,0 +1,558 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { rollingFixedOrderHoldout, fixedOrderHoldout, freezeFixedOrder, orderHeadroom, orderHeadroomHistory } from "./order-headroom.mjs";
+
+function fixture(first, archiveOK, bootOK) {
+  const order = first === "archive" ? ["archive", "boot"] : ["boot", "archive"];
+  const evidence = { order, archive: {ok: archiveOK, elapsedMs: 12}, boot: {ok: bootOK, elapsedMs: 3} };
+  return {schema: 1, receipts: [{id: "audit-1", mode: "audit", actualMoneyMovedCents: 0, evidence}]};
+}
+
+test("the bound equals exhaustive two-order replay for every outcome", () => {
+  for (const a of [true, false]) for (const b of [true, false]) {
+    const archiveFirst = 12 + (a ? 3 : 0);
+    const bootFirst = 3 + (b ? 12 : 0);
+    for (const first of ["archive", "boot"]) {
+      const result = orderHeadroom(fixture(first, a, b));
+      assert.equal(result.observedDelayMs, first === "archive" ? archiveFirst : bootFirst);
+      assert.deepEqual(result.fixedOrderDelayMs, {archiveFirst, bootFirst});
+      assert.equal(result.minimumDelayMs, Math.min(archiveFirst, bootFirst));
+      assert.equal(result.failingCases, Number(!a || !b));
+      assert.equal(result.maximumGainFraction,
+        (result.observedDelayMs - Math.min(archiveFirst, bootFirst)) / result.observedDelayMs);
+    }
+  }
+});
+
+test("gain is pooled across receipts and undefined for zero total delay", () => {
+  const data = fixture("archive", false, false);
+  data.receipts.push({...fixture("boot", true, true).receipts[0], id: "audit-2"});
+  assert.equal(orderHeadroom(data).maximumGainFraction, 9 / 27);
+  for (const {evidence} of data.receipts) evidence.archive.elapsedMs = evidence.boot.elapsedMs = 0;
+  assert.equal(orderHeadroom(data).maximumGainFraction, null);
+  delete data.receipts[1].evidence.boot.elapsedMs;
+  assert.throws(() => orderHeadroom(data), /paired/);
+});
+
+test("overlapping snapshots cannot inflate headroom past the 25 percent target", () => {
+  const healthy = fixture("archive", true, true).receipts[0];
+  const failure = {...fixture("archive", false, false).receipts[0], id: "audit-2"};
+  const left = {schema: 1, receipts: [healthy, failure]};
+  const right = {schema: 1, receipts: [structuredClone(failure), {...healthy, id: "audit-3"}]};
+  const separate = [left, right].map(orderHeadroom);
+  const naive = 1 - separate.reduce((sum, x) => sum + x.minimumDelayMs, 0) /
+                    separate.reduce((sum, x) => sum + x.observedDelayMs, 0);
+  assert.ok(naive > 0.25);
+  const pooled = orderHeadroomHistory([right, left]);
+  assert.equal(pooled.cases, 3);
+  assert.equal(pooled.failingCases, 1);
+  assert.equal(pooled.maximumGainFraction, 9 / 42);
+  right.receipts[0].evidence.boot.elapsedMs = 4;
+  assert.throws(() => orderHeadroomHistory([left, right]), /Conflicting/);
+  right.receipts[0].evidence.boot.elapsedMs = 3;
+  delete healthy.evidence.boot.elapsedMs;
+  assert.throws(() => orderHeadroomHistory([left, right]), e => e.coverage.complete === 1);
+});
+
+test("hindsight can clear the target when neither fixed order improves the replay", () => {
+  const data = fixture("archive", false, true);
+  data.receipts.push({...fixture("archive", true, false).receipts[0], id: "audit-2"});
+  for (const {evidence} of data.receipts) {
+    evidence.archive.elapsedMs = evidence.boot.elapsedMs = 10;
+  }
+  const result = orderHeadroom(data);
+  assert.equal(result.observedDelayMs, 30);
+  assert.deepEqual(result.fixedOrderDelayMs, {archiveFirst: 30, bootFirst: 30});
+  assert.equal(result.minimumDelayMs, 20);
+  assert.ok(result.maximumGainFraction > 0.25);
+});
+
+test("order learned from earlier receipts stays fixed across a reversal", () => {
+  const early = fixture("boot", false, true);
+  const late = fixture("boot", true, false);
+  late.receipts[0].id = "audit-10";
+  const compare = () => fixedOrderHoldout([early, early], [late]);
+  assert.deepEqual(compare(), {
+    model: "fixed-order-holdout-v1", selected: "archiveFirst",
+    reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
+    oppositeTimingPredictions: [], worstLeaveOneOut: null,
+    regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
+    bothFailed: { cases: 0, netExtraMs: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] },
+    trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
+    trainingOrderEvidence: {archiveFaster: 1, bootFaster: 0, tied: 0},
+    missingHoldoutSlotRanges: [{first: 2, last: 9}],
+    trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
+    holdoutInputsSha256: "6727317addaf46a8a9142e01915ab5982a9eeb7ec89539a89ab6cbe9c8d88d49",
+    v1TrainingComparator: {selected: "archiveFirst", holdoutDelayMs: 15, savedByMeasuredOrderMs: 0, worstLeaveOneOut: null},
+    selectedDelayMs: 15, selectedV1ModeledDelayMs: 29, recordedDelayMs: 3, v1ModeledDelayMs: 5
+  });
+  assert.throws(() => fixedOrderHoldout([early], [early, late]), /follow/);
+  assert.throws(() => fixedOrderHoldout([late], [early]), /follow/);
+  early.receipts[0].evidence.archive.ok = true;
+  assert.equal(compare().selected, "archiveFirst");
+  early.receipts[0].evidence.boot.ok = false;
+  assert.equal(compare().selected, "bootFirst");
+  delete late.receipts[0].evidence.archive.elapsedMs;
+  assert.throws(compare, /paired/);
+});
+
+test("distinct holdout timings with equal totals have distinct input digests", () => {
+  const training = fixture("boot", false, true);
+  const holdout = fixture("archive", true, true);
+  holdout.receipts[0].id = "audit-2";
+  const before = fixedOrderHoldout([training], [holdout]);
+  assert.deepEqual(fixedOrderHoldout([training, training], [holdout, holdout]), before);
+  holdout.receipts[0].evidence.archive.elapsedMs++;
+  holdout.receipts[0].evidence.boot.elapsedMs--;
+  const after = fixedOrderHoldout([training], [holdout]);
+  assert.equal(after.trainingInputsSha256, before.trainingInputsSha256);
+  assert.notEqual(after.holdoutInputsSha256, before.holdoutInputsSha256);
+  assert.equal(after.recordedDelayMs, before.recordedDelayMs);
+  assert.equal(after.selectedDelayMs, before.selectedDelayMs);
+});
+
+test("a saved training freeze detects input substitution before reading the holdout", () => {
+  const training = fixture("archive", true, true);
+  const saved = JSON.parse(JSON.stringify(freezeFixedOrder([training])));
+  assert.equal(saved.selected, "archiveFirst"); // Both fixed orders take 15 ms.
+  const later = fixture("boot", true, false);
+  later.receipts[0].id = "audit-2";
+  assert.deepEqual(fixedOrderHoldout([training], [later], saved), fixedOrderHoldout([training], [later]));
+  const unread = new Proxy([], {get() { throw Error("holdout accessed"); }});
+  assert.throws(() => fixedOrderHoldout([training], unread, {...saved, selected: "bootFirst"}), /expected freeze/);
+  training.receipts[0].evidence.archive.elapsedMs++;
+  training.receipts[0].evidence.boot.elapsedMs--;
+  assert.equal(freezeFixedOrder([training]).selected, saved.selected);
+  assert.throws(() => fixedOrderHoldout([training], unread, saved), /expected freeze/);
+});
+
+test("an overall improvement can conceal slower reporting when both checks fail", () => {
+  const training = fixture("boot", false, true);
+  const failed = fixture("boot", false, false).receipts[0];
+  const archiveOnly = fixture("boot", false, true).receipts[0];
+  archiveOnly.evidence.boot.elapsedMs = 30;
+  const holdout = {schema: 1, receipts: [
+    {...failed, id: "audit-2"}, {...archiveOnly, id: "audit-3"}
+  ]};
+  const score = fixedOrderHoldout([training], [holdout, holdout]);
+  assert.equal(score.recordedDelayMs, 45);
+  assert.deepEqual(score.worstLeaveOneOut, {omittedReceipt: "audit-3", remainingSavedMs: -9});
+  for (const row of holdout.receipts) {
+    const single = fixedOrderHoldout([training], [{schema: 1, receipts: [row]}]);
+    assert.ok(single.recordedDelayMs - single.selectedDelayMs >= score.worstLeaveOneOut.remainingSavedMs);
+  }
+  assert.equal(score.selectedDelayMs, 24);
+  assert.deepEqual(score.bothFailed, {cases: 1, netExtraMs: 9, selectedDelayMs: 12, recordedDelayMs: 3, regressedReceiptIds: ["audit-2"]});
+  assert.deepEqual(score.regressions, {cases: 1, totalExtraMs: 9, worstExtraMs: 9, worstReceipt: "audit-2"});
+});
+
+test("break-even sensitivity counts only cases whose order changes", () => {
+  const training = fixture("archive", false, true);
+  const holdout = fixture("boot", false, true);
+  holdout.receipts[0].id = "audit-2";
+  holdout.receipts.push({...training.receipts[0], id: "audit-3"});
+  const score = fixedOrderHoldout([training], [holdout, holdout]);
+  assert.equal(score.reorderedCases, 1);
+  assert.equal(score.breakEvenDeltaMsPerReorderedCase, 3);
+  assert.equal(score.selectedDelayMs + 3 * score.reorderedCases, score.recordedDelayMs);
+  holdout.receipts.shift();
+  const unchanged = fixedOrderHoldout([training], [holdout]);
+  assert.equal(unchanged.reorderedCases, 0);
+  assert.deepEqual(unchanged.regressions, {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null});
+  assert.equal(unchanged.breakEvenDeltaMsPerReorderedCase, null);
+});
+
+test("rolling holdout excludes verified training copies and scores only new slots", () => {
+  const train = fixture("archive", false, true);
+  train.receipts[0].id = "audit-2";
+  const later = fixture("boot", true, false);
+  later.receipts[0].id = "audit-3";
+  const frozen = freezeFixedOrder([train]);
+  const rolling = {schema: 1, generation: 2, lastSlot: 3, receipts: [...structuredClone(train.receipts), ...later.receipts]};
+  const compare = () => rollingFixedOrderHoldout([train], [rolling, rolling], frozen);
+  assert.deepEqual(compare(), fixedOrderHoldout([train], [later], frozen));
+  function* snapshots(...rows) { yield* rows; }
+  assert.deepEqual(rollingFixedOrderHoldout(snapshots(train), snapshots(rolling, rolling), frozen), compare());
+  for (const [metadata, error] of [[{generation: 3}, /generation/], [{lastSlot: 4}, /last slot/]]) {
+    assert.throws(() => rollingFixedOrderHoldout([train], [{...rolling, ...metadata}], frozen), error);
+  }
+  assert.throws(() => rollingFixedOrderHoldout([train], [train], frozen), /later/);
+  rolling.receipts[0].evidence.archive.elapsedMs++;
+  assert.throws(compare, /Conflicting copy/);
+  rolling.receipts[0].id = "audit-1";
+  assert.throws(compare, /follow all training/);
+});
+
+test("v1 and timed replay can disagree on the same frozen order and joint failure", () => {
+  const train = fixture("archive", false, true);
+  const later = fixture("boot", false, false);
+  const receipt = later.receipts[0];
+  receipt.id = "audit-2";
+  receipt.evidence.archive.elapsedMs = 2;
+  receipt.evidence.boot.elapsedMs = 40;
+  const result = fixedOrderHoldout([train], [later], freezeFixedOrder([train]));
+  assert.equal(result.selected, "archiveFirst");
+  assert.deepEqual(result.oppositeTimingPredictions, ["audit-2"]);
+  assert.equal(result.recordedDelayMs - result.selectedDelayMs, 38);
+  assert.equal(result.v1ModeledDelayMs - result.selectedV1ModeledDelayMs, -19);
+});
+
+test("break even preserves a paired duration difference beside a large common cost", () => {
+  const train = fixture("archive", false, true);
+  const common = fixture("archive", true, true).receipts[0];
+  common.id = "audit-2";
+  common.evidence.archive.elapsedMs = 80000000;
+  const changed = fixture("boot", false, false).receipts[0];
+  changed.id = "audit-3";
+  changed.evidence.archive.elapsedMs = 3;
+  changed.evidence.boot.elapsedMs = 3.000000001;
+  const result = fixedOrderHoldout([train], [{schema: 1, receipts: [common, changed]}]);
+  assert.equal(result.breakEvenDeltaMsPerReorderedCase,
+    changed.evidence.boot.elapsedMs - changed.evidence.archive.elapsedMs);
+});
+
+test("long successful checks cannot erase a measured fixed-order advantage", () => {
+  const shared = Array.from({length: 128}, (_, i) => {
+    const row = fixture("archive", true, true).receipts[0];
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 86400000;
+    return row;
+  });
+  const failure = fixture("archive", false, false).receipts[0];
+  failure.id = "audit-129";
+  failure.evidence.archive.elapsedMs = 1.000001;
+  failure.evidence.boot.elapsedMs = 1;
+  const snapshots = [shared.slice(0, 64), shared.slice(64), [failure]].map(receipts => ({schema: 1, receipts}));
+  assert.equal(freezeFixedOrder(snapshots).selected, "bootFirst");
+  const headroom = orderHeadroomHistory(snapshots);
+  const saving = failure.evidence.archive.elapsedMs - failure.evidence.boot.elapsedMs;
+  assert.equal(headroom.maximumGainFraction, saving / headroom.observedDelayMs);
+  failure.evidence.archive.elapsedMs = 1;
+  assert.equal(freezeFixedOrder(snapshots).selected, "archiveFirst");
+});
+
+test("opposing training gains preserve a nanosecond advantage in either sequence", () => {
+  const positive = Array(128).fill(86400000);
+  const negative = positive.map(value => -value);
+  for (const middle of [0.000001, 0.000002]) {
+    for (const differences of [[...positive, middle, ...negative, -0.000001], [...negative, middle, ...positive, -0.000001]]) {
+      const snapshots = [];
+      for (const [i, difference] of differences.entries()) {
+        const row = fixture("archive", difference >= 0, difference < 0).receipts[0];
+        row.id = "audit-" + (i + 1);
+        row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = Math.abs(difference);
+        if (i % 64 === 0) snapshots.push({schema: 1, receipts: []});
+        snapshots.at(-1).receipts.push(row);
+      }
+      const train = fixture("archive", true, false);
+      train.receipts[0].id = "audit-0";
+      const holdout = fixedOrderHoldout([train], snapshots);
+      const expectedSaving = middle - 0.000001;
+      assert.ok(Math.abs(holdout.breakEvenDeltaMsPerReorderedCase * differences.length - expectedSaving) < 1e-15);
+      assert.equal(freezeFixedOrder(snapshots).selected, middle > 0.000001 ? "bootFirst" : "archiveFirst");
+    }
+  }
+});
+
+test("aggregate gains can hide opposite per-receipt timing predictions", () => {
+  const train = fixture("archive", true, false);
+  const rows = [[2, 40], [80, 2], [7, 7]].map(([archiveMs, bootMs], i) => {
+    const row = fixture("archive", false, false).receipts[0];
+    row.id = "audit-" + (i + 2);
+    row.evidence.archive.elapsedMs = archiveMs;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  const data = {schema: 1, receipts: rows};
+  const result = fixedOrderHoldout([train], [data, data]);
+  assert.ok(result.selectedDelayMs < result.recordedDelayMs);
+  assert.ok(result.selectedV1ModeledDelayMs < result.v1ModeledDelayMs);
+  assert.deepEqual(result.oppositeTimingPredictions, ["audit-2"]);
+});
+
+test("incomplete rolling holdout reports distinct later cases and excludes training timings", () => {
+  const train = fixture("archive", true, true);
+  const frozen = freezeFixedOrder([train]);
+  const later = [2, 3].map(slot => {
+    const row = fixture("boot", true, false).receipts[0];
+    row.id = "audit-" + slot;
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  const first = {schema: 1, receipts: [...train.receipts, later[0]]};
+  const second = {schema: 1, receipts: later};
+  const run = () => rollingFixedOrderHoldout([train], [first, second], frozen);
+  assert.throws(run, error => {
+    assert.deepEqual(error.coverage, {total: 2, complete: 0, missingArchive: 0, missingBoot: 2});
+    assert.deepEqual(error.missingTimingIds.boot, ["audit-2", "audit-3"]);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  second.lastSlot = 4;
+  assert.throws(run, /last slot/);
+});
+
+test("incomplete observations before the freeze cannot enter holdout coverage", () => {
+  const training = fixture("archive", true, true);
+  training.receipts[0].id = "audit-3";
+  const freeze = freezeFixedOrder([training]);
+  const stale = fixture("boot", true, false);
+  stale.receipts[0].id = "audit-2";
+  delete stale.receipts[0].evidence.boot.elapsedMs;
+  for (const evaluate of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    assert.throws(() => evaluate([training], [stale], freeze), /follow all training/);
+  }
+});
+
+test("holdout replay stops reading when training and holdout exceed the trial limit", () => {
+  const training = [fixture("archive", true, true)];
+  const freeze = freezeFixedOrder(training);
+  function* later(count) {
+    for (let slot = 2; slot < count + 2; slot++) {
+      const snapshot = fixture("boot", true, false);
+      snapshot.receipts[0].id = "audit-" + slot;
+      yield snapshot;
+      yield snapshot;
+    }
+  }
+  function* overflowing() {
+    yield* later(360);
+    throw Error("Read another snapshot after exhausting the trial limit");
+  }
+  for (const evaluate of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    assert.equal(evaluate(training, later(359), freeze).holdoutCases, 359);
+    assert.throws(() => evaluate(training, overflowing(), freeze), /at most 360 unique receipts/);
+  }
+});
+
+test("pooled dual failure timings retain the losing receipt even when other failures offset it", () => {
+  const training = fixture("boot", false, true);
+  const rows = [[false, false, 12, 3], [false, false, 3, 12], [true, false, 6, 4]]
+    .map(([archiveOk, bootOk, archiveMs, bootMs], index) => {
+      const row = fixture("boot", archiveOk, bootOk).receipts[0];
+      row.id = "audit-" + (index + 2);
+      row.evidence.archive.elapsedMs = archiveMs;
+      row.evidence.boot.elapsedMs = bootMs;
+      return row;
+    });
+  const holdout = {schema: 1, receipts: rows};
+  const score = fixedOrderHoldout([training], [holdout, holdout]);
+  assert.equal(score.regressions.cases, 2);
+  assert.equal(score.bothFailed.selectedDelayMs, score.bothFailed.recordedDelayMs);
+  assert.equal(score.bothFailed.netExtraMs, 0);
+  assert.deepEqual(score.bothFailed.regressedReceiptIds, ["audit-2"]);
+});
+
+test("a later slot cannot be a holdout if its result was available before training ended", () => {
+  const training = fixture("archive", false, true);
+  const holdout = fixture("boot", false, true);
+  const row = holdout.receipts[0];
+  row.id = "audit-2";
+  const cutoff = 2 * 21600000 + 1000;
+  training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    for (const offset of [-1, 0]) {
+      row.verifiedAt = new Date(cutoff + offset).toISOString();
+      assert.throws(() => score([training], [holdout], frozen), /completion/);
+    }
+    row.verifiedAt = new Date(cutoff + row.evidence.archive.elapsedMs + 1).toISOString();
+    assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+  }
+});
+
+test("a saved freeze detects backdated or removed training completion times", () => {
+  const training = fixture("archive", false, true);
+  const later = fixture("boot", false, true);
+  later.receipts[0].id = "audit-2";
+  const cutoff = 2 * 21600000 + 1000;
+  training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
+  later.receipts[0].verifiedAt = new Date(cutoff - 1).toISOString();
+  const saved = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    training.receipts[0].verifiedAt = new Date(cutoff - 2).toISOString();
+    assert.throws(() => score([training], [later], saved), /expected freeze/);
+    delete training.receipts[0].verifiedAt;
+    assert.throws(() => score([training], [later], saved), /expected freeze/);
+  }
+});
+
+test("an untimestamped holdout must open after the training completion", () => {
+  const training = fixture("archive", false, true);
+  const holdout = fixture("boot", false, true);
+  holdout.receipts[0].id = "audit-2";
+  const slotStart = 2 * 21600000;
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    for (const offset of [0, 1]) {
+      training.receipts[0].verifiedAt = new Date(slotStart + offset).toISOString();
+      assert.throws(() => score([training], [holdout], freezeFixedOrder([training])), /completion/);
+    }
+    training.receipts[0].verifiedAt = new Date(slotStart - 1).toISOString();
+    assert.equal(score([training], [holdout], freezeFixedOrder([training])).holdoutCases, 1);
+  }
+});
+
+test("holdout coverage includes gaps after training and inside validation", () => {
+  const training = fixture("archive", true, false);
+  training.receipts[0].id = "audit-83193";
+  const holdout = fixture("boot", true, false);
+  holdout.receipts[0].id = "audit-83195";
+  holdout.receipts.push({...holdout.receipts[0], id: "audit-83198"});
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = score([training], [holdout, holdout], frozen);
+    assert.equal(report.holdoutCases, 2);
+    assert.deepEqual(report.missingHoldoutSlotRanges, [
+      {first: 83194, last: 83194}, {first: 83196, last: 83197},
+    ]);
+  }
+});
+
+test("incomplete holdout timings preserve the boundary gap in coverage errors", () => {
+  const training = fixture("archive", true, false);
+  training.receipts[0].id = "audit-83193";
+  const holdout = fixture("archive", true, true);
+  holdout.receipts[0].id = "audit-83195";
+  delete holdout.receipts[0].evidence.archive.elapsedMs;
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    assert.throws(() => score([training], [holdout, holdout], frozen), error => {
+      assert.deepEqual(error.missingSlotRanges, [{first: 83194, last: 83194}]);
+      assert.deepEqual(error.missingTimingIds.archive, ["audit-83195"]);
+      assert.equal(error.coverage.total, 1);
+      return true;
+    });
+  }
+});
+
+test("joint failure replay retains a paired loss that disappears in rounded totals", () => {
+  const training = fixture("archive", false, true);
+  const holdout = fixture("archive", false, false);
+  const shared = holdout.receipts[0];
+  shared.id = "audit-2";
+  shared.evidence.archive.elapsedMs = 86400000;
+  const changed = fixture("boot", false, false).receipts[0];
+  changed.id = "audit-3";
+  changed.evidence.archive.elapsedMs = 1 + 1e-9;
+  changed.evidence.boot.elapsedMs = 1;
+  holdout.receipts.push(changed);
+  const {bothFailed} = fixedOrderHoldout([training], [holdout, holdout]);
+  assert.equal(bothFailed.selectedDelayMs, bothFailed.recordedDelayMs);
+  assert.equal(bothFailed.netExtraMs, changed.evidence.archive.elapsedMs - 1);
+});
+
+test("holdout rejects a first result known before training completed", () => {
+  const training = fixture("archive", false, true);
+  const cutoff = 2 * 21600000 + 1000;
+  training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
+  const frozen = freezeFixedOrder([training]);
+  for (const first of ["archive", "boot"]) {
+    const holdout = fixture(first, false, false);
+    const row = holdout.receipts[0];
+    row.id = "audit-2";
+    row.verifiedAt = new Date(cutoff + 5).toISOString();
+    const second = row.evidence[row.evidence.order[1]];
+    for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+      second.elapsedMs = 6;
+      assert.throws(() => score([training], [holdout], frozen), /first diagnostic/);
+      // The completion timestamp omits the submillisecond part.
+      second.elapsedMs = 5.5;
+      assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+    }
+  }
+});
+
+test("compare the measured freeze against an order chosen on v1 training costs alone", () => {
+  const training = fixture("boot", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 2;
+  training.receipts[0].evidence.boot.elapsedMs = 12;
+  const holdout = fixture("boot", false, false);
+  const row = holdout.receipts[0];
+  row.id = "audit-2";
+  row.evidence.archive.elapsedMs = 3;
+  row.evidence.boot.elapsedMs = 9;
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const evaluate = () => score([training], [holdout], freezeFixedOrder([training]));
+    assert.equal(evaluate().selected, "archiveFirst");
+    assert.deepEqual(evaluate().v1TrainingComparator,
+      {selected: "bootFirst", holdoutDelayMs: 9, savedByMeasuredOrderMs: 6, worstLeaveOneOut: null});
+    row.evidence.boot.elapsedMs = 1;
+    assert.deepEqual(evaluate().v1TrainingComparator,
+      {selected: "bootFirst", holdoutDelayMs: 1, savedByMeasuredOrderMs: -2, worstLeaveOneOut: null});
+    row.evidence.boot.elapsedMs = 9;
+  }
+});
+
+test("one joint failure can reverse the holdout comparison with v1", () => {
+  const training = fixture("archive", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 2;
+  const holdout = fixture("archive", false, false);
+  const first = holdout.receipts[0];
+  first.id = "audit-2";
+  first.evidence.archive.elapsedMs = 3;
+  first.evidence.boot.elapsedMs = 9;
+  const second = structuredClone(first);
+  second.id = "audit-3";
+  second.evidence.boot.elapsedMs = 1;
+  holdout.receipts.push(second);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const result = score([training], [holdout], freezeFixedOrder([training]));
+    assert.equal(result.v1TrainingComparator.savedByMeasuredOrderMs, 4);
+    assert.deepEqual(result.v1TrainingComparator.worstLeaveOneOut,
+      {omittedReceipt: "audit-2", remainingSavedMs: -2});
+    assert.equal(result.worstLeaveOneOut.remainingSavedMs, 0);
+  }
+});
+
+test("distinguish training ties from opposing timing evidence with the same frozen choice", () => {
+  const training = fixture("boot", true, true);
+  const holdout = fixture("boot", false, true);
+  holdout.receipts[0].id = "audit-4";
+  const evaluate = () => fixedOrderHoldout([training, training], [holdout]);
+  assert.equal(evaluate().selected, "archiveFirst");
+  assert.deepEqual(evaluate().trainingOrderEvidence, {archiveFaster: 0, bootFaster: 0, tied: 1});
+  for (const [slot, archiveOK] of [[2, true], [3, false]]) {
+    const row = fixture("boot", archiveOK, !archiveOK).receipts[0];
+    row.id = "audit-" + slot;
+    row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 8;
+    training.receipts.push(row);
+  }
+  assert.equal(evaluate().selected, "archiveFirst");
+  assert.deepEqual(evaluate().trainingOrderEvidence, {archiveFaster: 1, bootFaster: 1, tied: 1});
+});
+
+test("training durations can prove holdout overlap without a training timestamp", () => {
+  const training = fixture("archive", false, true);
+  training.receipts[0].evidence.archive.elapsedMs = 21600000;
+  training.receipts[0].evidence.boot.elapsedMs = 10;
+  const holdout = fixture("boot", true, false);
+  const row = holdout.receipts[0];
+  row.id = "audit-2";
+  row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 1;
+  const nextSlot = 2 * 21600000;
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    row.verifiedAt = new Date(nextSlot + 5).toISOString();
+    assert.throws(() => score([training], [holdout], frozen), /completion/);
+    row.verifiedAt = new Date(nextSlot + 20).toISOString();
+    assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+  }
+});
+
+test("fractional training time can prove the first holdout result predates the freeze", () => {
+  const training = fixture("archive", false, true);
+  training.receipts[0].evidence.archive.elapsedMs = 21600000;
+  training.receipts[0].evidence.boot.elapsedMs = 0.75;
+  const holdout = fixture("boot", true, false);
+  const row = holdout.receipts[0];
+  row.id = "audit-2";
+  row.evidence.boot.elapsedMs = 0;
+  row.evidence.archive.elapsedMs = 1.5;
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    row.verifiedAt = new Date(2 * 21600000 + 1).toISOString();
+    assert.throws(() => score([training], [holdout], frozen), /first diagnostic/);
+    row.verifiedAt = new Date(2 * 21600000 + 2).toISOString();
+    assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+  }
+});
