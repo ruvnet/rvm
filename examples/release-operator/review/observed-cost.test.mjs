@@ -769,3 +769,22 @@ test("missing durations share the available receipt interval", () => {
   row.evidence.boot.bootMs = 103;
   assert.throws(() => run(row), /elapsed time exceeds/);
 });
+
+test("rank missing pairs by reporting delay uncertainty even when every check passed", () => {
+  const rows = [40, 100, 100].map((ms, i) => {
+    const row = receipt("archive", true, true);
+    row.id = "audit-" + (i + 1);
+    row.verifiedAt = new Date((i + 1) * 21600000 + ms).toISOString();
+    delete row.evidence.archive.elapsedMs;
+    row.evidence.boot.elapsedMs = 20;
+    return row;
+  });
+  const snapshot = {schema: 1, receipts: rows};
+  assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+    assert.equal(error.widestSavingsInterval, null);
+    assert.deepEqual(error.widestReportingDelayInterval, {id: "audit-2", widthMs: 81});
+    return true;
+  });
+  rows[1].evidence.archive.elapsedMs = 50;
+  assert.throws(() => replay(snapshot), error => error.widestReportingDelayInterval.id === "audit-3");
+});

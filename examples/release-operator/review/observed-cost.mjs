@@ -67,6 +67,7 @@ function replayReceipts(receipts, previousSlot = -1) {
   const timedOutcomes = {...outcomes};
   let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
+  let widestReportingDelayInterval = null;
   let widestSavingsInterval = null;
   let minimumReportingDelayLowerMs = 0;
   let incompleteReportingDelayLowerMs = 0;
@@ -200,9 +201,14 @@ function replayReceipts(receipts, previousSlot = -1) {
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
       const firstUpper = e[first].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - nextLower);
-      incompleteReportingDelayLowerMs += firstLower + (e[first].ok ? nextLower : 0);
+      const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
       const nextUpper = e[second].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - firstLower);
-      incompleteReportingDelayUpperMs += Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
+      const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
+      incompleteReportingDelayLowerMs += reportingLower;
+      incompleteReportingDelayUpperMs += reportingUpper;
+      const reportingWidth = reportingUpper - reportingLower;
+      if (reportingWidth > (widestReportingDelayInterval?.widthMs ?? 0))
+        widestReportingDelayInterval = {id: receipt.id, widthMs: reportingWidth};
       const secondLower = e[first].ok ? 0 : nextLower;
       if (!e[second].ok && firstUpper > secondLower) {
         // If the first check passed, the failing second check reports earlier by
@@ -239,6 +245,7 @@ function replayReceipts(receipts, previousSlot = -1) {
     error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
     error.timedObservedDelayMs = coverage.complete ? observedDelayMs : null;
     error.timingPriorityIds = timingPriorityIds;
+    error.widestReportingDelayInterval = widestReportingDelayInterval;
     error.widestSavingsInterval = widestSavingsInterval;
     error.retainedReportingDelayLowerMs = observedDelayMs + incompleteReportingDelayLowerMs;
     error.retainedReportingDelayUpperMs = observedDelayMs + incompleteReportingDelayUpperMs;
@@ -350,6 +357,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (!error.coverage) throw error;
     console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
       widestSavingsInterval: error.widestSavingsInterval,
+      widestReportingDelayInterval: error.widestReportingDelayInterval,
       retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
       retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
       retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
