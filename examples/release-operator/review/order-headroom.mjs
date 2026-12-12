@@ -127,16 +127,19 @@ function leaveOneOutSavings(receipts, savings) {
 }
 
 function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
+  // Work relative to the final training slot so epoch-sized numbers do not
+  // discard the fractional milliseconds in measured durations.
+  const trainingEndSlot = Number(frozen.trainingEnd.slice(6));
+  const originMs = trainingEndSlot * 21600000;
   const completionTimes = trainingReceipts.map(row => {
-    if (row.verifiedAt) return Date.parse(row.verifiedAt);
+    if (row.verifiedAt) return Date.parse(row.verifiedAt) - originMs;
     // Both sequential checks must finish before the receipt can be used for training.
-    // Slot opening is the earliest possible start. Compare at timestamp resolution.
+    // Slot opening is the earliest possible start.
     const {archive, boot} = row.evidence;
-    return Number(row.id.slice(6)) * 21600000 + Math.floor(archive.elapsedMs + boot.elapsedMs);
+    return (Number(row.id.slice(6)) - trainingEndSlot) * 21600000 + archive.elapsedMs + boot.elapsedMs;
   });
   const latestTrainingCompletion = Math.max(...completionTimes);
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
-  const trainingEndSlot = Number(trainingEnd.slice(6));
   const trainingOrderEvidence = {archiveFaster: 0, bootFaster: 0, tied: 0};
   for (const {evidence} of trainingReceipts) {
     const difference = archiveMinusBootDelayMs(evidence);
@@ -154,8 +157,8 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
       throw Error("Holdout slots must follow all training slots");
     // Without a completion timestamp, slot opening is the earliest possible completion.
     const earliestCompletion = row => row.verifiedAt
-      ? Date.parse(row.verifiedAt)
-      : Number(row.id.slice(6)) * 21600000;
+      ? Date.parse(row.verifiedAt) - originMs
+      : (Number(row.id.slice(6)) - trainingEndSlot) * 21600000;
     for (const row of receipts) {
       const gapMs = earliestCompletion(row) - latestTrainingCompletion;
       if (gapMs <= 0)

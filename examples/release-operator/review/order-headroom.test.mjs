@@ -538,3 +538,21 @@ test("training durations can prove holdout overlap without a training timestamp"
     assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
   }
 });
+
+test("fractional training time can prove the first holdout result predates the freeze", () => {
+  const training = fixture("archive", false, true);
+  training.receipts[0].evidence.archive.elapsedMs = 21600000;
+  training.receipts[0].evidence.boot.elapsedMs = 0.75;
+  const holdout = fixture("boot", true, false);
+  const row = holdout.receipts[0];
+  row.id = "audit-2";
+  row.evidence.boot.elapsedMs = 0;
+  row.evidence.archive.elapsedMs = 1.5;
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    row.verifiedAt = new Date(2 * 21600000 + 1).toISOString();
+    assert.throws(() => score([training], [holdout], frozen), /first diagnostic/);
+    row.verifiedAt = new Date(2 * 21600000 + 2).toISOString();
+    assert.equal(score([training], [holdout], frozen).holdoutCases, 1);
+  }
+});
