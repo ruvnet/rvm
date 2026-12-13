@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-import {parseReplaySource, parseWindowSlots, receiptWindowCoverage, replay, replayHistory, validateSnapshotForPooling} from "./observed-cost.mjs";
+import {parseReplaySource, parseWindowSlots, receiptWindowCoverage, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -77,9 +77,9 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
   return {checkpoint, source};
 }
 
-function scoreWithSources(score, input, sources) {
+function scoreWithSources(score, input, sources, ...args) {
   try {
-    return score(input);
+    return score(input, ...args);
   } catch (error) {
     if (error.coverage || error.timingInterval) error.sources = sources;
     throw error;
@@ -153,7 +153,8 @@ export function replayTimingHistory(pairs) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const slots = process.argv[2] === "--window" ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
+  const scoreWindow = process.argv[2] === "--score-window";
+  const slots = (scoreWindow || process.argv[2] === "--window") ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
   const paths = process.argv.slice(slots ? 5 : 2);
   if (!paths.length || paths.length % 2) throw Error("Expected pairs of CHECKPOINT.json TIMINGS.json");
   function* readPairs() {
@@ -168,7 +169,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     let result;
     if (slots) {
       const {checkpoints, sources} = collectTimingHistory(pairs);
-      result = {...receiptWindowCoverage(checkpoints, ...slots), sources};
+      const evaluate = scoreWindow ? replayWindow : receiptWindowCoverage;
+      result = {...scoreWithSources(evaluate, checkpoints, sources, ...slots), sources};
     } else {
       result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     }

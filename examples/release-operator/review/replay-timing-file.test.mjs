@@ -451,6 +451,20 @@ test("window command counts complementary timing files without scoring untimed a
   assert.deepEqual(report.missingSlots, [3]);
   assert.equal(report.observedDelayMs, undefined);
   assert.equal(JSON.parse(run().stderr).error, "incomplete-timings");
+  const scored = run("--score-window", "2", "2");
+  assert.equal(scored.status, 0, scored.stderr);
+  assert.deepEqual(JSON.parse(scored.stdout), {
+    firstSlot: 2, lastSlot: 2, model: "observed-cost-replay-v1",
+    cases: 1, observedDelayMs: 5, v1ModeledDelayMs: 24, sources
+  });
+  const incomplete = run("--score-window", "1", "2");
+  assert.equal(incomplete.status, 1);
+  assert.equal(incomplete.stdout, "");
+  assert.deepEqual(JSON.parse(incomplete.stderr).sources, sources);
+  const absent = run("--score-window", "2", "3");
+  assert.equal(absent.status, 1);
+  assert.equal(absent.stdout, "");
+  assert.match(absent.stderr, /Missing audit receipts/);
 });
 
 test("both replay commands reject invalid windows before reading evidence files", t => {
