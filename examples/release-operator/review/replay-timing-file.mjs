@@ -8,8 +8,14 @@ import {replay, replayHistory, validateSnapshotForPooling} from "./observed-cost
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
+const utf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
+
+function parseSource(bytes) {
+  return JSON.parse(typeof bytes === "string" ? bytes : utf8.decode(bytes));
+}
+
 function readTimingPair(checkpointBytes, timingBytes) {
-  const timings = JSON.parse(timingBytes);
+  const timings = parseSource(timingBytes);
   const checkpointSha256 = digest(checkpointBytes);
   if (timings?.model !== "full-check-elapsed-ms-v1" || timings.checkpointSha256 !== checkpointSha256)
     throw Error("Timing source or checkpoint digest mismatch");
@@ -85,7 +91,7 @@ function scoreWithSources(score, input, sources) {
 
 export function joinTimingFile(checkpointBytes, timingBytes) {
   const pair = readTimingPair(checkpointBytes, timingBytes);
-  const joined = attachTimings(JSON.parse(checkpointBytes), pair);
+  const joined = attachTimings(parseSource(checkpointBytes), pair);
   return {...joined, score: scoreWithSources(replay, joined.checkpoint, [joined.source])};
 }
 
@@ -104,7 +110,7 @@ export function joinTimingHistory(pairs) {
     const sha = pair.source.checkpointSha256;
     let checkpoint = checkpoints.get(sha);
     if (!checkpoint) {
-      checkpoint = JSON.parse(bytes);
+      checkpoint = parseSource(bytes);
       if (!Array.isArray(checkpoint.receipts) || checkpoint.receipts.length > 64)
         throw Error("Expected at most 64 receipts");
       // Share timing evidence only between identical original receipt records.

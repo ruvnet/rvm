@@ -401,3 +401,23 @@ test("pooled interval rejection retains both timing sources that establish the c
     return true;
   });
 });
+
+test("replay rejects malformed UTF-8 even when the timing file binds the exact checkpoint", () => {
+  const checkpoint = {schema: 1, note: "é", receipts: [{id: "audit-1", mode: "audit",
+    actualMoneyMovedCents: 0, evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true}}}]};
+  function bytes(record, corrupt) {
+    const encoded = Buffer.from(JSON.stringify(record));
+    if (corrupt) encoded[encoded.indexOf(Buffer.from("é"))] = 0xff;
+    return encoded;
+  }
+  for (const corrupt of ["neither", "checkpoint", "timings"]) {
+    const input = bytes(checkpoint, corrupt === "checkpoint");
+    const timing = bytes({note: "é", model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(input).digest("hex"),
+      rows: [{id: "audit-1", archiveElapsedMs: 3, bootElapsedMs: 8}]}, corrupt === "timings");
+    for (const evaluate of [() => replayTimingFile(input, timing), () => replayTimingHistory([[input, timing]])]) {
+      if (corrupt === "neither") assert.equal(evaluate().observedDelayMs, 3);
+      else assert.throws(evaluate, error => error.code === "ERR_ENCODING_INVALID_ENCODED_DATA");
+    }
+  }
+});
