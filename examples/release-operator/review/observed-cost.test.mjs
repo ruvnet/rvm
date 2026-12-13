@@ -1,3 +1,4 @@
+import {fixedOrderHoldout, rollingFixedOrderHoldout, freezeFixedOrder} from "./order-headroom.mjs";
 import { ReceiptLog } from "@metaharness/harness";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -486,22 +487,24 @@ test("rounded guest startup bounds which missing boot timings could change failu
   });
 });
 
+function fixtureReview(row, bootCapability, bootAllowed = true, costUsd = 0, model = "deterministic") {
+  const log = new ReceiptLog();
+  for (const step of row.evidence.order) {
+    const input = {capability: step === "boot" ? bootCapability : "release.archive",
+      allowedCapabilities: ["release.archive", "release.boot"], spentMicros: 0, reservedMicros: 0,
+      requestedMicros: 0, budgetMicros: 0, confidence: 1, minConfidence: 1, stopped: false};
+    const allowed = step !== "boot" || bootAllowed;
+    log.append({runId: row.id, step, agent: "rGi", model, costUsd,
+      latencyMs: 1, input, output: {allowed, reason: allowed ? "allowed" : "capability_denied"}, verdict: "pass"});
+  }
+  return {version: 1, policyDigest: "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
+    planHash: createHash("sha256").update(JSON.stringify(row.evidence.order)).digest("hex"),
+    steps: log.entries()};
+}
+
 test("replay checks the recorded review chain before using paired timings", () => {
   const row = receipt("archive", true, true);
-  function review(bootCapability, bootAllowed = true, costUsd = 0, model = "deterministic") {
-    const log = new ReceiptLog();
-    for (const step of row.evidence.order) {
-      const input = {capability: step === "boot" ? bootCapability : "release.archive",
-        allowedCapabilities: ["release.archive", "release.boot"], spentMicros: 0, reservedMicros: 0,
-        requestedMicros: 0, budgetMicros: 0, confidence: 1, minConfidence: 1, stopped: false};
-      const allowed = step !== "boot" || bootAllowed;
-      log.append({runId: row.id, step, agent: "rGi", model, costUsd,
-        latencyMs: 1, input, output: {allowed, reason: allowed ? "allowed" : "capability_denied"}, verdict: "pass"});
-    }
-    return {version: 1, policyDigest: "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
-      planHash: createHash("sha256").update(JSON.stringify(row.evidence.order)).digest("hex"),
-      steps: log.entries()};
-  }
+  const review = (...args) => fixtureReview(row, ...args);
   row.evidence.review = review("release.archive");
   assert.throws(() => run(row), /diagnostic review input/);
   row.evidence.review = review("release.boot", false);
@@ -877,4 +880,24 @@ test("internal v1 probe failures cannot carry a successful probe payload into re
     delete row.evidence[check][field];
   }
   assert.equal(replay(snapshot).observedDelayMs, row.evidence.archive.elapsedMs);
+});
+
+test("sequential training review time fences holdout and binds the freeze", () => {
+  const train = receipt("archive", true, true);
+  train.evidence.archive.elapsedMs = 21600000 - 1;
+  train.evidence.boot.elapsedMs = 1;
+  const training = [{schema: 1, receipts: [train]}];
+  const olderFreeze = freezeFixedOrder(training);
+  train.evidence.review = fixtureReview(train, "release.boot");
+  const reviewedFreeze = freezeFixedOrder(training);
+  const later = {...receipt("archive", true, true), id: "audit-2"};
+  later.evidence.archive.elapsedMs = later.evidence.boot.elapsedMs = 0.25;
+  const holdout = [{schema: 1, receipts: [later]}];
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    later.verifiedAt = new Date(2 * 21600000 + 1).toISOString();
+    assert.throws(() => score(training, holdout, reviewedFreeze), /completion/);
+    later.verifiedAt = new Date(2 * 21600000 + 4).toISOString();
+    assert.equal(score(training, holdout, reviewedFreeze).holdoutCases, 1);
+    assert.throws(() => score(training, holdout, olderFreeze), /freeze/);
+  }
 });
