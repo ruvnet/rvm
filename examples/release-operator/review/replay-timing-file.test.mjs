@@ -20,6 +20,17 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
   const timings = {model: "full-check-elapsed-ms-v1",
     checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows};
   const run = (pairs, input = bytes) => replayTimingFile(input, JSON.stringify({...timings, rows: pairs}));
+  // A malformed observation can sit at a different index from its checkpoint row.
+  const invalid = JSON.stringify({...timings, rows: [rows[0], {...rows[1], bootElapsedMs: null}]});
+  const expected = {checkpointSha256: timings.checkpointSha256,
+    timingsSha256: createHash("sha256").update(invalid).digest("hex"), rowIndex: 1, diagnostic: "boot"};
+  for (const evaluate of [() => replayTimingFile(bytes, invalid),
+                          () => replayTimingHistory([[bytes, JSON.stringify(timings)], [bytes, invalid]])]) {
+    assert.throws(evaluate, error => {
+      assert.deepEqual(error.invalidDuration, expected);
+      return true;
+    });
+  }
   const score = run(rows);
   assert.equal(score.observedDelayMs, 10);
   assert.equal(score.v1ModeledDelayMs, 48);

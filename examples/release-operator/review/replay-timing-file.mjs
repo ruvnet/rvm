@@ -35,8 +35,11 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
       const field = check + "ElapsedMs";
       if (!Object.hasOwn(row, field)) continue;
       const duration = row[field];
-      if (!Number.isFinite(duration) || duration < 0 || duration > 86400000)
-        throw Error("Invalid full check duration");
+      if (!Number.isFinite(duration) || duration < 0 || duration > 86400000) {
+        const error = Error("Invalid full check duration");
+        error.invalidDuration = {...source, rowIndex: rows.indexOf(row), diagnostic: check};
+        throw error;
+      }
       if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration) {
         const error = Error("Conflicting timing: supplied duration conflicts with recorded duration");
         error.timingConflict = {diagnostic: check, recordedMs: Number.isFinite(result.elapsedMs) ? result.elapsedMs : null, suppliedMs: duration,
@@ -139,7 +142,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.receiptConflict) {
+    if (error.invalidDuration) {
+      console.error(JSON.stringify({error: "invalid-full-duration", ...error.invalidDuration}));
+    } else if (error.receiptConflict) {
       console.error(JSON.stringify({error: "conflicting-receipts", ...error.receiptConflict}));
     } else if (error.timingConflict) {
       console.error(JSON.stringify({error: "conflicting-timing", ...error.timingConflict}));
