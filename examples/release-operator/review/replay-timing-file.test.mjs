@@ -31,6 +31,15 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
       return true;
     });
   }
+  const duplicate = JSON.stringify({...timings, rows: [...rows, {...rows[0], bootElapsedMs: 14}]});
+  for (const evaluate of [() => replayTimingFile(bytes, duplicate),
+                          () => replayTimingHistory([[bytes, JSON.stringify(timings)], [bytes, duplicate]])]) {
+    assert.throws(evaluate, error => {
+      assert.deepEqual(error.duplicateTiming, {checkpointSha256: timings.checkpointSha256,
+        timingsSha256: createHash("sha256").update(duplicate).digest("hex"), firstRowIndex: 0, rowIndex: 2});
+      return true;
+    });
+  }
   const score = run(rows);
   assert.equal(score.observedDelayMs, 10);
   assert.equal(score.v1ModeledDelayMs, 48);

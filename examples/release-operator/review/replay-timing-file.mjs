@@ -22,11 +22,19 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
   if (!Array.isArray(checkpoint.receipts) || checkpoint.receipts.length > 64)
     throw Error("Expected at most 64 receipts and timing pairs");
 
-  const byId = new Map(rows.map(row => [row.id, row]));
-  if (byId.size !== rows.length) throw Error("Duplicate timing pair");
+  const byId = new Map();
+  for (const [rowIndex, row] of rows.entries()) {
+    if (byId.has(row.id)) {
+      const error = Error("Duplicate timing pair");
+      error.duplicateTiming = {...source, firstRowIndex: byId.get(row.id), rowIndex};
+      throw error;
+    }
+    byId.set(row.id, rowIndex);
+  }
   for (const receipt of checkpoint.receipts) {
-    const row = byId.get(receipt.id);
-    if (!row) continue; // Replay validates the receipt's embedded timings.
+    const rowIndex = byId.get(receipt.id);
+    if (rowIndex === undefined) continue; // Replay validates the receipt's embedded timings.
+    const row = rows[rowIndex];
     byId.delete(receipt.id);
     if (!Object.hasOwn(row, "archiveElapsedMs") && !Object.hasOwn(row, "bootElapsedMs"))
       throw Error("Expected a full check duration in the timing row");
@@ -37,19 +45,19 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
       const duration = row[field];
       if (!Number.isFinite(duration) || duration < 0 || duration > 86400000) {
         const error = Error("Invalid full check duration");
-        error.invalidDuration = {...source, rowIndex: rows.indexOf(row), diagnostic: check};
+        error.invalidDuration = {...source, rowIndex, diagnostic: check};
         throw error;
       }
       if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration) {
         const error = Error("Conflicting timing: supplied duration conflicts with recorded duration");
         error.timingConflict = {diagnostic: check, recordedMs: Number.isFinite(result.elapsedMs) ? result.elapsedMs : null, suppliedMs: duration,
-          ...source, rowIndex: rows.indexOf(row)};
+          ...source, rowIndex};
         const recordedSource = timingOrigins?.get(result);
         if (recordedSource) error.timingConflict.recordedSource = recordedSource;
         throw error;
       }
       if (timingOrigins && !Object.hasOwn(result, "elapsedMs"))
-        timingOrigins.set(result, {...source, rowIndex: rows.indexOf(row)});
+        timingOrigins.set(result, {...source, rowIndex});
       result.elapsedMs = duration;
     }
   }
@@ -142,7 +150,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.invalidDuration) {
+    if (error.duplicateTiming) {
+      console.error(JSON.stringify({error: "duplicate-timing", ...error.duplicateTiming}));
+    } else if (error.invalidDuration) {
       console.error(JSON.stringify({error: "invalid-full-duration", ...error.invalidDuration}));
     } else if (error.receiptConflict) {
       console.error(JSON.stringify({error: "conflicting-receipts", ...error.receiptConflict}));
