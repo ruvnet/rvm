@@ -86,6 +86,7 @@ function emptyOrderCoverage() {
 
 function replayReceipts(receipts, previousSlot = -1) {
   const candidateByDigest = new Map();
+  const lastFencedSlot = new Map();
   const byFirstCheck = emptyOrderCoverage();
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = previousSlot;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
@@ -142,8 +143,14 @@ function replayReceipts(receipts, previousSlot = -1) {
         throw Error("Incomplete or invalid field policy identity");
       if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
         throw Error("Conflicting candidates for one recorded field manifest");
+      // At most one receipt per slot, and the operator retains its last 64.
+      // Beyond that distance omitted snapshots can hide eviction of the fence.
+      if (lastFencedSlot.has(digest) && slot - lastFencedSlot.get(digest) <= 64)
+        throw Error("Field admission contradicts a retained failure or rollback");
       candidateByDigest.set(digest, candidate);
+      if (e.archive?.ok === false || e.boot?.ok === false) lastFencedSlot.set(digest, slot);
     }
+    if (e.delivery?.status === "rollback") lastFencedSlot.set(e.delivery.digest, slot);
     let reviewElapsedMs = 0;
     if (Object.hasOwn(e, "review")) {
       const versioned = e.review?.version === 1;

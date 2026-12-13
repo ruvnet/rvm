@@ -1031,3 +1031,28 @@ test("one field manifest cannot identify different candidates in a replay", () =
   rows[1].evidence.delivery.digest = "cd".repeat(32);
   assert.equal(replayHistory(snapshots).cases, 2);
 });
+
+test("replay rejects an admitted digest while its failure is provably retained", () => {
+  const digest = "ef".repeat(32);
+  const make = (slot, status, ok) => {
+    const row = receipt("archive", ok, true);
+    row.id = "audit-" + slot;
+    row.evidence.passed = ok;
+    row.evidence.review = fixtureReview(row, "release.boot");
+    row.evidence.delivery = status === "rollback" ? {status, digest} : {status, digest, candidate: 2};
+    return row;
+  };
+  const failed = make(1, "canary", false);
+  assert.equal(run(failed).cases, 1);
+  const active = make(65, "active", true);
+  const rollback = make(65, "rollback", true);
+  assert.equal(run(failed, rollback).cases, 2);
+  for (const [prior, next] of [[failed, active], [rollback, make(66, "canary", true)]]) {
+    assert.throws(() => run(prior, next), /retained failure or rollback/);
+    assert.throws(() => replayHistory([prior, next].map(row => ({schema: 1, receipts: [row]}))),
+      /retained failure or rollback/);
+  }
+  assert.equal(run(failed, make(66, "active", true)).cases, 2);
+  active.evidence.delivery.digest = "ab".repeat(32);
+  assert.equal(run(failed, active).cases, 2);
+});
