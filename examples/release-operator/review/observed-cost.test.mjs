@@ -1014,3 +1014,20 @@ test("field policy replay requires the candidate ID and exact manifest digest", 
     }
   }
 });
+
+test("one field manifest cannot identify different candidates in a replay", () => {
+  const rows = ["canary", "active"].map((status, index) => {
+    const row = receipt("archive", true, true);
+    row.id = "audit-" + (index + 1);
+    row.evidence.review = fixtureReview(row, "release.boot");
+    row.evidence.delivery = {status, candidate: 0, digest: "ab".repeat(32)};
+    return row;
+  });
+  const snapshots = rows.map(row => ({schema: 1, receipts: [row]}));
+  assert.equal(replayHistory(snapshots).cases, 2);
+  rows[1].evidence.delivery.candidate = 1;
+  assert.throws(() => run(...rows), /Conflicting candidates/);
+  assert.throws(() => replayHistory(snapshots), /Conflicting candidates/);
+  rows[1].evidence.delivery.digest = "cd".repeat(32);
+  assert.equal(replayHistory(snapshots).cases, 2);
+});

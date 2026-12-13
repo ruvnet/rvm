@@ -85,6 +85,7 @@ function emptyOrderCoverage() {
 }
 
 function replayReceipts(receipts, previousSlot = -1) {
+  const candidateByDigest = new Map();
   const byFirstCheck = emptyOrderCoverage();
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = previousSlot;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
@@ -139,6 +140,9 @@ function replayReceipts(receipts, previousSlot = -1) {
       if (!Number.isInteger(candidate) || candidate < 0 || candidate >= 20 ||
           typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest))
         throw Error("Incomplete or invalid field policy identity");
+      if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
+        throw Error("Conflicting candidates for one recorded field manifest");
+      candidateByDigest.set(digest, candidate);
     }
     let reviewElapsedMs = 0;
     if (Object.hasOwn(e, "review")) {
