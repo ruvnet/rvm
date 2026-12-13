@@ -15,6 +15,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
   delete rows[1].evidence.archive.elapsedMs;
   const history = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
   assert.deepEqual(receiptWindowCoverage(history, 2, 6), {
+    missingTimingSlots: {archive: [3], boot: []},
     failingCases: {recorded: 0, timed: 0},
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
@@ -25,6 +26,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
 });
 test("a window without snapshots reports every slot missing and cannot be scored", () => {
   assert.deepEqual(receiptWindowCoverage([], 40, 42), {
+    missingTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
@@ -942,6 +944,8 @@ test("window coverage distinguishes timed failures from equally complete passing
   const snapshots = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
   const early = receiptWindowCoverage(snapshots, 1, 2);
   const late = receiptWindowCoverage(snapshots, 3, 4);
+  assert.deepEqual(early.missingTimingSlots, {archive: [2], boot: []});
+  assert.deepEqual(late.missingTimingSlots, {archive: [], boot: [3]});
   assert.equal(early.timingPairs.both, late.timingPairs.both);
   assert.deepEqual(early.failingCases, {recorded: 1, timed: 0});
   assert.deepEqual(late.failingCases, {recorded: 1, timed: 1});

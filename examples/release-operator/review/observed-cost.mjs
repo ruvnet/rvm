@@ -392,6 +392,7 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
+  const missingTimingSlots = {archive: [], boot: []};
   for (let offset = 0; offset < expected; offset++) {
     const slot = firstSlot + offset;
     const evidence = bySlot.get(slot);
@@ -403,6 +404,8 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
     group.recorded++;
     const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
     const bootTimed = Object.hasOwn(evidence.boot, "elapsedMs");
+    if (!archiveTimed) missingTimingSlots.archive.push(slot);
+    if (!bootTimed) missingTimingSlots.boot.push(slot);
     if (!evidence.archive.ok || !evidence.boot.ok) {
       failingCases.recorded++;
       if (archiveTimed && bootTimed) failingCases.timed++;
@@ -414,7 +417,7 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, byFirstCheck, timingPairs, failingCases};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, missingTimingSlots, byFirstCheck, timingPairs, failingCases};
 }
 
 export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases, previousSlot) {
