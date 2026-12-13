@@ -31,7 +31,7 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
       return true;
     });
   }
-  for (const malformed of [null, [], 7, {}, {id: 1}]) {
+  for (const malformed of [null, [], 7, {}, {id: 1}, {id: "audit-1", bootMs: 1}]) {
     const input = JSON.stringify({...timings, rows: [rows[0], malformed]});
     const expectedRow = {checkpointSha256: timings.checkpointSha256,
       timingsSha256: createHash("sha256").update(input).digest("hex"), rowIndex: 1};

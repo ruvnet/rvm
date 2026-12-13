@@ -41,8 +41,11 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
     if (rowIndex === undefined) continue; // Replay validates the receipt's embedded timings.
     const row = rows[rowIndex];
     byId.delete(receipt.id);
-    if (!Object.hasOwn(row, "archiveElapsedMs") && !Object.hasOwn(row, "bootElapsedMs"))
-      throw Error("Expected a full check duration in the timing row");
+    if (!Object.hasOwn(row, "archiveElapsedMs") && !Object.hasOwn(row, "bootElapsedMs")) {
+      const error = Error("Expected a full check duration in the timing row");
+      error.invalidTimingRow = {...source, rowIndex};
+      throw error;
+    }
     for (const check of ["archive", "boot"]) {
       const result = receipt.evidence[check];
       const field = check + "ElapsedMs";
