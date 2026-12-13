@@ -8,6 +8,12 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
+const utf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
+
+export function parseReplaySource(bytes) {
+  return JSON.parse(typeof bytes === "string" ? bytes : utf8.decode(bytes));
+}
+
 // SHA256 of the rGi policy used by the pinned release operator.
 const reviewedPolicyDigest = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5";
 // Canonical hashes of the two fixed rGi decision inputs in the pinned QA reviewer.
@@ -413,7 +419,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     for (const path of paths) {
       const bytes = readFileSync(path);
       hashes.push(createHash("sha256").update(bytes).digest("hex"));
-      yield JSON.parse(bytes);
+      yield parseReplaySource(bytes);
     }
   }
   const provenance = () => paths.length === 1 ? {inputSha256: hashes[0]} : {inputSha256s: hashes};

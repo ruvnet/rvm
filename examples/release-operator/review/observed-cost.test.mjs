@@ -908,3 +908,25 @@ test("sequential training review time fences holdout and binds the freeze", () =
     assert.throws(() => score(training, holdout, olderFreeze), /freeze/);
   }
 });
+
+test("embedded timing replay checks the encoding of every checkpoint before scoring", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-encoding-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const cli = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  const valid = join(dir, "valid.json");
+  const invalid = join(dir, "invalid.json");
+  const bytes = Buffer.from(JSON.stringify({schema: 1, note: "é", receipts: [receipt("archive", false, true)]}));
+  writeFileSync(valid, bytes);
+  bytes[bytes.indexOf(Buffer.from("é"))] = 0xff;
+  writeFileSync(invalid, bytes);
+  const invoke = (...inputs) => spawnSync(process.execPath, [cli, ...inputs], {encoding: "utf8"});
+  const control = invoke(valid);
+  assert.equal(control.status, 0);
+  assert.equal(JSON.parse(control.stdout).observedDelayMs, 13.25);
+  for (const inputs of [[invalid], [valid, invalid]]) {
+    const result = invoke(...inputs);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /ERR_ENCODING_INVALID_ENCODED_DATA/);
+  }
+});
