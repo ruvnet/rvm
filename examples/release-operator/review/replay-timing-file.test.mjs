@@ -31,6 +31,18 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
       return true;
     });
   }
+  for (const malformed of [null, [], 7, {}, {id: 1}]) {
+    const input = JSON.stringify({...timings, rows: [rows[0], malformed]});
+    const expectedRow = {checkpointSha256: timings.checkpointSha256,
+      timingsSha256: createHash("sha256").update(input).digest("hex"), rowIndex: 1};
+    for (const evaluate of [() => replayTimingFile(bytes, input),
+                            () => replayTimingHistory([[bytes, JSON.stringify(timings)], [bytes, input]])]) {
+      assert.throws(evaluate, error => {
+        assert.deepEqual(error.invalidTimingRow, expectedRow);
+        return true;
+      });
+    }
+  }
   const duplicate = JSON.stringify({...timings, rows: [...rows, {...rows[0], bootElapsedMs: 14}]});
   for (const evaluate of [() => replayTimingFile(bytes, duplicate),
                           () => replayTimingHistory([[bytes, JSON.stringify(timings)], [bytes, duplicate]])]) {

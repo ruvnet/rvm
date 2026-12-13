@@ -24,6 +24,11 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
 
   const byId = new Map();
   for (const [rowIndex, row] of rows.entries()) {
+    if (typeof row?.id !== "string") {
+      const error = Error("Expected a timing row with a receipt ID");
+      error.invalidTimingRow = {...source, rowIndex};
+      throw error;
+    }
     if (byId.has(row.id)) {
       const error = Error("Duplicate timing pair");
       error.duplicateTiming = {...source, firstRowIndex: byId.get(row.id), rowIndex};
@@ -154,7 +159,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.unmatchedTimings) {
+    if (error.invalidTimingRow) {
+      console.error(JSON.stringify({error: "invalid-timing-row", ...error.invalidTimingRow}));
+    } else if (error.unmatchedTimings) {
       console.error(JSON.stringify({error: "unmatched-timings", ...error.unmatchedTimings}));
     } else if (error.duplicateTiming) {
       console.error(JSON.stringify({error: "duplicate-timing", ...error.duplicateTiming}));
