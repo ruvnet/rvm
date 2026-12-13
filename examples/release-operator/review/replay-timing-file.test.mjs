@@ -421,3 +421,34 @@ test("replay rejects malformed UTF-8 even when the timing file binds the exact c
     }
   }
 });
+
+test("window command counts complementary timing files without scoring untimed audits", t => {
+  const dir = mkdtempSync(join(tmpdir(), "sidecar-window-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const row = id => ({id, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true}}});
+  const bytes = JSON.stringify({schema: 1, receipts: [row("audit-1"), row("audit-2")]});
+  const checkpoint = join(dir, "checkpoint.json");
+  writeFileSync(checkpoint, bytes);
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const sources = [];
+  const paths = [];
+  for (const duration of [{archiveElapsedMs: 5}, {bootElapsedMs: 7}]) {
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: hash(bytes),
+      rows: [{id: "audit-2", ...duration}]});
+    const path = join(dir, hash(timings));
+    sources.push({checkpointSha256: hash(bytes), timingsSha256: hash(timings)});
+    writeFileSync(path, timings);
+    paths.push(checkpoint, path);
+  }
+  const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args, ...paths], {encoding: "utf8"});
+  const result = run("--window", "1", "3");
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.sources, sources);
+  assert.deepEqual(report.failingCases, {recorded: 2, timed: 1});
+  assert.deepEqual(report.missingSlots, [3]);
+  assert.equal(report.observedDelayMs, undefined);
+  assert.equal(JSON.parse(run().stderr).error, "incomplete-timings");
+});

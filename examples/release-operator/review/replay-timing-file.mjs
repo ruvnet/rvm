@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-import {parseReplaySource, replay, replayHistory, validateSnapshotForPooling} from "./observed-cost.mjs";
+import {parseReplaySource, receiptWindowCoverage, replay, replayHistory, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -94,7 +94,7 @@ export function replayTimingFile(checkpointBytes, timingBytes) {
   return {...score, ...source};
 }
 
-export function joinTimingHistory(pairs) {
+function collectTimingHistory(pairs) {
   const checkpoints = new Map();
   const retained = new Map();
   const timingOrigins = new WeakMap();
@@ -136,7 +136,12 @@ export function joinTimingHistory(pairs) {
   }
   const snapshots = [...checkpoints.values()];
   const sources = [...sourcesByTimingDigest.values()];
-  return {checkpoints: snapshots, score: scoreWithSources(replayHistory, snapshots, sources), sources};
+  return {checkpoints: snapshots, sources};
+}
+
+export function joinTimingHistory(pairs) {
+  const {checkpoints, sources} = collectTimingHistory(pairs);
+  return {checkpoints, score: scoreWithSources(replayHistory, checkpoints, sources), sources};
 }
 
 export function replayTimingHistory(pairs) {
@@ -145,7 +150,10 @@ export function replayTimingHistory(pairs) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const paths = process.argv.slice(2);
+  const windowRequested = process.argv[2] === "--window";
+  const paths = process.argv.slice(windowRequested ? 5 : 2);
+  if (windowRequested && !process.argv.slice(3, 5).every(slot => /^(0|[1-9][0-9]*)$/.test(slot)))
+    throw Error("Expected decimal audit slot numbers");
   if (!paths.length || paths.length % 2) throw Error("Expected pairs of CHECKPOINT.json TIMINGS.json");
   function* readPairs() {
     for (let i = 0; i < paths.length; i += 2) {
@@ -156,7 +164,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   }
   try {
     const pairs = readPairs();
-    const result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
+    let result;
+    if (windowRequested) {
+      const {checkpoints, sources} = collectTimingHistory(pairs);
+      result = {...receiptWindowCoverage(checkpoints, Number(process.argv[3]), Number(process.argv[4])), sources};
+    } else {
+      result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
+    }
     console.log(JSON.stringify(result));
   } catch (error) {
     if (error.invalidTimingRow) {
