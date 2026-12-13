@@ -946,3 +946,27 @@ test("window coverage distinguishes timed failures from equally complete passing
   assert.deepEqual(early.failingCases, {recorded: 1, timed: 0});
   assert.deepEqual(late.failingCases, {recorded: 1, timed: 1});
 });
+
+test("CLI reports an inclusive coverage window with provenance and no timing score", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-window-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const path = join(dir, "input.json");
+  const cli = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  const row = {...receipt("archive", false, true), id: "audit-2"};
+  delete row.evidence.archive.elapsedMs;
+  const snapshot = {schema: 1, receipts: [row]};
+  const bytes = JSON.stringify(snapshot) + "\n";
+  writeFileSync(path, bytes);
+  const invoke = (...args) => spawnSync(process.execPath, [cli, "--window", ...args], {encoding: "utf8"});
+  const result = invoke("1", "3", path, path);
+  assert.equal(result.status, 0, result.stderr);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  assert.deepEqual(JSON.parse(result.stdout), {
+    ...receiptWindowCoverage([snapshot], 1, 3), inputSha256s: [digest, digest]
+  });
+  for (const [start, end] of [["", "2"], ["3", "1"], ["0", "360"]]) {
+    const invalid = invoke(start, end, path);
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.stdout, "");
+  }
+});

@@ -417,8 +417,11 @@ export function replayHistory(snapshots) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const paths = process.argv.slice(2);
-  if (!paths.length) throw Error("Usage: node observed-cost.mjs CHECKPOINT.json [CHECKPOINT.json ...]");
+  const windowRequested = process.argv[2] === "--window";
+  const paths = process.argv.slice(windowRequested ? 5 : 2);
+  if (windowRequested && !process.argv.slice(3, 5).every(slot => /^(0|[1-9][0-9]*)$/.test(slot)))
+    throw Error("Expected decimal audit slot numbers");
+  if (!paths.length) throw Error("Usage: node observed-cost.mjs [--window FIRST_SLOT LAST_SLOT] CHECKPOINT.json [CHECKPOINT.json ...]");
   const hashes = [];
   function* snapshots() {
     for (const path of paths) {
@@ -429,7 +432,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   }
   const provenance = () => paths.length === 1 ? {inputSha256: hashes[0]} : {inputSha256s: hashes};
   try {
-    const result = paths.length === 1 ? replay(snapshots().next().value) : replayHistory(snapshots());
+    let result;
+    if (windowRequested)
+      result = receiptWindowCoverage(snapshots(), Number(process.argv[3]), Number(process.argv[4]));
+    else
+      result = paths.length === 1 ? replay(snapshots().next().value) : replayHistory(snapshots());
     console.log(JSON.stringify({...result, ...provenance()}));
   } catch (error) {
     if (error.timingInterval) {
