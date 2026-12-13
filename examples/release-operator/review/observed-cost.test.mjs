@@ -15,6 +15,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
   delete rows[1].evidence.archive.elapsedMs;
   const history = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
   assert.deepEqual(receiptWindowCoverage(history, 2, 6), {
+    failingCases: {recorded: 0, timed: 0},
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
@@ -24,6 +25,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
 });
 test("a window without snapshots reports every slot missing and cannot be scored", () => {
   assert.deepEqual(receiptWindowCoverage([], 40, 42), {
+    failingCases: {recorded: 0, timed: 0},
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
     timingPairs: {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0}
@@ -929,4 +931,18 @@ test("embedded timing replay checks the encoding of every checkpoint before scor
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /ERR_ENCODING_INVALID_ENCODED_DATA/);
   }
+});
+
+test("window coverage distinguishes timed failures from equally complete passing audits", () => {
+  const rows = [1, 2, 3, 4].map(slot => ({
+    ...receipt("archive", true, slot % 2 === 1), id: "audit-" + slot
+  }));
+  delete rows[1].evidence.archive.elapsedMs;
+  delete rows[2].evidence.boot.elapsedMs;
+  const snapshots = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const early = receiptWindowCoverage(snapshots, 1, 2);
+  const late = receiptWindowCoverage(snapshots, 3, 4);
+  assert.equal(early.timingPairs.both, late.timingPairs.both);
+  assert.deepEqual(early.failingCases, {recorded: 1, timed: 0});
+  assert.deepEqual(late.failingCases, {recorded: 1, timed: 1});
 });

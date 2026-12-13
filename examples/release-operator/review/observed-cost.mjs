@@ -376,6 +376,7 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
     throw Error("Expected a window of 1 to 360 audit slots");
   const bySlot = new Map(uniqueReceipts(snapshots).map(row => [Number(row.id.slice(6)), row.evidence]));
   const byFirstCheck = emptyOrderCoverage();
+  const failingCases = {recorded: 0, timed: 0};
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
@@ -390,6 +391,10 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
     group.recorded++;
     const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
     const bootTimed = Object.hasOwn(evidence.boot, "elapsedMs");
+    if (!evidence.archive.ok || !evidence.boot.ok) {
+      failingCases.recorded++;
+      if (archiveTimed && bootTimed) failingCases.timed++;
+    }
     if (archiveTimed && bootTimed) {
       timingPairs.both++;
       group.timed++;
@@ -397,7 +402,7 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, byFirstCheck, timingPairs};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, byFirstCheck, timingPairs, failingCases};
 }
 
 export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases, previousSlot) {
