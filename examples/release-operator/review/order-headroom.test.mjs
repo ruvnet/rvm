@@ -594,3 +594,35 @@ test("freezing preserves a within-receipt residual after two failure costs cance
   joint.archive.elapsedMs = 0;
   assert.equal(freezeFixedOrder([training]).selected, "archiveFirst");
 });
+
+test("holdout savings retain the smaller timing term when joint failures cancel", () => {
+  const training = fixture("archive", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 2;
+  const residual = 2 ** -30;
+  const large = 2 ** 25;
+  const rows = [[large, residual], [0, large]].map(([archiveMs, bootMs], i) => {
+    const row = fixture("boot", false, false).receipts[0];
+    row.id = "audit-" + (i + 2);
+    row.evidence.archive.elapsedMs = archiveMs;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  const holdout = {schema: 1, receipts: rows};
+  const freeze = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = score([training], [holdout], freeze);
+    assert.equal(report.v1TrainingComparator.savedByMeasuredOrderMs, residual);
+    assert.equal(report.bothFailed.netExtraMs, -residual);
+    assert.equal(report.breakEvenDeltaMsPerReorderedCase, residual / 2);
+  }
+
+  // Two individually rounded savings tie. Omitting the genuinely larger one
+  // leaves the smaller paired saving to cancel its opposite exactly.
+  rows[1].evidence.archive.elapsedMs = residual;
+  rows.push({...structuredClone(rows[1]), id: "audit-4"});
+  rows[2].evidence.archive.elapsedMs = 0;
+  const report = fixedOrderHoldout([training], [holdout], freeze);
+  const expected = {omittedReceipt: "audit-4", remainingSavedMs: 0};
+  assert.deepEqual(report.worstLeaveOneOut, expected);
+  assert.deepEqual(report.v1TrainingComparator.worstLeaveOneOut, expected);
+});
