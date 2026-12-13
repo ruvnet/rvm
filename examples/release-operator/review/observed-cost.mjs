@@ -427,8 +427,18 @@ export function replayWindow(snapshots, firstSlot, lastSlot) {
     const slot = Number(receipt.id.slice(6));
     return slot >= firstSlot && slot <= lastSlot;
   });
-  if (receipts.length !== lastSlot - firstSlot + 1)
-    throw Error("Missing audit receipts within the requested scoring window");
+  const expected = lastSlot - firstSlot + 1;
+  if (receipts.length !== expected) {
+    const recorded = new Set(receipts.map(receipt => receipt.id));
+    const missingSlots = [];
+    for (let offset = 0; offset < expected; offset++) {
+      const slot = firstSlot + offset;
+      if (!recorded.has("audit-" + slot)) missingSlots.push(slot);
+    }
+    const error = Error("Missing audit receipts within the requested scoring window");
+    error.incompleteWindow = {firstSlot, lastSlot, missingSlots};
+    throw error;
+  }
   return {firstSlot, lastSlot, ...replayReceipts(receipts)};
 }
 
@@ -467,7 +477,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       result = paths.length === 1 ? replay(snapshots().next().value) : replayHistory(snapshots());
     console.log(JSON.stringify({...result, ...provenance()}));
   } catch (error) {
-    if (error.timingInterval) {
+    if (error.incompleteWindow) {
+      console.error(JSON.stringify({error: "missing-audit-slots", ...error.incompleteWindow, ...provenance()}));
+    } else if (error.timingInterval) {
       console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, ...provenance()}));
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,

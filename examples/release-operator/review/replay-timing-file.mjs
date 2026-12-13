@@ -81,7 +81,7 @@ function scoreWithSources(score, input, sources, ...args) {
   try {
     return score(input, ...args);
   } catch (error) {
-    if (error.coverage || error.timingInterval) error.sources = sources;
+    if (error.coverage || error.timingInterval || error.incompleteWindow) error.sources = sources;
     throw error;
   }
 }
@@ -176,7 +176,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.invalidTimingRow) {
+    if (error.incompleteWindow) {
+      console.error(JSON.stringify({error: "missing-audit-slots", ...error.incompleteWindow, sources: error.sources}));
+    } else if (error.invalidTimingRow) {
       console.error(JSON.stringify({error: "invalid-timing-row", ...error.invalidTimingRow}));
     } else if (error.unmatchedTimings) {
       console.error(JSON.stringify({error: "unmatched-timings", ...error.unmatchedTimings}));
