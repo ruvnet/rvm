@@ -996,3 +996,21 @@ test("score only a complete declared window with overlapping checkpoints", t => 
     assert.equal(invalid.stdout, "");
   }
 });
+
+test("field policy replay requires the candidate ID and exact manifest digest", () => {
+  const row = receipt("archive", true, true);
+  row.evidence.review = fixtureReview(row, "release.boot");
+  const digest = "ab".repeat(32);
+  for (const status of ["canary", "active"]) {
+    for (const candidate of [0, 19]) {
+      row.evidence.delivery = {status, candidate, digest};
+      assert.equal(run(row).cases, 1);
+    }
+    for (const fields of [{digest}, {candidate: 3}, {candidate: "3", digest},
+      {candidate: 20, digest}, {candidate: 3, digest: digest.slice(1)}]) {
+      row.evidence.delivery = {status, ...fields};
+      assert.throws(() => run(row), /field policy identity/);
+      assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /field policy identity/);
+    }
+  }
+});

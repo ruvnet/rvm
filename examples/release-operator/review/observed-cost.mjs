@@ -134,6 +134,12 @@ function replayReceipts(receipts, previousSlot = -1) {
       throw Error("Invalid diagnostic order");
     if (Object.hasOwn(e, "delivery") && e.review?.version !== 1)
       throw Error("Recorded diagnostic delivery requires version 1 review");
+    if (["canary", "active"].includes(e.delivery?.status)) {
+      const {candidate, digest} = e.delivery;
+      if (!Number.isInteger(candidate) || candidate < 0 || candidate >= 20 ||
+          typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest))
+        throw Error("Incomplete or invalid field policy identity");
+    }
     let reviewElapsedMs = 0;
     if (Object.hasOwn(e, "review")) {
       const versioned = e.review?.version === 1;
