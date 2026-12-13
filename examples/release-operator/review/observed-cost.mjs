@@ -369,11 +369,23 @@ function uniqueReceipts(snapshots, trainingCases = 0) {
   return [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
 }
 
-// Count only the order actually executed. Missing slots have no observed order.
-export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
+function validateWindow(firstSlot, lastSlot) {
   if (!Number.isSafeInteger(firstSlot) || !Number.isSafeInteger(lastSlot) ||
       firstSlot < 0 || lastSlot < firstSlot || lastSlot - firstSlot >= 360)
     throw Error("Expected a window of 1 to 360 audit slots");
+}
+
+export function parseWindowSlots(first, last) {
+  if (![first, last].every(slot => /^(0|[1-9][0-9]*)$/.test(slot)))
+    throw Error("Expected decimal audit slot numbers");
+  const slots = [Number(first), Number(last)];
+  validateWindow(...slots);
+  return slots;
+}
+
+// Count only the order actually executed. Missing slots have no observed order.
+export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
+  validateWindow(firstSlot, lastSlot);
   const bySlot = new Map(uniqueReceipts(snapshots).map(row => [Number(row.id.slice(6)), row.evidence]));
   const byFirstCheck = emptyOrderCoverage();
   const failingCases = {recorded: 0, timed: 0};
@@ -417,10 +429,8 @@ export function replayHistory(snapshots) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const windowRequested = process.argv[2] === "--window";
-  const paths = process.argv.slice(windowRequested ? 5 : 2);
-  if (windowRequested && !process.argv.slice(3, 5).every(slot => /^(0|[1-9][0-9]*)$/.test(slot)))
-    throw Error("Expected decimal audit slot numbers");
+  const slots = process.argv[2] === "--window" ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
+  const paths = process.argv.slice(slots ? 5 : 2);
   if (!paths.length) throw Error("Usage: node observed-cost.mjs [--window FIRST_SLOT LAST_SLOT] CHECKPOINT.json [CHECKPOINT.json ...]");
   const hashes = [];
   function* snapshots() {
@@ -433,8 +443,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const provenance = () => paths.length === 1 ? {inputSha256: hashes[0]} : {inputSha256s: hashes};
   try {
     let result;
-    if (windowRequested)
-      result = receiptWindowCoverage(snapshots(), Number(process.argv[3]), Number(process.argv[4]));
+    if (slots)
+      result = receiptWindowCoverage(snapshots(), ...slots);
     else
       result = paths.length === 1 ? replay(snapshots().next().value) : replayHistory(snapshots());
     console.log(JSON.stringify({...result, ...provenance()}));

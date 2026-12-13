@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-import {parseReplaySource, receiptWindowCoverage, replay, replayHistory, validateSnapshotForPooling} from "./observed-cost.mjs";
+import {parseReplaySource, parseWindowSlots, receiptWindowCoverage, replay, replayHistory, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -150,10 +150,8 @@ export function replayTimingHistory(pairs) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const windowRequested = process.argv[2] === "--window";
-  const paths = process.argv.slice(windowRequested ? 5 : 2);
-  if (windowRequested && !process.argv.slice(3, 5).every(slot => /^(0|[1-9][0-9]*)$/.test(slot)))
-    throw Error("Expected decimal audit slot numbers");
+  const slots = process.argv[2] === "--window" ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
+  const paths = process.argv.slice(slots ? 5 : 2);
   if (!paths.length || paths.length % 2) throw Error("Expected pairs of CHECKPOINT.json TIMINGS.json");
   function* readPairs() {
     for (let i = 0; i < paths.length; i += 2) {
@@ -165,9 +163,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     const pairs = readPairs();
     let result;
-    if (windowRequested) {
+    if (slots) {
       const {checkpoints, sources} = collectTimingHistory(pairs);
-      result = {...receiptWindowCoverage(checkpoints, Number(process.argv[3]), Number(process.argv[4])), sources};
+      result = {...receiptWindowCoverage(checkpoints, ...slots), sources};
     } else {
       result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     }

@@ -452,3 +452,21 @@ test("window command counts complementary timing files without scoring untimed a
   assert.equal(report.observedDelayMs, undefined);
   assert.equal(JSON.parse(run().stderr).error, "incomplete-timings");
 });
+
+test("both replay commands reject invalid windows before reading evidence files", t => {
+  const dir = mkdtempSync(join(tmpdir(), "invalid-window-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  for (const [script, files] of [
+    ["observed-cost.mjs", ["checkpoint.json"]],
+    ["replay-timing-file.mjs", ["checkpoint.json", "timings.json"]]
+  ]) {
+    const cli = fileURLToPath(new URL(script, import.meta.url));
+    for (const [first, last] of [["3", "1"], ["0", "360"], ["9007199254740992", "9007199254740992"]]) {
+      const result = spawnSync(process.execPath, [cli, "--window", first, last, ...files], {cwd: dir, encoding: "utf8"});
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /Error: Expected a window of 1 to 360 audit slots/);
+      assert.doesNotMatch(result.stderr, /ENOENT/);
+    }
+  }
+});
