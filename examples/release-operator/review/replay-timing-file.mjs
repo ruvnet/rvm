@@ -61,7 +61,11 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
       result.elapsedMs = duration;
     }
   }
-  if (byId.size) throw Error("Timing pair for unknown receipt");
+  if (byId.size) {
+    const error = Error("Timing pair for unknown receipt");
+    error.unmatchedTimings = {...source, rowIndices: [...byId.values()]};
+    throw error;
+  }
   return {checkpoint, source};
 }
 
@@ -150,7 +154,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.duplicateTiming) {
+    if (error.unmatchedTimings) {
+      console.error(JSON.stringify({error: "unmatched-timings", ...error.unmatchedTimings}));
+    } else if (error.duplicateTiming) {
       console.error(JSON.stringify({error: "duplicate-timing", ...error.duplicateTiming}));
     } else if (error.invalidDuration) {
       console.error(JSON.stringify({error: "invalid-full-duration", ...error.invalidDuration}));

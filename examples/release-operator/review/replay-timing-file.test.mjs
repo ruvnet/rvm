@@ -46,6 +46,18 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
   const later = JSON.stringify({schema: 1, receipts: [receipt("audit-2"), receipt("audit-3")]});
   const laterTimings = {...timings, checkpointSha256: createHash("sha256").update(later).digest("hex"),
     rows: [pair("audit-2", 3), pair("audit-3", 11)]};
+  // audit-1 belongs to the earlier snapshot. Pooling must still diagnose every
+  // unmatched row against the checkpoint to which this timing file is bound.
+  const misplaced = JSON.stringify({...laterTimings,
+    rows: [rows[1], ...laterTimings.rows, pair("audit-4", 6)]});
+  for (const evaluate of [() => replayTimingFile(later, misplaced),
+                          () => replayTimingHistory([[bytes, JSON.stringify(timings)], [later, misplaced]])]) {
+    assert.throws(evaluate, error => {
+      assert.deepEqual(error.unmatchedTimings, {checkpointSha256: laterTimings.checkpointSha256,
+        timingsSha256: createHash("sha256").update(misplaced).digest("hex"), rowIndices: [0, 3]});
+      return true;
+    });
+  }
   const pooled = () => replayTimingHistory([[bytes, JSON.stringify(timings)], [later, JSON.stringify(laterTimings)]]);
   const history = pooled();
   assert.equal(history.cases, 3);
