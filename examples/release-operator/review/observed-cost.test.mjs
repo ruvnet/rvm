@@ -754,6 +754,13 @@ test("sequential check durations must fit between slot opening and receipt compl
   const snapshot = {schema: 1, receipts: [row]};
   assert.throws(() => replay(snapshot), /elapsed time exceeds/);
   assert.throws(() => replayHistory([snapshot, snapshot]), /elapsed time exceeds/);
+  // An ISO millisecond of 58 spans [58, 59). The probes total exactly 59 ms.
+  row.verifiedAt = new Date(start + 58).toISOString();
+  assert.throws(() => replay(snapshot), /elapsed time exceeds/);
+  assert.throws(() => replayHistory([snapshot, snapshot]), /elapsed time exceeds/);
+  row.evidence.archive.elapsedMs -= 2 ** -49;
+  assert.equal(replay(snapshot).cases, 1);
+  row.evidence.archive.elapsedMs = 13.25;
   row.verifiedAt = new Date(start + 59).toISOString();
   assert.equal(replay(snapshot).cases, 1);
 });
