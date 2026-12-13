@@ -461,11 +461,12 @@ test("window command counts complementary timing files without scoring untimed a
   assert.equal(incomplete.status, 1);
   assert.equal(incomplete.stdout, "");
   assert.deepEqual(JSON.parse(incomplete.stderr).sources, sources);
-  const absent = run("--score-window", "2", "3");
+  const absent = run("--score-window", "1", "3");
   assert.equal(absent.status, 1);
   assert.equal(absent.stdout, "");
   assert.deepEqual(JSON.parse(absent.stderr), {
-    error: "missing-audit-slots", firstSlot: 2, lastSlot: 3, missingSlots: [3], sources
+    error: "missing-audit-slots", firstSlot: 1, lastSlot: 3, missingSlots: [3],
+    missingTimingSlots: {archive: [1], boot: [1]}, sources
   });
 });
 

@@ -386,7 +386,11 @@ export function parseWindowSlots(first, last) {
 // Count only the order actually executed. Missing slots have no observed order.
 export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   validateWindow(firstSlot, lastSlot);
-  const bySlot = new Map(uniqueReceipts(snapshots).map(row => [Number(row.id.slice(6)), row.evidence]));
+  return coverageForReceipts(uniqueReceipts(snapshots), firstSlot, lastSlot);
+}
+
+function coverageForReceipts(receipts, firstSlot, lastSlot) {
+  const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row.evidence]));
   const byFirstCheck = emptyOrderCoverage();
   const failingCases = {recorded: 0, timed: 0};
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
@@ -429,14 +433,9 @@ export function replayWindow(snapshots, firstSlot, lastSlot) {
   });
   const expected = lastSlot - firstSlot + 1;
   if (receipts.length !== expected) {
-    const recorded = new Set(receipts.map(receipt => receipt.id));
-    const missingSlots = [];
-    for (let offset = 0; offset < expected; offset++) {
-      const slot = firstSlot + offset;
-      if (!recorded.has("audit-" + slot)) missingSlots.push(slot);
-    }
+    const {missingSlots, missingTimingSlots} = coverageForReceipts(receipts, firstSlot, lastSlot);
     const error = Error("Missing audit receipts within the requested scoring window");
-    error.incompleteWindow = {firstSlot, lastSlot, missingSlots};
+    error.incompleteWindow = {firstSlot, lastSlot, missingSlots, missingTimingSlots};
     throw error;
   }
   return {firstSlot, lastSlot, ...replayReceipts(receipts)};
