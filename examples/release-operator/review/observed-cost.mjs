@@ -420,6 +420,18 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, missingTimingSlots, byFirstCheck, timingPairs, failingCases};
 }
 
+// An explicit window can be scored only when every requested slot is observed.
+export function replayWindow(snapshots, firstSlot, lastSlot) {
+  validateWindow(firstSlot, lastSlot);
+  const receipts = uniqueReceipts(snapshots).filter(receipt => {
+    const slot = Number(receipt.id.slice(6));
+    return slot >= firstSlot && slot <= lastSlot;
+  });
+  if (receipts.length !== lastSlot - firstSlot + 1)
+    throw Error("Missing audit receipts within the requested scoring window");
+  return {firstSlot, lastSlot, ...replayReceipts(receipts)};
+}
+
 export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases, previousSlot) {
   const receipts = uniqueReceipts(snapshots, trainingCases);
   if (!receipts.length) throw Error("Expected at least one retained audit receipt");
@@ -432,9 +444,10 @@ export function replayHistory(snapshots) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const slots = process.argv[2] === "--window" ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
+  const scoreWindow = process.argv[2] === "--score-window";
+  const slots = (scoreWindow || process.argv[2] === "--window") ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
   const paths = process.argv.slice(slots ? 5 : 2);
-  if (!paths.length) throw Error("Usage: node observed-cost.mjs [--window FIRST_SLOT LAST_SLOT] CHECKPOINT.json [CHECKPOINT.json ...]");
+  if (!paths.length) throw Error("Usage: node observed-cost.mjs [(--window | --score-window) FIRST_SLOT LAST_SLOT] CHECKPOINT.json [CHECKPOINT.json ...]");
   const hashes = [];
   function* snapshots() {
     for (const path of paths) {
@@ -446,7 +459,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const provenance = () => paths.length === 1 ? {inputSha256: hashes[0]} : {inputSha256s: hashes};
   try {
     let result;
-    if (slots)
+    if (scoreWindow)
+      result = replayWindow(snapshots(), ...slots);
+    else if (slots)
       result = receiptWindowCoverage(snapshots(), ...slots);
     else
       result = paths.length === 1 ? replay(snapshots().next().value) : replayHistory(snapshots());

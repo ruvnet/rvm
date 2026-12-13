@@ -974,3 +974,25 @@ test("CLI reports an inclusive coverage window with provenance and no timing sco
     assert.equal(invalid.stdout, "");
   }
 });
+
+test("score only a complete declared window with overlapping checkpoints", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-score-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const path = join(dir, "checkpoint.json");
+  const rows = [1, 2, 3].map(slot => ({...receipt("archive", false, true), id: "audit-" + slot}));
+  delete rows[0].evidence.boot.elapsedMs;
+  writeFileSync(path, JSON.stringify({schema: 1, receipts: rows}));
+  const cli = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  const score = (first, last) => spawnSync(process.execPath,
+    [cli, "--score-window", String(first), String(last), path, path], {encoding: "utf8"});
+  const complete = score(2, 3);
+  assert.equal(complete.status, 0, complete.stderr);
+  const result = JSON.parse(complete.stdout);
+  assert.deepEqual([result.firstSlot, result.lastSlot, result.cases, result.observedDelayMs, result.v1ModeledDelayMs],
+    [2, 3, 2, 26.5, 48]);
+  for (const [first, last] of [[1, 3], [2, 4]]) {
+    const invalid = score(first, last);
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.stdout, "");
+  }
+});
