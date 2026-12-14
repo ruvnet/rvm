@@ -15,11 +15,14 @@ export function orderHeadroomHistory(snapshots) {
 function summarize({ receipts, score }) {
   const { observedDelayMs, v1ModeledDelayMs, cases } = score;
   const fixedOrderDelayMs = {archiveFirst: 0, bootFirst: 0};
+  const fixedSavings = {archive: [], boot: []};
   let minimumDelayMs = 0;
   const savings = [];
   let failingCases = 0;
   for (const { evidence } of receipts) {
     const {archive, boot, order: [first, second]} = evidence;
+    // Only switching the recorded order contributes a paired difference.
+    fixedSavings[second].push(...savingTerms(evidence, second, first));
     savings.push(maximumFixedDurationSavingMs(evidence[first], evidence[second]));
     const archiveFirst = archive.elapsedMs + (archive.ok ? boot.elapsedMs : 0);
     const bootFirst = boot.elapsedMs + (boot.ok ? archive.elapsedMs : 0);
@@ -31,6 +34,9 @@ function summarize({ receipts, score }) {
   return {
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs, fixedOrderDelayMs,
+    bestFixedOrderGainFraction: observedDelayMs > 0
+      ? Math.max(sumPairedDeltas(fixedSavings.archive), sumPairedDeltas(fixedSavings.boot)) / observedDelayMs
+      : null,
     maximumGainFraction: observedDelayMs > 0 ? sumPairedDeltas(savings) / observedDelayMs : null
   };
 }

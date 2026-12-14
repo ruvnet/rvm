@@ -676,3 +676,19 @@ test("worst regression names the slower receipt even when displayed penalties ti
     assert.equal(report.regressions.worstReceipt, "audit-3");
   }
 });
+
+test("best fixed order can lose even when the per-case ceiling is zero", () => {
+  const rows = [fixture("archive", false, true), fixture("boot", true, false)]
+    .map((snapshot, i) => ({...snapshot.receipts[0], id: "audit-" + (i + 1)}));
+  const snapshot = {schema: 1, receipts: rows};
+  const result = orderHeadroomHistory([snapshot, snapshot]);
+  assert.equal(result.maximumGainFraction, 0);
+  // Recorded order catches both failures first in 15 ms. Fixed archive-first
+  // adds 12 ms on the second case, fixed boot-first adds 3 ms on the first.
+  assert.equal(result.bestFixedOrderGainFraction, -3 / 15);
+  const opposite = structuredClone(snapshot);
+  for (const row of opposite.receipts) row.evidence.order.reverse();
+  assert.equal(orderHeadroom(opposite).bestFixedOrderGainFraction, 12 / 30);
+  for (const {evidence} of rows) evidence.archive.elapsedMs = evidence.boot.elapsedMs = 0;
+  assert.equal(orderHeadroom(snapshot).bestFixedOrderGainFraction, null);
+});
