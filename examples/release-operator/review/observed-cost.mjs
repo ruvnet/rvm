@@ -84,7 +84,7 @@ function emptyOrderCoverage() {
   return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
 }
 
-function validateDeliveryHistory(receipts, singleRetainedHistory = false) {
+export function validateDeliveryHistory(receipts, singleRetainedHistory = false) {
   const candidateByDigest = new Map();
   const lastFencedSlot = new Map();
   for (const receipt of receipts) {

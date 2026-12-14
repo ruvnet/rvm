@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, validateDeliveryHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -171,6 +171,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const holdout = replayHistoryWithReceipts(holdoutSnapshots, receipts => {
     if (trainingEndSlot >= Number(receipts[0].id.slice(6)))
       throw Error("Holdout slots must follow all training slots");
+    validateDeliveryHistory([...trainingReceipts, ...receipts]);
     // Without a completion timestamp, slot opening is the earliest possible completion.
     const earliestCompletion = row => row.verifiedAt
       ? Date.parse(row.verifiedAt) - originMs

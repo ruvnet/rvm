@@ -1055,6 +1055,14 @@ test("replay rejects an admitted digest while its failure is provably retained",
   // A scoring window must keep the history from separately retained snapshots.
   const snapshots = [active, failed].map(row => ({schema: 1, receipts: [row]}));
   assert.throws(() => replayWindow(snapshots, 65, 65), /retained failure or rollback/);
+  const train = [snapshots[1]], holdout = [snapshots[0]];
+  const frozen = freezeFixedOrder(train);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    assert.throws(() => score(train, holdout, frozen), /retained failure or rollback/);
+    const other = structuredClone(holdout);
+    other[0].receipts[0].evidence.delivery.digest = "ab".repeat(32);
+    assert.equal(score(train, other, frozen).holdoutCases, 1);
+  }
   const distant = make(66, "active", true);
   assert.equal(run(failed, distant).cases, 2);
   // Both receipts still coexist in this checkpoint despite the missed slots.
