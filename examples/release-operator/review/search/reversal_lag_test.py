@@ -18,6 +18,20 @@ def first_switch(width, prior, target):
 
 
 class ReversalTests(unittest.TestCase):
+    def test_archive_first_on_failure_across_periodic_placements(self):
+        from reversal_lag import periodic_archive_failures
+        for period in (4, 7):
+            for width, prior, failures in product(WIDTHS, PRIORS, range(1, period + 1)):
+                count = caught = total = 0
+                for phases in combinations(range(period), failures):
+                    count += 1
+                    for phase in phases:
+                        recent = sum((phase - age) % period in phases for age in range(1, width + 1))
+                        caught += 5 * (prior + recent) >= 24 * prior
+                        total += 1
+                self.assertEqual(periodic_archive_failures(width, prior, period, failures),
+                                 {"placements": count, "failures": total, "archive_first_on_failure": caught})
+
     def test_periodic_archive_failure_can_miss_its_own_phase(self):
         for width, prior in product(WIDTHS, PRIORS):
             result = limits(width, prior)["first_period_missing_archive_failure"]

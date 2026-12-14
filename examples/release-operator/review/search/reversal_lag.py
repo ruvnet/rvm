@@ -38,6 +38,23 @@ def recovery_lag_bounds(width, prior, shared_count):
     return {"earliest": shared_count - limit, "latest": width - limit}
 
 
+def periodic_archive_failures(width, prior, period=25, failures=5):
+    """Count archive-first decisions on failing phases. Boot always passes."""
+    if width < 1 or prior < 1 or not 1 <= failures <= period:
+        raise ValueError("expected positive window, prior and valid failure count")
+    cycles, remainder = divmod(width, period)
+    # Fix the current phase as a failure. Each complete past cycle contributes
+    # all failures. The remaining history excludes the current phase.
+    outside = period - 1 - remainder
+    caught = 0
+    for recent in range(max(0, failures - 1 - outside), min(remainder, failures - 1) + 1):
+        if 5 * (prior + cycles * failures + recent) >= 24 * prior:
+            caught += comb(remainder, recent) * comb(outside, failures - 1 - recent)
+    placements = comb(period, failures)
+    return {"placements": placements, "failures": failures * placements,
+            "archive_first_on_failure": period * caught}
+
+
 def periodic_placement_totals(width, prior, period=32, shared=4):
     """Sum excess delay over every placement in one repeating synthetic cycle."""
     if not 1 <= width <= period or not 0 <= shared <= period:
@@ -130,6 +147,7 @@ def limits(width, prior):
         ),
         "archive_after_boot": archive_lag if archive_lag <= width else None,
         "boot_after_archive": boot_lag,
+        "five_archive_failures_in_25_observations": periodic_archive_failures(width, prior),
         "first_period_missing_archive_failure": {
             "period": missed_period,
             "archive_first_phases": archive_phases,
