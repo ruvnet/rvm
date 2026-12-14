@@ -149,6 +149,12 @@ def limits(width, prior):
         "recovery_lag_at_first_shared_switch": (
             recovery_lag_bounds(width, prior, shared_limit + 1) if shared_limit >= 0 else None
         ),
+        # The oldest shared failure is evicted at observation lag. The other
+        # shared failures occupy any shared_limit of the remaining newer slots.
+        "recovery_placements_by_lag_at_first_switch": ([
+            {"observations": lag, "placements": comb(width - lag, shared_limit)}
+            for lag in range(1, width - shared_limit + 1)
+        ] if shared_limit >= 0 else None),
         # At the first switching count, evicting even one shared failure
         # restores archive first. Count placements surviving half a window
         # of archive-only observations; these counts are not field odds.

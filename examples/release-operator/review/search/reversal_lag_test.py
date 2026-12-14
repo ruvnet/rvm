@@ -201,6 +201,26 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(limits(16, 1)["recovery_lag_at_first_shared_switch"],
                          {"earliest": 1, "latest": 14})
 
+    def test_recovery_distribution_counts_each_distinct_placement_once(self):
+        for width, prior in product((2, 4, 8, 16), PRIORS):
+            row = limits(width, prior)
+            count = row["shortest_shared_burst_switching_to_boot"]
+            distribution = row["recovery_placements_by_lag_at_first_switch"]
+            if count is None:
+                self.assertIsNone(distribution)
+                continue
+            measured = {}
+            for positions in combinations(range(width), count):
+                history = [i in positions for i in range(width)]
+                lag = 0
+                while 5 * (width + prior) < 24 * (prior + sum(history)):
+                    history = history[1:] + [False]
+                    lag += 1
+                measured[lag] = measured.get(lag, 0) + 1
+            self.assertEqual(distribution, [
+                {"observations": lag, "placements": measured[lag]} for lag in sorted(measured)
+            ])
+
     def test_half_window_recovery_tail_counts_distinct_placements(self):
         for width in (2, 4, 8):
             for prior in PRIORS:
