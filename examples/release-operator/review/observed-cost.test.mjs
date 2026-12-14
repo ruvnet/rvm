@@ -1106,3 +1106,23 @@ test("pooled generations can advance at most once per elapsed audit slot", () =>
   assert.equal(replayHistory([snapshot(164, 128), earlier]).cases, 128);
   assert.equal(replayHistory([snapshot(165, 129), earlier]).cases, 128);
 });
+
+test("a rollback without a usable policy identity cannot enter a scored window", () => {
+  const row = receipt("archive", true, true);
+  row.evidence.review = fixtureReview(row, "release.boot");
+  const digest = "ab".repeat(32);
+  const next = structuredClone(row);
+  next.id = "audit-2";
+  next.evidence.review = fixtureReview(next, "release.boot");
+  next.evidence.delivery = {status: "active", candidate: 2, digest};
+  const history = [row, next].map(receipt => ({schema: 1, receipts: [receipt]}));
+  for (const delivery of [{status: "rollback"}, {status: "rollback", digest: "ab"},
+                          {status: "rolledback", digest}, null]) {
+    row.evidence.delivery = delivery;
+    assert.throws(() => replayWindow(history, 2, 2), /delivery status|policy identity/);
+  }
+  row.evidence.delivery = {status: "rollback", digest};
+  assert.throws(() => replayWindow(history, 2, 2), /retained failure or rollback/);
+  next.evidence.delivery.digest = "cd".repeat(32);
+  assert.equal(replayWindow(history, 2, 2).cases, 1);
+});

@@ -156,11 +156,17 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       throw Error("Invalid diagnostic order");
     if (Object.hasOwn(e, "delivery") && e.review?.version !== 1)
       throw Error("Recorded diagnostic delivery requires version 1 review");
-    if (["canary", "active"].includes(e.delivery?.status)) {
-      const {candidate, digest} = e.delivery;
-      if (!Number.isInteger(candidate) || candidate < 0 || candidate >= 20 ||
-          typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest))
-        throw Error("Incomplete or invalid field policy identity");
+    if (Object.hasOwn(e, "delivery")) {
+      const status = e.delivery?.status;
+      if (!["baseline", "rejected", "canary", "active", "rollback"].includes(status))
+        throw Error("Unknown recorded delivery status");
+      if (["canary", "active", "rollback"].includes(status)) {
+        const {candidate, digest} = e.delivery;
+        if (typeof digest !== "string" || digest.length !== 64 || /[^a-f0-9]/.test(digest))
+          throw Error("Incomplete or invalid field policy identity");
+        if (status !== "rollback" && (!Number.isInteger(candidate) || candidate < 0 || candidate >= 20))
+          throw Error("Incomplete or invalid field policy identity");
+      }
     }
     let reviewElapsedMs = 0;
     if (Object.hasOwn(e, "review")) {
