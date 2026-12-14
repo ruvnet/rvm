@@ -84,25 +84,29 @@ function emptyOrderCoverage() {
   return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
 }
 
-export function validateDeliveryHistory(receipts, singleRetainedHistory = false) {
+export function validateDeliveryHistory(receipts, singleRetainedHistory = false, generationById) {
   const candidateByDigest = new Map();
-  const lastFencedSlot = new Map();
+  const lastFence = new Map();
   for (const receipt of receipts) {
     const e = receipt.evidence;
     if (!e.delivery) continue;
     const slot = Number(receipt.id.slice(6));
-    if (["canary", "active"].includes(e.delivery.status)) {
-      const {candidate, digest} = e.delivery;
+    const {status, digest, candidate} = e.delivery;
+    const generation = generationById?.get(receipt.id);
+    const fence = lastFence.get(digest);
+    const admitted = status === "canary" || status === "active";
+    if (admitted) {
       if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
         throw Error("Conflicting candidates for one recorded field manifest");
-      // At most one receipt per slot, and the operator retains its last 64.
-      // A complete retained checkpoint proves coexistence even across missed slots.
-      if (lastFencedSlot.has(digest) && (singleRetainedHistory || slot - lastFencedSlot.get(digest) <= 64))
+      // Missed audit slots do not evict a receipt. A later admission still sees
+      // a failure in any of the previous 64 generations.
+      if (fence && (singleRetainedHistory || slot - fence.slot <= 64 ||
+          (generation !== undefined && fence.generation !== undefined && generation - fence.generation <= 64)))
         throw Error("Field admission contradicts a retained failure or rollback");
       candidateByDigest.set(digest, candidate);
-      if (e.archive?.ok === false || e.boot?.ok === false) lastFencedSlot.set(digest, slot);
     }
-    if (e.delivery?.status === "rollback") lastFencedSlot.set(e.delivery.digest, slot);
+    if (status === "rollback" || (admitted && (e.archive?.ok === false || e.boot?.ok === false)))
+      lastFence.set(digest, {slot, generation: generation ?? fence?.generation});
   }
 }
 
@@ -427,7 +431,7 @@ function uniqueReceipts(snapshots, trainingCases = 0) {
     if (generation < minimumGeneration) throw Error("Conflicting checkpoint generation order");
     minimumGeneration = generation + 1;
   }
-  validateDeliveryHistory(receipts);
+  validateDeliveryHistory(receipts, false, generationById);
   return receipts;
 }
 

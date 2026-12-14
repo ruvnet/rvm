@@ -1075,6 +1075,17 @@ test("replay rejects an admitted digest while its failure is provably retained",
   const retained = {schema: 1, generation: 2, lastSlot: 66, receipts: [failed, distant]};
   assert.throws(() => replay(retained), /retained failure or rollback/);
   assert.throws(() => replayWindow([retained], 66, 66), /retained failure or rollback/);
+  // Separate full snapshots can prove retention by generation despite missed slots.
+  const firstSnapshot = {schema: 1, generation: 1, lastSlot: 1, receipts: [failed]};
+  const laterRows = Array.from({length: 64}, (_, index) => ({
+    ...receipt("archive", true, true), id: "audit-" + (200 + index)
+  }));
+  laterRows[0] = make(200, "active", true);
+  const laterSnapshot = {schema: 1, generation: 128, lastSlot: 263, receipts: laterRows};
+  // Slot 200 is generation 65. Its prior 64 still include the failed generation 1.
+  assert.throws(() => replayWindow([laterSnapshot, firstSnapshot], 200, 200), /retained failure or rollback/);
+  // At generation 66 the failure has fallen outside the retention window.
+  assert.equal(replayWindow([{...laterSnapshot, generation: 129}, firstSnapshot], 200, 200).cases, 1);
   distant.evidence.delivery.digest = "cd".repeat(32);
   assert.equal(replay(retained).cases, 2);
   active.evidence.delivery.digest = "ab".repeat(32);
