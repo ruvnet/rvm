@@ -84,9 +84,29 @@ function emptyOrderCoverage() {
   return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
 }
 
-function replayReceipts(receipts, previousSlot = -1) {
+function validateDeliveryHistory(receipts) {
   const candidateByDigest = new Map();
   const lastFencedSlot = new Map();
+  for (const receipt of receipts) {
+    const e = receipt.evidence;
+    if (!e.delivery) continue;
+    const slot = Number(receipt.id.slice(6));
+    if (["canary", "active"].includes(e.delivery.status)) {
+      const {candidate, digest} = e.delivery;
+      if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
+        throw Error("Conflicting candidates for one recorded field manifest");
+      // At most one receipt per slot, and the operator retains its last 64.
+      // Beyond that distance omitted snapshots can hide eviction of the fence.
+      if (lastFencedSlot.has(digest) && slot - lastFencedSlot.get(digest) <= 64)
+        throw Error("Field admission contradicts a retained failure or rollback");
+      candidateByDigest.set(digest, candidate);
+      if (e.archive?.ok === false || e.boot?.ok === false) lastFencedSlot.set(digest, slot);
+    }
+    if (e.delivery?.status === "rollback") lastFencedSlot.set(e.delivery.digest, slot);
+  }
+}
+
+function replayReceipts(receipts, previousSlot = -1) {
   const byFirstCheck = emptyOrderCoverage();
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = previousSlot;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
@@ -141,16 +161,7 @@ function replayReceipts(receipts, previousSlot = -1) {
       if (!Number.isInteger(candidate) || candidate < 0 || candidate >= 20 ||
           typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest))
         throw Error("Incomplete or invalid field policy identity");
-      if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
-        throw Error("Conflicting candidates for one recorded field manifest");
-      // At most one receipt per slot, and the operator retains its last 64.
-      // Beyond that distance omitted snapshots can hide eviction of the fence.
-      if (lastFencedSlot.has(digest) && slot - lastFencedSlot.get(digest) <= 64)
-        throw Error("Field admission contradicts a retained failure or rollback");
-      candidateByDigest.set(digest, candidate);
-      if (e.archive?.ok === false || e.boot?.ok === false) lastFencedSlot.set(digest, slot);
     }
-    if (e.delivery?.status === "rollback") lastFencedSlot.set(e.delivery.digest, slot);
     let reviewElapsedMs = 0;
     if (Object.hasOwn(e, "review")) {
       const versioned = e.review?.version === 1;
@@ -311,6 +322,7 @@ function replayReceipts(receipts, previousSlot = -1) {
     byFirstCheck[first].timed++;
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
   }
+  validateDeliveryHistory(receipts);
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
@@ -383,7 +395,9 @@ function uniqueReceipts(snapshots, trainingCases = 0) {
       if (trainingCases + byId.size > 360) throw Error("Expected at most 360 unique receipts");
     }
   }
-  return [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
+  const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
+  validateDeliveryHistory(receipts);
+  return receipts;
 }
 
 function validateWindow(firstSlot, lastSlot) {

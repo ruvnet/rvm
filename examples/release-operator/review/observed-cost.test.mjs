@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {receiptWindowCoverage, replay, replayHistory} from "./observed-cost.mjs";
+import {receiptWindowCoverage, replay, replayHistory, replayWindow} from "./observed-cost.mjs";
 
 test("a declared audit window exposes absent leading and trailing slots", () => {
   const rows = [1, 3, 5, 8].map(slot => ({...receipt("boot", true, true), id: "audit-" + slot}));
@@ -1052,7 +1052,11 @@ test("replay rejects an admitted digest while its failure is provably retained",
     assert.throws(() => replayHistory([prior, next].map(row => ({schema: 1, receipts: [row]}))),
       /retained failure or rollback/);
   }
+  // A scoring window must keep the history from separately retained snapshots.
+  const snapshots = [active, failed].map(row => ({schema: 1, receipts: [row]}));
+  assert.throws(() => replayWindow(snapshots, 65, 65), /retained failure or rollback/);
   assert.equal(run(failed, make(66, "active", true)).cases, 2);
   active.evidence.delivery.digest = "ab".repeat(32);
+  assert.equal(replayWindow(snapshots, 65, 65).cases, 1);
   assert.equal(run(failed, active).cases, 2);
 });
