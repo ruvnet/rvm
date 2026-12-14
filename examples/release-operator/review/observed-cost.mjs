@@ -70,7 +70,10 @@ export function replay(checkpoint) {
   if (Object.hasOwn(checkpoint, "lastSlot") &&
       (!Number.isSafeInteger(lastSlot) || receipts.at(-1)?.id !== "audit-" + lastSlot))
     throw Error("Declared last slot differs from retained checkpoint history");
-  return replayReceipts(receipts, -1, generation !== undefined && lastSlot !== undefined);
+  const generationById = generation === undefined ? undefined : new Map(
+    receipts.map((row, index) => [row?.id, generation - receipts.length + index + 1])
+  );
+  return replayReceipts(receipts, -1, generation !== undefined && lastSlot !== undefined, generationById);
 }
 
 // With fixed durations, a failing second check can report sooner if moved first.
@@ -106,12 +109,16 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
   const candidateByDigest = new Map();
   const lastFence = new Map();
   const lastFieldReceipt = new Map();
-  for (const receipt of receipts) {
+  let previousGeneration;
+  let consecutive = 0;
+  for (const [index, receipt] of receipts.entries()) {
+    const generation = generationById?.get(receipt.id);
+    consecutive = generation !== undefined && generation === previousGeneration + 1 ? consecutive + 1 : 1;
+    previousGeneration = generation;
     const e = receipt.evidence;
     if (!e.delivery) continue;
     const slot = Number(receipt.id.slice(6));
     const {status, digest, candidate} = e.delivery;
-    const generation = generationById?.get(receipt.id);
     const fence = lastFence.get(digest);
     const admitted = status === "canary" || status === "active";
     const retained = entry => entry && (singleRetainedHistory || slot - entry.slot <= 64 ||
@@ -125,6 +132,12 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
         throw Error("Field admission contradicts a retained failure or rollback");
       if (status === "canary" && retained(lastFieldReceipt.get(digest)))
         throw Error("Repeated canary contradicts a retained field receipt");
+      // The operator calls a digest active only if it appeared in its prior 64 receipts.
+      // A partial snapshot can establish absence only with a complete predecessor window.
+      const needed = Math.min(64, generation - 1);
+      if (status === "active" && generation !== undefined && consecutive - 1 >= needed &&
+          !receipts.slice(index - needed, index).some(row => row.evidence.delivery?.digest === digest))
+        throw Error("Recorded active manifest has no prior receipt in the operator history");
       candidateByDigest.set(digest, candidate);
     }
     if (admitted || status === "rollback")
@@ -134,7 +147,7 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
   }
 }
 
-function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = false) {
+function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = false, generationById) {
   const byFirstCheck = emptyOrderCoverage();
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = previousSlot;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
@@ -360,7 +373,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     byFirstCheck[first].timed++;
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
   }
-  validateDeliveryHistory(receipts, singleRetainedHistory);
+  validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;

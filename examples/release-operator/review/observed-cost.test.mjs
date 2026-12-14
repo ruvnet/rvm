@@ -1124,6 +1124,7 @@ test("replay rejects an admitted digest while its failure is provably retained",
   // At generation 66 the failure has fallen outside the retention window.
   assert.equal(replayWindow([{...laterSnapshot, generation: 129}, firstSnapshot], 200, 200).cases, 1);
   distant.evidence.delivery.digest = "cd".repeat(32);
+  distant.evidence.delivery.status = "canary"; // First appearance of a different manifest.
   assert.equal(replay(retained).cases, 2);
   active.evidence.delivery.digest = "ab".repeat(32);
   assert.equal(replayWindow(snapshots, 65, 65).cases, 1);
@@ -1196,4 +1197,39 @@ test("a repeated canary cannot score while its previous receipt is retained", ()
   next.evidence.review = fixtureReview(next, "release.boot");
   next.evidence.delivery.status = "canary";
   assert.equal(replayWindow(snapshots, 66, 66).cases, 1);
+});
+
+test("an active field receipt needs a prior appearance when the checkpoint proves its history", () => {
+  const row = receipt("archive", true, true);
+  row.evidence.delivery = {status: "active", candidate: 3, digest: "ab".repeat(32)};
+  row.evidence.review = fixtureReview(row, "release.boot");
+  const full = {schema: 1, generation: 1, lastSlot: 1, receipts: [row]};
+  assert.throws(() => replay(full), /active.*prior/);
+  assert.throws(() => replayHistory([full]), /active.*prior/);
+  assert.equal(run(row).cases, 1); // Partial history can omit the earlier canary.
+  const next = structuredClone(row);
+  next.id = "audit-5";
+  next.evidence.review = fixtureReview(next, "release.boot");
+  row.evidence.delivery.status = "canary";
+  const later = {schema: 1, generation: 2, lastSlot: 5, receipts: [row, next]};
+  assert.equal(replay(later).cases, 2);
+  next.evidence.delivery.digest = "cd".repeat(32);
+  assert.throws(() => replay(later), /active.*prior/);
+});
+
+test("pooled complete generations detect when a manifest fell out of the previous 64", () => {
+  const rows = Array.from({length: 66}, (_, i) =>
+    ({...receipt("archive", true, true), id: "audit-" + (i + 1)}));
+  const digest = "ab".repeat(32);
+  for (const [index, status] of [[0, "canary"], [65, "active"]]) {
+    rows[index].evidence.delivery = {status, candidate: 3, digest};
+    rows[index].evidence.review = fixtureReview(rows[index], "release.boot");
+  }
+  const history = [64, 66].map(end =>
+    ({schema: 1, generation: end, lastSlot: end, receipts: rows.slice(end - 64, end)}));
+  assert.equal(replay(history[1]).cases, 64);
+  assert.throws(() => replayHistory(history), /active.*prior/);
+  rows[1].evidence.delivery = {...rows[65].evidence.delivery};
+  rows[1].evidence.review = fixtureReview(rows[1], "release.boot");
+  assert.equal(replayHistory(history).cases, 66);
 });
