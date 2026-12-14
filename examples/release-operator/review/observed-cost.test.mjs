@@ -1067,3 +1067,20 @@ test("replay rejects an admitted digest while its failure is provably retained",
   assert.equal(replayWindow(snapshots, 65, 65).cases, 1);
   assert.equal(run(failed, active).cases, 2);
 });
+
+test("pooled snapshots must agree on the generation of each retained audit", () => {
+  const rows = [1, 3, 8].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const snapshot = (...receipts) => ({
+    schema: 1, receipts, generation: receipts.length, lastSlot: Number(receipts.at(-1).id.slice(6))
+  });
+  const first = snapshot(rows[0]), full = snapshot(...rows);
+  assert.deepEqual(replayHistory([full, first]), replay(full));
+  // Both snapshots claim generation one for different slots.
+  assert.throws(() => replayHistory([first, snapshot(rows[1])]), /generation/);
+  // The same receipt cannot be generation one in one snapshot and two in another.
+  assert.throws(() => replayHistory([snapshot(rows[1]), full]), /generation/);
+  // A partial snapshot makes no generation claim, but its case still needs a place.
+  const partial = {schema: 1, receipts: [rows[1]]};
+  assert.deepEqual(replayHistory([partial, full]), replay(full));
+  assert.throws(() => replayHistory([partial, snapshot(rows[0], rows[2])]), /generation/);
+});

@@ -385,9 +385,16 @@ function uniqueReceipts(snapshots, trainingCases = 0) {
     throw Error("Invalid training case count");
   if (typeof snapshots === "string") throw Error("Expected a collection of audit snapshots");
   const byId = new Map();
+  const generationById = new Map();
   for (const snapshot of snapshots) {
     validateSnapshotForPooling(snapshot);
-    for (const receipt of snapshot.receipts) {
+    for (const [index, receipt] of snapshot.receipts.entries()) {
+      if (snapshot.generation !== undefined) {
+        const generation = snapshot.generation - snapshot.receipts.length + index + 1;
+        if (generationById.has(receipt.id) && generationById.get(receipt.id) !== generation)
+          throw Error("Conflicting generation for " + receipt.id);
+        generationById.set(receipt.id, generation);
+      }
       if (byId.has(receipt.id) && !isDeepStrictEqual(byId.get(receipt.id), receipt))
         throw Error("Conflicting copies of receipt " + receipt.id);
       byId.set(receipt.id, receipt);
@@ -396,6 +403,13 @@ function uniqueReceipts(snapshots, trainingCases = 0) {
     }
   }
   const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
+  // Every unique receipt consumes one generation, including receipts from partial snapshots.
+  let minimumGeneration = 1;
+  for (const receipt of receipts) {
+    const generation = generationById.get(receipt.id) ?? minimumGeneration;
+    if (generation < minimumGeneration) throw Error("Conflicting checkpoint generation order");
+    minimumGeneration = generation + 1;
+  }
   validateDeliveryHistory(receipts);
   return receipts;
 }
