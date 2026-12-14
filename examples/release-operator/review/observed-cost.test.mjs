@@ -1021,6 +1021,25 @@ test("score only a complete declared window with overlapping checkpoints", t => 
   }
 });
 
+test("baseline timing evidence must identify the commissioned manifest", () => {
+  const digest = "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e";
+  const row = receipt("archive", true, true);
+  row.evidence.review = fixtureReview(row, "release.boot");
+  row.evidence.delivery = {status: "baseline", digest};
+  assert.equal(run(row).cases, 1);
+  for (const delivery of [
+    {status: "baseline"},
+    {status: "baseline", digest: "ab".repeat(32)},
+    {status: "active", digest, candidate: 2},
+    {status: "canary", digest, candidate: 2},
+    {status: "rollback", digest}
+  ]) {
+    row.evidence.delivery = delivery;
+    assert.throws(() => run(row), /commissioned baseline/);
+    assert.throws(() => replayHistory([{schema: 1, receipts: [row]}]), /commissioned baseline/);
+  }
+});
+
 test("field policy replay requires the candidate ID and exact manifest digest", () => {
   const row = receipt("archive", true, true);
   row.evidence.review = fixtureReview(row, "release.boot");

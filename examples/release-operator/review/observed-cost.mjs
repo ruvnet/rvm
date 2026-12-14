@@ -38,6 +38,8 @@ const reviewInputDigest = {
   boot: "1a84bc693836cc61244d08938d05dce2390d80299eb9814f6d0b8636bc5e9277"
 };
 const allowedDecisionDigest = hash({allowed: true, reason: "allowed"});
+// Exact SHA256 of the commissioned ADR 162 baseline manifest.
+const baselineManifestDigest = "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e";
 // Digest of PURPOSE.md at the trusted QA operator revision.
 const auditPurposeDigest = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec";
 const failureCategory = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
@@ -180,6 +182,8 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       const status = e.delivery?.status;
       if (!["baseline", "rejected", "canary", "active", "rollback"].includes(status))
         throw Error("Unknown recorded delivery status");
+      if ((status === "baseline") !== (e.delivery.digest === baselineManifestDigest))
+        throw Error("Delivery status and digest disagree on the commissioned baseline");
       if (["canary", "active", "rollback"].includes(status)) {
         const {candidate, digest} = e.delivery;
         if (typeof digest !== "string" || digest.length !== 64 || /[^a-f0-9]/.test(digest))
