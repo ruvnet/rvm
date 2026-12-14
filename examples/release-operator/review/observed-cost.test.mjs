@@ -1180,3 +1180,20 @@ test("a rollback without a usable policy identity cannot enter a scored window",
   next.evidence.delivery.digest = "cd".repeat(32);
   assert.equal(replayWindow(history, 2, 2).cases, 1);
 });
+
+test("a repeated canary cannot score while its previous receipt is retained", () => {
+  const first = receipt("archive", true, true);
+  first.evidence.delivery = {status: "canary", candidate: 2, digest: "ab".repeat(32)};
+  first.evidence.review = fixtureReview(first, "release.boot");
+  const next = structuredClone(first);
+  next.id = "audit-65";
+  next.evidence.review = fixtureReview(next, "release.boot");
+  const snapshots = [first, next].map(row => ({schema: 1, receipts: [row]}));
+  assert.throws(() => replayWindow(snapshots, 65, 65), /canary.*retained/);
+  next.evidence.delivery.status = "active";
+  assert.equal(replayWindow(snapshots, 65, 65).cases, 1);
+  next.id = "audit-66";
+  next.evidence.review = fixtureReview(next, "release.boot");
+  next.evidence.delivery.status = "canary";
+  assert.equal(replayWindow(snapshots, 66, 66).cases, 1);
+});

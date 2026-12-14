@@ -105,6 +105,7 @@ function emptyOrderCoverage() {
 export function validateDeliveryHistory(receipts, singleRetainedHistory = false, generationById) {
   const candidateByDigest = new Map();
   const lastFence = new Map();
+  const lastFieldReceipt = new Map();
   for (const receipt of receipts) {
     const e = receipt.evidence;
     if (!e.delivery) continue;
@@ -113,16 +114,21 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
     const generation = generationById?.get(receipt.id);
     const fence = lastFence.get(digest);
     const admitted = status === "canary" || status === "active";
+    const retained = entry => entry && (singleRetainedHistory || slot - entry.slot <= 64 ||
+      (generation !== undefined && entry.generation !== undefined && generation - entry.generation <= 64));
     if (admitted) {
       if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
         throw Error("Conflicting candidates for one recorded field manifest");
       // Missed audit slots do not evict a receipt. A later admission still sees
       // a failure in any of the previous 64 generations.
-      if (fence && (singleRetainedHistory || slot - fence.slot <= 64 ||
-          (generation !== undefined && fence.generation !== undefined && generation - fence.generation <= 64)))
+      if (retained(fence))
         throw Error("Field admission contradicts a retained failure or rollback");
+      if (status === "canary" && retained(lastFieldReceipt.get(digest)))
+        throw Error("Repeated canary contradicts a retained field receipt");
       candidateByDigest.set(digest, candidate);
     }
+    if (admitted || status === "rollback")
+      lastFieldReceipt.set(digest, {slot, generation: generation ?? lastFieldReceipt.get(digest)?.generation});
     if (status === "rollback" || (admitted && (e.archive?.ok === false || e.boot?.ok === false)))
       lastFence.set(digest, {slot, generation: generation ?? fence?.generation});
   }
