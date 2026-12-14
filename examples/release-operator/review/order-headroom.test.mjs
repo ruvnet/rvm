@@ -660,3 +660,19 @@ test("pooled savings can hide a majority of slower cases against the v1 order", 
     assert.deepEqual(result.v1TrainingComparator.measuredOrderCases, {faster: 1, slower: 3, tied: 1});
   }
 });
+
+test("worst regression names the slower receipt even when displayed penalties tie", () => {
+  const training = fixture("archive", false, true);
+  const rows = [2 ** -30, 0, 0].map((bootMs, index) => {
+    const row = fixture("boot", false, false).receipts[0];
+    row.id = "audit-" + (index + 2);
+    row.evidence.archive.elapsedMs = 2 ** 25;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = score([training], [{schema: 1, receipts: rows}], freezeFixedOrder([training]));
+    assert.equal(report.regressions.worstExtraMs, 2 ** 25);
+    assert.equal(report.regressions.worstReceipt, "audit-3");
+  }
+});

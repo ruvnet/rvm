@@ -212,6 +212,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const v1Savings = [];
   const measuredOrderCases = {faster: 0, slower: 0, tied: 0};
   const oppositeTimingPredictions = [];
+  let worstRegressionTerms = [0, 0];
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
   for (const { id, evidence } of holdout.receipts) {
     const selectedV1 = v1ReportingDelayMs(evidence, first);
@@ -233,7 +234,9 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
       if (extra > 0) {
         regressions.cases++;
         regressions.totalExtraMs += extra;
-        if (extra > regressions.worstExtraMs) {
+        // Compare the original paired durations before rounding each penalty.
+        if (sumPairedDeltas([...worstRegressionTerms, -paired[0], -paired[1]]) > 0) {
+          worstRegressionTerms = paired;
           regressions.worstExtraMs = extra;
           regressions.worstReceipt = id;
         }
