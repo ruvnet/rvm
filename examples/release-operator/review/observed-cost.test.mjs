@@ -17,6 +17,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
   assert.deepEqual(receiptWindowCoverage(history, 2, 6), {
     missingTimingSlots: {archive: [3], boot: []},
     failingCases: {recorded: 0, timed: 0},
+    swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
@@ -28,6 +29,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
   assert.deepEqual(receiptWindowCoverage([], 40, 42), {
     missingTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
+    swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
     timingPairs: {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0}
@@ -52,6 +54,22 @@ test("timing coverage follows the executed order across overlapping snapshots", 
     return true;
   });
 });
+test("window distinguishes fixed duration swap benefits from second failures missing timings", () => {
+  const rows = [
+    receipt("archive", false, true), // moving the passing boot first delays reporting
+    receipt("boot", false, true),   // moving the failing archive first saves boot time
+    receipt("archive", false, false), // first failure was already faster
+    receipt("boot", false, false),    // both failed and the second failure was faster
+    receipt("archive", true, false)
+  ].map((row, i) => ({...row, id: "audit-" + (i + 1)}));
+  delete rows[4].evidence.boot.elapsedMs;
+  const snapshots = [{schema: 1, receipts: rows}];
+  assert.deepEqual(receiptWindowCoverage(snapshots, 1, 6).swapBenefitSlots, {
+    positiveAtRecordedDurations: [2, 4], secondFailureMissingTiming: [5]
+  });
+  assert.throws(() => replayHistory(snapshots), /paired/);
+});
+
 test("a rolling history can span the full 90 day trial", () => {
   const rows = Array.from({length: 361}, (_, i) => ({
     ...receipt("archive", false, true), id: "audit-" + i

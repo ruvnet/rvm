@@ -475,6 +475,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
   const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row.evidence]));
   const byFirstCheck = emptyOrderCoverage();
   const failingCases = {recorded: 0, timed: 0};
+  const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: []};
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
@@ -486,7 +487,8 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
       missingSlots.push(slot);
       continue;
     }
-    const group = byFirstCheck[evidence.order[0]];
+    const [first, second] = evidence.order;
+    const group = byFirstCheck[first];
     group.recorded++;
     const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
     const bootTimed = Object.hasOwn(evidence.boot, "elapsedMs");
@@ -494,7 +496,13 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
     if (!bootTimed) missingTimingSlots.boot.push(slot);
     if (!evidence.archive.ok || !evidence.boot.ok) {
       failingCases.recorded++;
-      if (archiveTimed && bootTimed) failingCases.timed++;
+      if (archiveTimed && bootTimed) {
+        failingCases.timed++;
+        if (maximumFixedDurationSavingMs(evidence[first], evidence[second]) > 0)
+          swapBenefitSlots.positiveAtRecordedDurations.push(slot);
+      } else if (!evidence[second].ok) {
+        swapBenefitSlots.secondFailureMissingTiming.push(slot);
+      }
     }
     if (archiveTimed && bootTimed) {
       timingPairs.both++;
@@ -503,7 +511,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, missingTimingSlots, byFirstCheck, timingPairs, failingCases};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, missingTimingSlots, byFirstCheck, timingPairs, failingCases, swapBenefitSlots};
 }
 
 // An explicit window can be scored only when every requested slot is observed.
