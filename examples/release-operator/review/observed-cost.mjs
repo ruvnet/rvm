@@ -201,6 +201,9 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       const status = e.delivery?.status;
       if (!["baseline", "rejected", "canary", "active", "rollback"].includes(status))
         throw Error("Unknown recorded delivery status");
+      // The pinned channel reader returns only the status when verification fails.
+      if (status === "rejected" && (Object.hasOwn(e.delivery, "digest") || Object.hasOwn(e.delivery, "candidate")))
+        throw Error("Rejected delivery cannot carry a policy identity");
       if ((status === "baseline") !== (e.delivery.digest === baselineManifestDigest))
         throw Error("Delivery status and digest disagree on the commissioned baseline");
       if (["canary", "active", "rollback"].includes(status)) {

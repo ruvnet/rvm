@@ -1233,3 +1233,24 @@ test("pooled complete generations detect when a manifest fell out of the previou
   rows[1].evidence.review = fixtureReview(rows[1], "release.boot");
   assert.equal(replayHistory(history).cases, 66);
 });
+
+test("a rejected delivery cannot supply provenance for an active field manifest", () => {
+  const rejected = receipt("archive", true, true);
+  const active = structuredClone(rejected);
+  active.id = "audit-2";
+  const digest = "ab".repeat(32);
+  rejected.evidence.review = fixtureReview(rejected, "release.boot");
+  active.evidence.review = fixtureReview(active, "release.boot");
+  rejected.evidence.delivery = {status: "rejected", digest};
+  active.evidence.delivery = {status: "active", candidate: 3, digest};
+  const snapshot = {schema: 1, generation: 2, lastSlot: 2, receipts: [rejected, active]};
+  assert.throws(() => replay(snapshot), /Rejected delivery.*identity/);
+  assert.throws(() => replayWindow([snapshot], 2, 2), /Rejected delivery.*identity/);
+  rejected.evidence.delivery = {status: "rejected", candidate: 3};
+  assert.throws(() => run(rejected), /Rejected delivery.*identity/);
+  rejected.evidence.delivery = {status: "rejected"};
+  assert.equal(run(rejected).cases, 1);
+  assert.throws(() => replay(snapshot), /active.*prior/);
+  active.evidence.delivery.status = "canary";
+  assert.equal(replay(snapshot).cases, 2);
+});
