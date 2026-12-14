@@ -11,11 +11,19 @@ const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 function readTimingPair(checkpointBytes, timingBytes) {
   const timings = parseReplaySource(timingBytes);
   const checkpointSha256 = digest(checkpointBytes);
-  if (timings?.model !== "full-check-elapsed-ms-v1" || timings.checkpointSha256 !== checkpointSha256)
+  if (timings?.model !== "full-check-elapsed-ms-v1")
     throw Error("Timing source or checkpoint digest mismatch");
+  const source = {checkpointSha256, timingsSha256: digest(timingBytes)};
+  const claim = timings.checkpointSha256;
+  if (claim !== checkpointSha256) {
+    const error = Error("Timing source or checkpoint digest mismatch");
+    error.bindingMismatch = {...source, claimedCheckpointSha256:
+      typeof claim === "string" && claim.length === 64 && !/[^a-f0-9]/.test(claim) ? claim : null};
+    throw error;
+  }
   if (!Array.isArray(timings.rows) || timings.rows.length > 64)
     throw Error("Expected at most 64 receipts and timing pairs");
-  return {rows: timings.rows, source: {checkpointSha256, timingsSha256: digest(timingBytes)}};
+  return {rows: timings.rows, source};
 }
 
 function attachTimings(checkpoint, {rows, source}, timingOrigins) {
@@ -178,6 +186,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (error.incompleteWindow) {
       console.error(JSON.stringify({error: "missing-audit-slots", ...error.incompleteWindow, sources: error.sources}));
+    } else if (error.bindingMismatch) {
+      console.error(JSON.stringify({error: "checkpoint-digest-mismatch", ...error.bindingMismatch}));
     } else if (error.invalidTimingRow) {
       console.error(JSON.stringify({error: "invalid-timing-row", ...error.invalidTimingRow}));
     } else if (error.unmatchedTimings) {

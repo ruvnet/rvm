@@ -487,3 +487,24 @@ test("both replay commands reject invalid windows before reading evidence files"
     }
   }
 });
+
+test("a mispaired timing file identifies both inputs without echoing untrusted text", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-binding-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const prior = join(dir, "checkpoint.json"), input = join(dir, "timings.json");
+  const checkpoint = JSON.stringify({schema: 1, receipts: []});
+  const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+  writeFileSync(prior, checkpoint);
+  for (const claim of [sha(checkpoint + "\n"), "untrusted digest value"]) {
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: claim, rows: []});
+    writeFileSync(input, timings);
+    const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [cli, prior, input], {encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.deepEqual(JSON.parse(result.stderr), {
+      error: "checkpoint-digest-mismatch", checkpointSha256: sha(checkpoint),
+      timingsSha256: sha(timings), claimedCheckpointSha256: claim.length === 64 ? claim : null
+    });
+  }
+});
