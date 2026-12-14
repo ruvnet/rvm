@@ -405,8 +405,17 @@ function uniqueReceipts(snapshots, trainingCases = 0) {
   const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
   // Every unique receipt consumes one generation, including receipts from partial snapshots.
   let minimumGeneration = 1;
+  let previousSlotOffset;
   for (const receipt of receipts) {
-    const generation = generationById.get(receipt.id) ?? minimumGeneration;
+    const declared = generationById.get(receipt.id);
+    if (declared !== undefined) {
+      // With at most one audit per slot, slot minus generation cannot decrease.
+      const slotOffset = Number(receipt.id.slice(6)) - declared;
+      if (previousSlotOffset !== undefined && slotOffset < previousSlotOffset)
+        throw Error("Checkpoint generation advanced faster than elapsed audit slots");
+      previousSlotOffset = slotOffset;
+    }
+    const generation = declared ?? minimumGeneration;
     if (generation < minimumGeneration) throw Error("Conflicting checkpoint generation order");
     minimumGeneration = generation + 1;
   }

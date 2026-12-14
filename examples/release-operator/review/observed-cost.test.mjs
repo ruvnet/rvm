@@ -1084,3 +1084,17 @@ test("pooled snapshots must agree on the generation of each retained audit", () 
   assert.deepEqual(replayHistory([partial, full]), replay(full));
   assert.throws(() => replayHistory([partial, snapshot(rows[0], rows[2])]), /generation/);
 });
+
+test("pooled generations can advance at most once per elapsed audit slot", () => {
+  const snapshot = (firstSlot, generation) => ({
+    schema: 1, generation, lastSlot: firstSlot + 63,
+    receipts: Array.from({length: 64}, (_, index) => ({
+      ...receipt("archive", true, true), id: "audit-" + (firstSlot + index)
+    }))
+  });
+  const earlier = snapshot(100, 64);
+  // Slot 163 is generation 64. Slot 164 cannot already be generation 66.
+  assert.throws(() => replayHistory([snapshot(164, 129), earlier]), /generation/);
+  assert.equal(replayHistory([snapshot(164, 128), earlier]).cases, 128);
+  assert.equal(replayHistory([snapshot(165, 129), earlier]).cases, 128);
+});
