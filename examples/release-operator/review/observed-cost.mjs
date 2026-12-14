@@ -52,7 +52,7 @@ export function replay(checkpoint) {
   if (Object.hasOwn(checkpoint, "lastSlot") &&
       (!Number.isSafeInteger(lastSlot) || receipts.at(-1)?.id !== "audit-" + lastSlot))
     throw Error("Declared last slot differs from retained checkpoint history");
-  return replayReceipts(receipts);
+  return replayReceipts(receipts, -1, generation !== undefined && lastSlot !== undefined);
 }
 
 // With fixed durations, a failing second check can report sooner if moved first.
@@ -84,7 +84,7 @@ function emptyOrderCoverage() {
   return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
 }
 
-function validateDeliveryHistory(receipts) {
+function validateDeliveryHistory(receipts, singleRetainedHistory = false) {
   const candidateByDigest = new Map();
   const lastFencedSlot = new Map();
   for (const receipt of receipts) {
@@ -96,8 +96,8 @@ function validateDeliveryHistory(receipts) {
       if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
         throw Error("Conflicting candidates for one recorded field manifest");
       // At most one receipt per slot, and the operator retains its last 64.
-      // Beyond that distance omitted snapshots can hide eviction of the fence.
-      if (lastFencedSlot.has(digest) && slot - lastFencedSlot.get(digest) <= 64)
+      // A complete retained checkpoint proves coexistence even across missed slots.
+      if (lastFencedSlot.has(digest) && (singleRetainedHistory || slot - lastFencedSlot.get(digest) <= 64))
         throw Error("Field admission contradicts a retained failure or rollback");
       candidateByDigest.set(digest, candidate);
       if (e.archive?.ok === false || e.boot?.ok === false) lastFencedSlot.set(digest, slot);
@@ -106,7 +106,7 @@ function validateDeliveryHistory(receipts) {
   }
 }
 
-function replayReceipts(receipts, previousSlot = -1) {
+function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = false) {
   const byFirstCheck = emptyOrderCoverage();
   let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = previousSlot;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
@@ -322,7 +322,7 @@ function replayReceipts(receipts, previousSlot = -1) {
     byFirstCheck[first].timed++;
     observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
   }
-  validateDeliveryHistory(receipts);
+  validateDeliveryHistory(receipts, singleRetainedHistory);
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
