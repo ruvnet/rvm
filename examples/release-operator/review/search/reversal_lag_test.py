@@ -18,6 +18,24 @@ def first_switch(width, prior, target):
 
 
 class ReversalTests(unittest.TestCase):
+    def test_periodic_archive_failure_can_miss_its_own_phase(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            result = limits(width, prior)["first_period_missing_archive_failure"]
+            for period in range(1, width + 2):
+                history = [day % period == 0 for day in range(-width, 0)]
+                archive_first = []
+                for phase in range(period):
+                    archive_first.append(5 * (prior + sum(history)) >= 24 * prior)
+                    history = history[1:] + [phase == 0]
+                if not archive_first[0]:
+                    self.assertEqual(result, {"period": period,
+                                              "archive_first_phases": sum(archive_first)})
+                    break
+            else:
+                self.fail("expected at least one period to miss the archive failure")
+        self.assertEqual(limits(16, 1)["first_period_missing_archive_failure"],
+                         {"period": 5, "archive_first_phases": 1})
+
     def test_exclusive_reversal_must_repay_the_return_to_archive(self):
         for width, prior in product(WIDTHS, PRIORS):
             winning = []

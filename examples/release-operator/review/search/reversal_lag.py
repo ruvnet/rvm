@@ -98,6 +98,13 @@ def limits(width, prior):
     # With no boot failures, archive is first once 5 * archive_count >= 19 * prior.
     # A clear observation evicts an archive failure from a full archive-only window.
     archive_threshold = (19 * prior + 4) // 5
+    # In steady state one archive failure recurs every P observations, with
+    # boot always healthy. Just before each failure, floor(width/P) earlier
+    # failures are visible. Find the first spacing that misses the failure.
+    missed_period = width // archive_threshold + 1
+    low_count, extra_phases = divmod(width, missed_period)
+    # Only the remainder phases have one extra failure in their history.
+    archive_phases = extra_phases if low_count + 1 >= archive_threshold else 0
     # A boot-only pulse replaces archive-only failures, then archive alone fails
     # for one recovery window. Below the switch length the two rules tie.
     # Once switched, padding leaves first, so recovery costs the same as
@@ -123,6 +130,10 @@ def limits(width, prior):
         ),
         "archive_after_boot": archive_lag if archive_lag <= width else None,
         "boot_after_archive": boot_lag,
+        "first_period_missing_archive_failure": {
+            "period": missed_period,
+            "archive_first_phases": archive_phases,
+        },
         "quiet_gap_response": {
             "clear_until_boot_first": max(0, width - archive_threshold + 1),
             # Starting from a completely clear window, then recurring archive failures.
