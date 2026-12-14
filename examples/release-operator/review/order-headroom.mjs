@@ -210,6 +210,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const savings = [];
   const v1First = v1Selection === "archiveFirst" ? "archive" : "boot";
   const v1Savings = [];
+  const measuredOrderCases = {faster: 0, slower: 0, tied: 0};
   const oppositeTimingPredictions = [];
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
   for (const { id, evidence } of holdout.receipts) {
@@ -218,7 +219,12 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
     const [recordedFirst] = evidence.order;
     const paired = savingTerms(evidence, first, recordedFirst);
     savings.push(paired);
-    v1Savings.push(savingTerms(evidence, first, v1First));
+    const terms = savingTerms(evidence, first, v1First);
+    v1Savings.push(terms);
+    const savedMs = terms[0] + terms[1];
+    if (savedMs > 0) measuredOrderCases.faster++;
+    else if (savedMs < 0) measuredOrderCases.slower++;
+    else measuredOrderCases.tied++;
     const extra = -(paired[0] + paired[1]);
     if (recordedFirst !== first) {
       reorderedCases++;
@@ -244,6 +250,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
   const v1TrainingComparator = {
     selected: v1Selection,
+    measuredOrderCases,
     holdoutDelayMs: comparison.fixedOrderDelayMs[v1Selection],
     savedByMeasuredOrderMs: sumPairedDeltas(v1Savings.flat()),
     worstLeaveOneOut: leaveOneOutSavings(holdout.receipts, v1Savings)

@@ -83,7 +83,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
     missingHoldoutSlotRanges: [{first: 2, last: 9}],
     trainingInputsSha256: "cfbe725e4cb38d3337eb8af38af69b2f4c0f4594ee11e9d692463b7a21e34905",
     holdoutInputsSha256: "6727317addaf46a8a9142e01915ab5982a9eeb7ec89539a89ab6cbe9c8d88d49",
-    v1TrainingComparator: {selected: "archiveFirst", holdoutDelayMs: 15, savedByMeasuredOrderMs: 0, worstLeaveOneOut: null},
+    v1TrainingComparator: {selected: "archiveFirst", holdoutDelayMs: 15, savedByMeasuredOrderMs: 0, measuredOrderCases: {faster: 0, slower: 0, tied: 1}, worstLeaveOneOut: null},
     selectedDelayMs: 15, selectedV1ModeledDelayMs: 29, recordedDelayMs: 3, v1ModeledDelayMs: 5
   });
   assert.throws(() => fixedOrderHoldout([early], [early, late]), /follow/);
@@ -492,10 +492,10 @@ test("compare the measured freeze against an order chosen on v1 training costs a
     const evaluate = () => score([training], [holdout], freezeFixedOrder([training]));
     assert.equal(evaluate().selected, "archiveFirst");
     assert.deepEqual(evaluate().v1TrainingComparator,
-      {selected: "bootFirst", holdoutDelayMs: 9, savedByMeasuredOrderMs: 6, worstLeaveOneOut: null});
+      {selected: "bootFirst", holdoutDelayMs: 9, savedByMeasuredOrderMs: 6, measuredOrderCases: {faster: 1, slower: 0, tied: 0}, worstLeaveOneOut: null});
     row.evidence.boot.elapsedMs = 1;
     assert.deepEqual(evaluate().v1TrainingComparator,
-      {selected: "bootFirst", holdoutDelayMs: 1, savedByMeasuredOrderMs: -2, worstLeaveOneOut: null});
+      {selected: "bootFirst", holdoutDelayMs: 1, savedByMeasuredOrderMs: -2, measuredOrderCases: {faster: 0, slower: 1, tied: 0}, worstLeaveOneOut: null});
     row.evidence.boot.elapsedMs = 9;
   }
 });
@@ -642,4 +642,21 @@ test("holdout savings retain the smaller timing term when joint failures cancel"
   const expected = {omittedReceipt: "audit-4", remainingSavedMs: 0};
   assert.deepEqual(report.worstLeaveOneOut, expected);
   assert.deepEqual(report.v1TrainingComparator.worstLeaveOneOut, expected);
+});
+
+test("pooled savings can hide a majority of slower cases against the v1 order", () => {
+  const training = fixture("archive", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 2;
+  const holdout = {schema: 1, receipts: [12, 2, 2, 2, 3].map((bootMs, index) => {
+    const row = fixture("boot", false, false).receipts[0];
+    row.id = "audit-" + (index + 2);
+    row.evidence.archive.elapsedMs = 3;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  })};
+  for (const evaluate of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const result = evaluate([training], [holdout, holdout], freezeFixedOrder([training]));
+    assert.equal(result.v1TrainingComparator.savedByMeasuredOrderMs, 6);
+    assert.deepEqual(result.v1TrainingComparator.measuredOrderCases, {faster: 1, slower: 3, tied: 1});
+  }
 });
