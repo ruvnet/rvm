@@ -55,7 +55,12 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
       throw error;
     }
     for (const check of ["archive", "boot"]) {
-      const result = receipt.evidence[check];
+      const result = receipt.evidence?.[check];
+      if (typeof result?.ok !== "boolean") {
+        const error = Error("Timing row requires a recorded diagnostic outcome");
+        error.missingOutcome = {...source, rowIndex, diagnostic: check};
+        throw error;
+      }
       const field = check + "ElapsedMs";
       if (!Object.hasOwn(row, field)) continue;
       const duration = row[field];
@@ -194,6 +199,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "unmatched-timings", ...error.unmatchedTimings}));
     } else if (error.duplicateTiming) {
       console.error(JSON.stringify({error: "duplicate-timing", ...error.duplicateTiming}));
+    } else if (error.missingOutcome) {
+      console.error(JSON.stringify({error: "invalid-diagnostic-outcome", ...error.missingOutcome}));
     } else if (error.invalidDuration) {
       console.error(JSON.stringify({error: "invalid-full-duration", ...error.invalidDuration}));
     } else if (error.receiptConflict) {

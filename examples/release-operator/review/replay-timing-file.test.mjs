@@ -513,3 +513,20 @@ test("a mispaired timing file identifies both inputs without echoing untrusted t
     });
   }
 });
+
+test("paired elapsed times cannot substitute for a missing diagnostic outcome", () => {
+  for (const boot of [undefined, null, {}, {ok: "false"}]) {
+    const bytes = JSON.stringify({schema: 1, receipts: [{id: "audit-1", mode: "audit",
+      actualMoneyMovedCents: 0, evidence: {order: ["archive", "boot"], archive: {ok: true}, boot}}]});
+    const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256,
+      rows: [{id: "audit-1", archiveElapsedMs: 2, bootElapsedMs: 3}]});
+    const timingsSha256 = createHash("sha256").update(timings).digest("hex");
+    for (const run of [() => replayTimingFile(bytes, timings), () => replayTimingHistory([[bytes, timings]])]) {
+      assert.throws(run, error => {
+        assert.deepEqual(error.missingOutcome, {checkpointSha256, timingsSha256, rowIndex: 0, diagnostic: "boot"});
+        return true;
+      });
+    }
+  }
+});
