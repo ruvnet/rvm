@@ -52,6 +52,11 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
       return true;
     });
   }
+  // Both spellings decode to the same member name in one timing observation.
+  const ambiguous = JSON.stringify(timings).replace('"archiveElapsedMs":3',
+    '"archiveElapsedMs":999,"archive\\u0045lapsedMs":3');
+  assert.throws(() => replayTimingFile(bytes, ambiguous), /Duplicate JSON member/);
+  assert.throws(() => replayTimingHistory([[bytes, ambiguous]]), /Duplicate JSON member/);
   const score = run(rows);
   assert.equal(score.observedDelayMs, 10);
   assert.equal(score.v1ModeledDelayMs, 48);

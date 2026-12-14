@@ -11,7 +11,23 @@ import { isDeepStrictEqual } from "node:util";
 const utf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
 
 export function parseReplaySource(bytes) {
-  return JSON.parse(typeof bytes === "string" ? bytes : utf8.decode(bytes));
+  const source = typeof bytes === "string" ? bytes : utf8.decode(bytes);
+  const parsed = JSON.parse(source);
+  // JSON.parse validates the grammar but keeps only the last duplicate member.
+  // Scan the original valid tokens, so escaped names compare by decoded value.
+  const objects = [];
+  const tokens = /[{}]|("(?:[^"\\]|\\.)*")([ \t\r\n]*:)?/g;
+  for (const [token, quoted, colon] of source.matchAll(tokens)) {
+    if (token === "{") objects.push(new Set());
+    else if (token === "}") objects.pop();
+    else if (colon) {
+      const name = JSON.parse(quoted);
+      const members = objects.at(-1);
+      if (members.has(name)) throw Error("Duplicate JSON member in replay source");
+      members.add(name);
+    }
+  }
+  return parsed;
 }
 
 // SHA256 of the rGi policy used by the pinned release operator.
