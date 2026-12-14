@@ -233,6 +233,8 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
           result.elapsedMs < 0 || result.elapsedMs > maxDurationMs))
         throw Error("Full paired check durations and outcomes required");
       // The workbench rounds the nested guest startup interval to the nearest ms.
+      if (check === "boot" && internalV1 && result.ok && !Object.hasOwn(result, "bootMs"))
+        throw Error("Successful internal boot is missing its recorded guest startup time");
       if (check === "boot" && Object.hasOwn(result, "bootMs") &&
           (!Number.isSafeInteger(result.bootMs) || result.bootMs < 0 ||
            (result.elapsedMs ?? maxDurationMs) < result.bootMs - 0.5))

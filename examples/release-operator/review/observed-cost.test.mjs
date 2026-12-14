@@ -690,6 +690,7 @@ test("a recorded completion cannot supply timing evidence before its audit slot 
 test("a successful v1 internal archive probe must identify the measured archive", () => {
   const row = {...receipt("archive", true, true), version: 1, provider: "internal"};
   row.evidence.boot.debianVersion = "13.7";
+  row.evidence.boot.bootMs = 10;
   const snapshot = {schema: 1, receipts: [row]};
   assert.throws(() => replay(snapshot), /archive fixture/);
   assert.throws(() => replayHistory([snapshot, snapshot]), /archive fixture/);
@@ -707,7 +708,12 @@ test("a successful internal v1 boot must identify the measured Debian release", 
   assert.throws(() => replay(snapshot), /Debian version/);
   assert.throws(() => replayHistory([snapshot, snapshot]), /Debian version/);
   row.evidence.boot.debianVersion = "13.7";
+  // A supplied full duration cannot replace the successful probe's startup evidence.
+  assert.throws(() => replay(snapshot), /guest startup/);
+  assert.throws(() => replayHistory([snapshot, snapshot]), /guest startup/);
+  row.evidence.boot.bootMs = 10;
   assert.equal(replayHistory([snapshot, snapshot]).cases, 1);
+  delete row.evidence.boot.bootMs;
   delete row.evidence.boot.debianVersion;
   row.evidence.boot.ok = false;
   row.evidence.boot.error = "Guest boot verification failed";
