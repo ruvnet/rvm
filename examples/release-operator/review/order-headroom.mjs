@@ -156,12 +156,23 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   });
   const latestTrainingCompletion = Math.max(...completionTimes);
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
+  const first = selected === "archiveFirst" ? "archive" : "boot";
+  const alternate = first === "archive" ? "boot" : "archive";
+  const trainingSavings = [];
   const trainingOrderEvidence = {archiveFaster: 0, bootFaster: 0, tied: 0};
   for (const {evidence} of trainingReceipts) {
+    trainingSavings.push(savingTerms(evidence, first, alternate));
     const difference = archiveMinusBootDelayMs(evidence);
     if (difference < 0) trainingOrderEvidence.archiveFaster++;
     else if (difference > 0) trainingOrderEvidence.bootFaster++;
     else trainingOrderEvidence.tied++;
+  }
+  const worstTrainingOmission = leaveOneOutSavings(trainingReceipts, trainingSavings);
+  if (worstTrainingOmission) {
+    const margin = worstTrainingOmission.remainingSavedMs;
+    // The frozen selector chooses archive first on a tie.
+    const keepSelected = margin > 0 || (margin === 0 && first === "archive");
+    worstTrainingOmission.selectedAfterOmission = keepSelected ? selected : alternate + "First";
   }
   // Use the same training outcomes and tie rule, but choose this comparator
   // using only the original v1 costs. Both orders are fixed before holdout.
@@ -194,7 +205,6 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   // When both checks fail, the first completed check determines reporting delay.
   const jointFailureDeltas = [];
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] };
-  const first = selected === "archiveFirst" ? "archive" : "boot";
   let reorderedCases = 0;
   let selectedV1ModeledDelayMs = 0;
   const savings = [];
@@ -248,7 +258,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
-    trainingCases, trainingOrderEvidence, holdoutCases: comparison.cases,
+    trainingCases, trainingOrderEvidence, worstTrainingOmission, holdoutCases: comparison.cases,
     ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),
     selectedDelayMs, selectedV1ModeledDelayMs, v1TrainingComparator,
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs
