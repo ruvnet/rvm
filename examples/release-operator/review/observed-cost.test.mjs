@@ -1490,3 +1490,20 @@ test("boot first replay checks the recorded admission decision before scoring ti
     else assert.throws(() => run(row), /reorder admission output/);
   }
 });
+
+test("a generation gap limits beneficial swaps even when the missing audit slot is unknown", () => {
+  const at = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const early = {schema: 1, generation: 1, lastSlot: 10, receipts: [at(10)]};
+  const late = {schema: 1, generation: 66, lastSlot: 78,
+    receipts: Array.from({length: 64}, (_, i) => at(15 + i))};
+  // Slots 11 through 14 can contain only generation 2.
+  const coverage = receiptWindowCoverage([late, early], 11, 14);
+  assert.deepEqual(coverage.beneficialSwapCountBounds, {lower: 0, upper: 4});
+  assert.deepEqual(coverage.committedBeneficialSwapCountBounds, {lower: 0, upper: 1});
+  assert.deepEqual(coverage.slotsWithoutCommittedReceipt, []);
+  // A partial snapshot locates generation 2 outside the narrower scoring window.
+  const partial = {schema: 1, receipts: [at(14)]};
+  const resolved = receiptWindowCoverage([late, partial, early, partial], 11, 13);
+  assert.deepEqual(resolved.committedBeneficialSwapCountBounds, {lower: 0, upper: 0});
+  assert.deepEqual(resolved.slotsWithoutCommittedReceipt, [11, 12, 13]);
+});
