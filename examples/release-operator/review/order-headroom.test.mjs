@@ -710,3 +710,22 @@ test("pooled improvement over the v1 order can hide a loss on joint failures", (
     assert.equal(result.bothFailed.savedVsV1OrderMs, -9);
   }
 });
+
+test("regression costs agree with the joint-failure total when every switch loses", () => {
+  const training = fixture("archive", false, true);
+  const large = 2 ** 25;
+  const small = 2 ** -28;
+  const holdout = {schema: 1, receipts: [large, small, small].map((delay, index) => {
+    const row = fixture("boot", false, false).receipts[0];
+    row.id = "audit-" + (index + 2);
+    row.evidence.archive.elapsedMs = delay;
+    row.evidence.boot.elapsedMs = 0;
+    return row;
+  })};
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const result = score([training], [holdout, holdout], freezeFixedOrder([training]));
+    assert.equal(result.regressions.cases, 3);
+    assert.equal(result.bothFailed.netExtraMs, large + 2 * small);
+    assert.equal(result.regressions.totalExtraMs, result.bothFailed.netExtraMs);
+  }
+});

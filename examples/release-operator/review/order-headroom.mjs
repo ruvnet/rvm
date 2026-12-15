@@ -219,6 +219,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const v1Savings = [];
   const measuredOrderCases = {faster: 0, slower: 0, tied: 0};
   const oppositeTimingPredictions = [];
+  const regressionDeltas = [];
   let worstRegressionTerms = [0, 0];
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
   for (const { id, evidence } of holdout.receipts) {
@@ -240,7 +241,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
       if (Math.sign(extra) * Math.sign(modeledExtra) < 0) oppositeTimingPredictions.push(id);
       if (extra > 0) {
         regressions.cases++;
-        regressions.totalExtraMs += extra;
+        regressionDeltas.push(-paired[0], -paired[1]);
         // Compare the original paired durations before rounding each penalty.
         if (sumPairedDeltas([...worstRegressionTerms, -paired[0], -paired[1]]) > 0) {
           worstRegressionTerms = paired;
@@ -258,6 +259,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
     bothFailed.recordedDelayMs += evidence[evidence.order[0]].elapsedMs;
   }
   bothFailed.savedVsV1OrderMs = bothFailed.cases ? sumPairedDeltas(jointFailureV1Savings) : null;
+  regressions.totalExtraMs = sumPairedDeltas(regressionDeltas);
   bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
   const v1TrainingComparator = {
