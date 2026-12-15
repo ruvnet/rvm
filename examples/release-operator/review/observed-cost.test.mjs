@@ -1467,3 +1467,16 @@ test("adjacent audit slots prove a field policy window across partial snapshots"
   for (const row of rows.slice(0, 4)) row.evidence.archive.ok = false;
   assert.equal(replayWindow(snapshots, 24, 24).cases, 1);
 });
+
+test("boot first replay checks the recorded admission decision before scoring timings", () => {
+  const row = receipt("boot", true, true);
+  const review = fixtureReview(row, "release.boot");
+  for (const admissible of [true, false]) {
+    const log = ReceiptLog.fromJSON({receipts: review.steps});
+    log.append({runId: row.id, step: "admit-reorder", agent: "autogenous-wasm",
+      model: "deterministic", costUsd: 0, latencyMs: 1, input: {}, output: {admissible}, verdict: "pass"});
+    row.evidence.review = {...review, steps: log.entries()};
+    if (admissible) assert.equal(run(row).cases, 1);
+    else assert.throws(() => run(row), /reorder admission output/);
+  }
+});
