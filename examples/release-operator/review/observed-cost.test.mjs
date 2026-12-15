@@ -1235,6 +1235,8 @@ test("pooled complete generations detect when a manifest fell out of the previou
   const rows = Array.from({length: 66}, (_, i) =>
     ({...receipt("archive", true, true), id: "audit-" + (i + 1)}));
   const digest = "ab".repeat(32);
+  // Four recent archive failures make archive first a valid cost16p1 order.
+  for (const row of rows.slice(61, 65)) row.evidence.archive.ok = false;
   for (const [index, status] of [[0, "canary"], [65, "active"]]) {
     rows[index].evidence.delivery = {status, candidate: 3, digest};
     rows[index].evidence.review = fixtureReview(rows[index], "release.boot");
@@ -1425,4 +1427,20 @@ test("window coverage separates joint failures from single failures with identic
   assert.deepEqual(early.failingCases, late.failingCases);
   assert.deepEqual(early.jointFailureCases, {recorded: 2, timed: 1});
   assert.deepEqual(late.jointFailureCases, {recorded: 0, timed: 0});
+});
+
+test("field timing replay checks the order selected by a complete candidate history", () => {
+  const rows = Array.from({length: 5}, (_, i) => ({
+    ...receipt("archive", true, true), id: "audit-" + (10 + 2 * i)
+  }));
+  const field = rows.at(-1);
+  field.evidence.delivery = {status: "canary", candidate: 1, digest: "ab".repeat(32)};
+  field.evidence.review = fixtureReview(field, "release.boot");
+  const snapshot = {schema: 1, generation: 5, lastSlot: 18, receipts: rows};
+  // cost4p1 can select archive first, but four prior passes select boot.
+  assert.throws(() => replay(snapshot), /order contradicts.*history/);
+  assert.throws(() => replayWindow([snapshot], 18, 18), /order contradicts.*history/);
+  assert.equal(run(field).cases, 1);
+  for (const prior of rows.slice(0, 4)) prior.evidence.archive.ok = false;
+  assert.equal(replay(snapshot).cases, 5);
 });

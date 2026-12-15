@@ -101,6 +101,9 @@ export function sumPairedDeltas(deltas) {
   return sum + correction;
 }
 
+const fieldWindows = [2, 4, 8, 16, 32];
+const fieldPriors = [1, 2, 4, 8];
+
 function emptyOrderCoverage() {
   return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
 }
@@ -138,6 +141,21 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
       if (status === "active" && generation !== undefined && consecutive - 1 >= needed &&
           !receipts.slice(index - needed, index).some(row => row.evidence.delivery?.digest === digest))
         throw Error("Recorded active manifest has no prior receipt in the operator history");
+      const width = fieldWindows[candidate % 5];
+      const previousCount = Math.min(width, generation - 1);
+      if (generation !== undefined && consecutive - 1 >= previousCount) {
+        const prior = fieldPriors[Math.floor(candidate / 5)];
+        // The pinned selector pads the initial window with up to 23 archive failures.
+        let archive = prior + Math.min(23, width - previousCount);
+        let boot = prior;
+        for (const row of receipts.slice(index - previousCount, index)) {
+          if (!row.evidence.archive.ok) archive++;
+          if (!row.evidence.boot.ok) boot++;
+        }
+        const expectedFirst = 5 * archive >= 24 * boot ? "archive" : "boot";
+        if (e.order[0] !== expectedFirst)
+          throw Error("Recorded field order contradicts the candidate history");
+      }
       candidateByDigest.set(digest, candidate);
     }
     if (admitted || status === "rollback")
@@ -215,8 +233,8 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
         if (status !== "rollback" && (!Number.isInteger(candidate) || candidate < 0 || candidate >= 20))
           throw Error("Incomplete or invalid field policy identity");
         if (status !== "rollback" && e.order[0] === "archive") {
-          const width = [2, 4, 8, 16, 32][candidate % 5];
-          const prior = [1, 2, 4, 8][Math.floor(candidate / 5)];
+          const width = fieldWindows[candidate % 5];
+          const prior = fieldPriors[Math.floor(candidate / 5)];
           // Even a full window of archive failures and zero boot failures
           // cannot exceed these odds in the pinned delivery rule.
           if (5 * (prior + width) < 24 * prior)
