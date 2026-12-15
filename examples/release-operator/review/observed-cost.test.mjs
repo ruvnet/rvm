@@ -1465,6 +1465,12 @@ test("adjacent audit slots prove a field policy window across partial snapshots"
   assert.throws(() => run(...rows.slice(1)), /order contradicts.*history/);
   assert.throws(() => run(rows[0], ...rows.slice(2)), /order contradicts.*history/);
   assert.throws(() => run(rows[3], field), /order contradicts.*history/);
+  // At most four audits can follow slot 20 through slot 24, even with missing snapshots.
+  const sparse = [rows[0], field].map(row => ({schema: 1, receipts: [row]}));
+  assert.throws(() => replayWindow(sparse, 24, 24), /order contradicts.*history/);
+  assert.throws(() => run(rows[0], field), /order contradicts.*history/);
+  const outside = {...rows[0], id: "audit-19"};
+  assert.equal(run(outside, field).cases, 2);
   // One known archive failure leaves both orders possible over the three missing outcomes.
   rows[3].evidence.archive.ok = false;
   assert.equal(run(rows[3], field).cases, 2);
