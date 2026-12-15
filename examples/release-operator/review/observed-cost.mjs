@@ -587,7 +587,13 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, swapBenefitSlots, beneficialSwapCountBounds};
+  // Unobserved slots may contain beneficial swaps, except where the ledger
+  // proves no audit was committed. Neither bound estimates elapsed time.
+  const committedBeneficialSwapCountBounds = {
+    lower: beneficialSwapCountBounds.lower,
+    upper: beneficialSwapCountBounds.upper - slotsWithoutCommittedReceipt.length
+  };
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
 }
 
 // An explicit window can be scored only when every requested slot is observed.

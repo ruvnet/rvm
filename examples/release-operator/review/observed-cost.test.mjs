@@ -20,6 +20,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     failingCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
+    committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
     slotsWithoutCommittedReceipt: [],
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
@@ -35,6 +36,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
     failingCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
+    committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
     slotsWithoutCommittedReceipt: [],
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
@@ -1394,4 +1396,17 @@ test("an archive-first field receipt must be reachable for the recorded policy",
       }
     }
   }
+});
+
+test("a proven ledger gap cannot contain a committed audit that benefits from reordering", () => {
+  const receipts = [10, 14].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const snapshot = {schema: 1, receipts, generation: 2, lastSlot: 14};
+  const coverage = receiptWindowCoverage([snapshot], 10, 15);
+  assert.deepEqual(coverage.beneficialSwapCountBounds, {lower: 0, upper: 4});
+  assert.deepEqual(coverage.committedBeneficialSwapCountBounds, {lower: 0, upper: 1});
+  const partial = receiptWindowCoverage([{schema: 1, receipts}], 10, 15);
+  assert.deepEqual(partial.committedBeneficialSwapCountBounds, {lower: 0, upper: 4});
+  receipts[0].evidence.boot.ok = false;
+  assert.deepEqual(receiptWindowCoverage([snapshot], 10, 14).committedBeneficialSwapCountBounds,
+    {lower: 1, upper: 1});
 });
