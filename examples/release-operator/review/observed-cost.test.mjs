@@ -1292,3 +1292,14 @@ test("window bounds the count of beneficial swaps with partial durations and mis
   assert.deepEqual(window.beneficialSwapCountBounds, {lower: 2, upper: 4});
   assert.throws(() => replayWindow(snapshots, 1, 7), /Missing audit receipts/);
 });
+
+test("rolling holdout rejects a changed generation for an identical training receipt", () => {
+  const rows = Array.from({length: 65}, (_, i) => ({
+    ...receipt("archive", true, true), id: "audit-" + (100 + i)
+  }));
+  const training = [{schema: 1, generation: 64, lastSlot: 163, receipts: rows.slice(0, 64)}];
+  const later = {schema: 1, generation: 65, lastSlot: 164, receipts: rows.slice(1)};
+  const frozen = freezeFixedOrder(training);
+  assert.doesNotThrow(() => rollingFixedOrderHoldout(training, [later], frozen));
+  assert.throws(() => rollingFixedOrderHoldout(training, [{...later, generation: 66}], frozen), /generation/);
+});

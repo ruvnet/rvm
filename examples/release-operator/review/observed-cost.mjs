@@ -434,21 +434,25 @@ export function validateSnapshotForPooling(snapshot) {
   }
 }
 
-function uniqueReceipts(snapshots, trainingCases = 0) {
+export function recordSnapshotGenerations(snapshot, generationById) {
+  if (snapshot.generation === undefined) return;
+  for (const [index, receipt] of snapshot.receipts.entries()) {
+    const generation = snapshot.generation - snapshot.receipts.length + index + 1;
+    if (generationById.has(receipt.id) && generationById.get(receipt.id) !== generation)
+      throw Error("Conflicting generation for " + receipt.id);
+    generationById.set(receipt.id, generation);
+  }
+}
+
+function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map()) {
   if (!Number.isSafeInteger(trainingCases) || trainingCases < 0 || trainingCases > 360)
     throw Error("Invalid training case count");
   if (typeof snapshots === "string") throw Error("Expected a collection of audit snapshots");
   const byId = new Map();
-  const generationById = new Map();
   for (const snapshot of snapshots) {
     validateSnapshotForPooling(snapshot);
-    for (const [index, receipt] of snapshot.receipts.entries()) {
-      if (snapshot.generation !== undefined) {
-        const generation = snapshot.generation - snapshot.receipts.length + index + 1;
-        if (generationById.has(receipt.id) && generationById.get(receipt.id) !== generation)
-          throw Error("Conflicting generation for " + receipt.id);
-        generationById.set(receipt.id, generation);
-      }
+    recordSnapshotGenerations(snapshot, generationById);
+    for (const receipt of snapshot.receipts) {
       if (byId.has(receipt.id) && !isDeepStrictEqual(byId.get(receipt.id), receipt))
         throw Error("Conflicting copies of receipt " + receipt.id);
       byId.set(receipt.id, receipt);
@@ -575,10 +579,11 @@ export function replayWindow(snapshots, firstSlot, lastSlot) {
 }
 
 export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases, previousSlot) {
-  const receipts = uniqueReceipts(snapshots, trainingCases);
+  const generationById = new Map();
+  const receipts = uniqueReceipts(snapshots, trainingCases, generationById);
   if (!receipts.length) throw Error("Expected at least one retained audit receipt");
   validateSample?.(receipts);
-  return {receipts, score: replayReceipts(receipts, previousSlot)};
+  return {receipts, generationById, score: replayReceipts(receipts, previousSlot)};
 }
 
 export function replayHistory(snapshots) {
