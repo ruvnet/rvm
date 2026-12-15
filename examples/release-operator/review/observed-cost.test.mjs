@@ -1345,3 +1345,20 @@ test("scoring errors distinguish proven ledger gaps from missing snapshot covera
     });
   }
 });
+
+test("incumbent timings cannot claim a candidate on baseline or rollback", () => {
+  const row = receipt("archive", true, true);
+  row.evidence.review = fixtureReview(row, "release.boot");
+  for (const [status, digest] of [
+    ["baseline", "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"],
+    ["rollback", "ab".repeat(32)]
+  ]) {
+    row.evidence.delivery = {status, digest};
+    assert.equal(run(row).cases, 1);
+    for (const candidate of [0, 19, null]) {
+      row.evidence.delivery.candidate = candidate;
+      assert.throws(() => run(row), /cannot carry a candidate/);
+      assert.throws(() => replayWindow([{schema: 1, receipts: [row]}], 1, 1), /cannot carry a candidate/);
+    }
+  }
+});
