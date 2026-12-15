@@ -210,6 +210,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const comparison = summarize(holdout);
   // When both checks fail, the first completed check determines reporting delay.
   const jointFailureDeltas = [];
+  const jointFailureV1Savings = [];
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] };
   let reorderedCases = 0;
   let selectedV1ModeledDelayMs = 0;
@@ -249,12 +250,14 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
       }
     }
     if (evidence.archive.ok || evidence.boot.ok) continue;
+    jointFailureV1Savings.push(...terms);
     jointFailureDeltas.push(-paired[0], -paired[1]);
     if (extra > 0) bothFailed.regressedReceiptIds.push(id);
     bothFailed.cases++;
     bothFailed.selectedDelayMs += evidence[first].elapsedMs;
     bothFailed.recordedDelayMs += evidence[evidence.order[0]].elapsedMs;
   }
+  bothFailed.savedVsV1OrderMs = bothFailed.cases ? sumPairedDeltas(jointFailureV1Savings) : null;
   bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
   const v1TrainingComparator = {
