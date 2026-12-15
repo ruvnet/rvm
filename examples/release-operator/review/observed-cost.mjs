@@ -549,20 +549,31 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
 }
 
 function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
+  const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row.evidence]));
   const slotsWithoutCommittedReceipt = [];
-  // A pair of consecutive generations leaves no room for another committed
-  // receipt between them. It says nothing about uncommitted attempts.
-  for (let i = 1; i < receipts.length; i++) {
-    const previous = receipts[i - 1].id;
-    const current = receipts[i].id;
-    const generation = generations.get(previous);
-    if (generation === undefined || generations.get(current) !== generation + 1) continue;
-    const start = Math.max(firstSlot, Number(previous.slice(6)) + 1);
-    const end = Math.min(lastSlot, Number(current.slice(6)) - 1);
-    for (let slot = start; slot <= end; slot++) slotsWithoutCommittedReceipt.push(slot);
+  let excessMissingSlots = 0;
+  let previousAnchor;
+  for (const [index, row] of receipts.entries()) {
+    const generation = generations.get(row.id);
+    if (generation === undefined) continue;
+    const slot = Number(row.id.slice(6));
+    if (previousAnchor) {
+      // Each observed receipt between anchors already consumes one generation,
+      // including partial records outside the requested window.
+      const unseen = generation - previousAnchor.generation - (index - previousAnchor.index);
+      const start = Math.max(firstSlot, previousAnchor.slot + 1);
+      const end = Math.min(lastSlot, slot - 1);
+      let missing = 0;
+      for (let gap = start; gap <= end; gap++) {
+        if (bySlot.has(gap)) continue;
+        missing++;
+        if (unseen === 0) slotsWithoutCommittedReceipt.push(gap);
+      }
+      excessMissingSlots += Math.max(0, missing - unseen);
+    }
+    previousAnchor = {index, generation, slot};
   }
 
-  const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row.evidence]));
   const byFirstCheck = emptyOrderCoverage();
   const failingCases = {recorded: 0, timed: 0};
   const jointFailureCases = {recorded: 0, timed: 0};
@@ -627,7 +638,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   // proves no audit was committed. Neither bound estimates elapsed time.
   const committedBeneficialSwapCountBounds = {
     lower: beneficialSwapCountBounds.lower,
-    upper: beneficialSwapCountBounds.upper - slotsWithoutCommittedReceipt.length
+    upper: beneficialSwapCountBounds.upper - excessMissingSlots
   };
   return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
 }
