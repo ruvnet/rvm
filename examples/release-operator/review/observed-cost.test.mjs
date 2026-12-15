@@ -16,6 +16,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
   const history = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
   assert.deepEqual(receiptWindowCoverage(history, 2, 6), {
     missingTimingSlots: {archive: [3], boot: []},
+    missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
@@ -28,6 +29,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
 test("a window without snapshots reports every slot missing and cannot be scored", () => {
   assert.deepEqual(receiptWindowCoverage([], 40, 42), {
     missingTimingSlots: {archive: [], boot: []},
+    missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
@@ -1253,4 +1255,19 @@ test("a rejected delivery cannot supply provenance for an active field manifest"
   assert.throws(() => replay(snapshot), /active.*prior/);
   active.evidence.delivery.status = "canary";
   assert.equal(replay(snapshot).cases, 2);
+});
+
+test("missing durations affect the order difference only when the other check failed", () => {
+  const rows = [[true,true], [false,true], [true,false], [false,false], [false,false]]
+    .map(([a,b], i) => ({...receipt(i % 2 ? "boot" : "archive", a, b), id: "audit-" + (i + 1)}));
+  for (const {evidence} of rows) {
+    delete evidence.archive.elapsedMs;
+    delete evidence.boot.elapsedMs;
+  }
+  rows[4].evidence.boot.elapsedMs = 0;
+  const snapshots = [rows, rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const coverage = receiptWindowCoverage(snapshots, 1, 6);
+  assert.deepEqual(coverage.missingOrderDifferenceTimingSlots, {archive: [3,4,5], boot: [2,4]});
+  assert.deepEqual(coverage.missingSlots, [6]);
+  assert.throws(() => replayHistory(snapshots), /paired/);
 });

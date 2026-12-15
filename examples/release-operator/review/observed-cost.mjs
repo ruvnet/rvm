@@ -506,6 +506,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
   const missingTimingSlots = {archive: [], boot: []};
+  const missingOrderDifferenceTimingSlots = {archive: [], boot: []};
   for (let offset = 0; offset < expected; offset++) {
     const slot = firstSlot + offset;
     const evidence = bySlot.get(slot);
@@ -520,6 +521,9 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
     const bootTimed = Object.hasOwn(evidence.boot, "elapsedMs");
     if (!archiveTimed) missingTimingSlots.archive.push(slot);
     if (!bootTimed) missingTimingSlots.boot.push(slot);
+    // A check's duration cancels between the two orders if the other check passes.
+    if (!archiveTimed && !evidence.boot.ok) missingOrderDifferenceTimingSlots.archive.push(slot);
+    if (!bootTimed && !evidence.archive.ok) missingOrderDifferenceTimingSlots.boot.push(slot);
     if (!evidence.archive.ok || !evidence.boot.ok) {
       failingCases.recorded++;
       if (archiveTimed && bootTimed) {
@@ -537,7 +541,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, missingTimingSlots, byFirstCheck, timingPairs, failingCases, swapBenefitSlots};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, swapBenefitSlots};
 }
 
 // An explicit window can be scored only when every requested slot is observed.
