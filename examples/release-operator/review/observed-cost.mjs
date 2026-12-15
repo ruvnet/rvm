@@ -149,19 +149,20 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
         throw Error("Recorded active manifest has no prior receipt in the operator history");
       const width = fieldWindows[candidate % 5];
       const previousCount = generation === undefined ? width : Math.min(width, generation - 1);
-      if (consecutive - 1 >= previousCount) {
-        const prior = fieldPriors[Math.floor(candidate / 5)];
-        // The pinned selector pads the initial window with up to 23 archive failures.
-        let archive = prior + Math.min(23, width - previousCount);
-        let boot = prior;
-        for (const row of receipts.slice(index - previousCount, index)) {
-          if (!row.evidence.archive.ok) archive++;
-          if (!row.evidence.boot.ok) boot++;
-        }
-        const expectedFirst = 5 * archive >= 24 * boot ? "archive" : "boot";
-        if (e.order[0] !== expectedFirst)
-          throw Error("Recorded field order contradicts the candidate history");
+      const known = Math.min(previousCount, consecutive - 1);
+      const unknown = previousCount - known;
+      const prior = fieldPriors[Math.floor(candidate / 5)];
+      let archive = prior + Math.min(23, width - previousCount);
+      let boot = prior;
+      for (const row of receipts.slice(index - known, index)) {
+        if (!row.evidence.archive.ok) archive++;
+        if (!row.evidence.boot.ok) boot++;
       }
+      // Give each possible order its most favorable assignment of missing outcomes.
+      const possible = e.order[0] === "archive"
+        ? 5 * (archive + unknown) >= 24 * boot
+        : 5 * archive < 24 * (boot + unknown);
+      if (!possible) throw Error("Recorded field order contradicts the candidate history");
       candidateByDigest.set(digest, candidate);
     }
     if (admitted || status === "rollback")
