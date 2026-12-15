@@ -1082,7 +1082,7 @@ test("one field manifest cannot identify different candidates in a replay", () =
   });
   const snapshots = rows.map(row => ({schema: 1, receipts: [row]}));
   assert.equal(replayHistory(snapshots).cases, 2);
-  rows[1].evidence.delivery.candidate = 1;
+  rows[1].evidence.delivery.candidate = 3;
   assert.throws(() => run(...rows), /Conflicting candidates/);
   assert.throws(() => replayHistory(snapshots), /Conflicting candidates/);
   rows[1].evidence.delivery.digest = "cd".repeat(32);
@@ -1461,9 +1461,13 @@ test("adjacent audit slots prove a field policy window across partial snapshots"
   const snapshots = [rows.slice(2), rows.slice(0, 3)].map(receipts => ({schema: 1, receipts}));
   assert.throws(() => replayWindow(snapshots, 24, 24), /order contradicts.*history/);
   assert.throws(() => run(...rows), /order contradicts.*history/);
-  // A missing predecessor makes this four-outcome window indeterminate.
-  assert.equal(run(...rows.slice(1)).cases, 4);
-  assert.equal(run(rows[0], ...rows.slice(2)).cases, 4);
+  // Even if every unknown predecessor failed archive, one observed pass rules out archive first.
+  assert.throws(() => run(...rows.slice(1)), /order contradicts.*history/);
+  assert.throws(() => run(rows[0], ...rows.slice(2)), /order contradicts.*history/);
+  assert.throws(() => run(rows[3], field), /order contradicts.*history/);
+  // One known archive failure leaves both orders possible over the three missing outcomes.
+  rows[3].evidence.archive.ok = false;
+  assert.equal(run(rows[3], field).cases, 2);
   for (const row of rows.slice(0, 4)) row.evidence.archive.ok = false;
   assert.equal(replayWindow(snapshots, 24, 24).cases, 1);
 });
