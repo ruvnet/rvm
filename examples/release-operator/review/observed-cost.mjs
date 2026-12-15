@@ -142,8 +142,8 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
         throw Error("Repeated canary contradicts a retained field receipt");
       // The operator calls a digest active only if it appeared in its prior 64 receipts.
       // A partial snapshot can establish absence only with a complete predecessor window.
-      const needed = Math.min(64, generation - 1);
-      if (status === "active" && generation !== undefined && consecutive - 1 >= needed &&
+      const needed = generation === undefined ? 64 : Math.min(64, generation - 1);
+      if (status === "active" && consecutive - 1 >= needed &&
           !receipts.slice(index - needed, index).some(row => row.evidence.delivery?.digest === digest))
         throw Error("Recorded active manifest has no prior receipt in the operator history");
       const width = fieldWindows[candidate % 5];
