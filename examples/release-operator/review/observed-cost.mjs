@@ -552,25 +552,24 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row.evidence]));
   const slotsWithoutCommittedReceipt = [];
   let excessMissingSlots = 0;
-  let previousAnchor;
+  // Slot and receipt indices start at zero. The first committed receipt is generation one.
+  let previousAnchor = {index: -1, generation: 0, slot: -1};
   for (const [index, row] of receipts.entries()) {
     const generation = generations.get(row.id);
     if (generation === undefined) continue;
     const slot = Number(row.id.slice(6));
-    if (previousAnchor) {
-      // Each observed receipt between anchors already consumes one generation,
-      // including partial records outside the requested window.
-      const unseen = generation - previousAnchor.generation - (index - previousAnchor.index);
-      const start = Math.max(firstSlot, previousAnchor.slot + 1);
-      const end = Math.min(lastSlot, slot - 1);
-      let missing = 0;
-      for (let gap = start; gap <= end; gap++) {
-        if (bySlot.has(gap)) continue;
-        missing++;
-        if (unseen === 0) slotsWithoutCommittedReceipt.push(gap);
-      }
-      excessMissingSlots += Math.max(0, missing - unseen);
+    // Each observed receipt between anchors already consumes one generation,
+    // including partial records outside the requested window.
+    const unseen = generation - previousAnchor.generation - (index - previousAnchor.index);
+    const start = Math.max(firstSlot, previousAnchor.slot + 1);
+    const end = Math.min(lastSlot, slot - 1);
+    let missing = 0;
+    for (let gap = start; gap <= end; gap++) {
+      if (bySlot.has(gap)) continue;
+      missing++;
+      if (unseen === 0) slotsWithoutCommittedReceipt.push(gap);
     }
+    excessMissingSlots += Math.max(0, missing - unseen);
     previousAnchor = {index, generation, slot};
   }
 
