@@ -1523,3 +1523,16 @@ test("the first retained generation bounds beneficial swaps before the retained 
   // A partial snapshot alone gives no generation count for the prefix.
   assert.equal(receiptWindowCoverage([partial], 0, 8).committedBeneficialSwapCountBounds.upper, 9);
 });
+
+test("a later gap cannot make room for a generation preceding slot zero", () => {
+  const receipts = Array.from({length: 64}, (_, i) => ({
+    ...receipt("archive", true, true), id: "audit-" + (i === 0 ? 0 : i + 1)
+  }));
+  const snapshot = {schema: 1, generation: 65, lastSlot: 64, receipts};
+  // The tail fits in 65 slots, but the first retained row claims generation 2 at slot 0.
+  assert.throws(() => replay(snapshot), /generation/);
+  assert.throws(() => receiptWindowCoverage([snapshot], 0, 1), /generation/);
+  receipts[0].id = "audit-1";
+  assert.equal(replay(snapshot).cases, 64);
+  assert.equal(receiptWindowCoverage([snapshot], 1, 1).recorded, 1);
+});
