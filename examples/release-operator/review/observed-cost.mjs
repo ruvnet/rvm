@@ -113,14 +113,19 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
   const lastFence = new Map();
   const lastFieldReceipt = new Map();
   let previousGeneration;
+  let previousSlot;
   let consecutive = 0;
   for (const [index, receipt] of receipts.entries()) {
     const generation = generationById?.get(receipt.id);
-    consecutive = generation !== undefined && generation === previousGeneration + 1 ? consecutive + 1 : 1;
+    const slot = Number(receipt.id.slice(6));
+    // The ledger commits at most once per slot. Either clock can prove adjacency.
+    const adjacent = slot === previousSlot + 1 ||
+      (generation !== undefined && generation === previousGeneration + 1);
+    consecutive = adjacent ? consecutive + 1 : 1;
+    previousSlot = slot;
     previousGeneration = generation;
     const e = receipt.evidence;
     if (!e.delivery) continue;
-    const slot = Number(receipt.id.slice(6));
     const {status, digest, candidate} = e.delivery;
     const fence = lastFence.get(digest);
     const admitted = status === "canary" || status === "active";
@@ -142,8 +147,8 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
           !receipts.slice(index - needed, index).some(row => row.evidence.delivery?.digest === digest))
         throw Error("Recorded active manifest has no prior receipt in the operator history");
       const width = fieldWindows[candidate % 5];
-      const previousCount = Math.min(width, generation - 1);
-      if (generation !== undefined && consecutive - 1 >= previousCount) {
+      const previousCount = generation === undefined ? width : Math.min(width, generation - 1);
+      if (consecutive - 1 >= previousCount) {
         const prior = fieldPriors[Math.floor(candidate / 5)];
         // The pinned selector pads the initial window with up to 23 archive failures.
         let archive = prior + Math.min(23, width - previousCount);

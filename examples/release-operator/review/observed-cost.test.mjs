@@ -1444,3 +1444,20 @@ test("field timing replay checks the order selected by a complete candidate hist
   for (const prior of rows.slice(0, 4)) prior.evidence.archive.ok = false;
   assert.equal(replay(snapshot).cases, 5);
 });
+
+test("adjacent audit slots prove a field policy window across partial snapshots", () => {
+  const rows = Array.from({length: 5}, (_, i) => ({
+    ...receipt("archive", true, true), id: "audit-" + (20 + i)
+  }));
+  const field = rows.at(-1);
+  field.evidence.delivery = {status: "canary", candidate: 1, digest: "ab".repeat(32)};
+  field.evidence.review = fixtureReview(field, "release.boot");
+  const snapshots = [rows.slice(2), rows.slice(0, 3)].map(receipts => ({schema: 1, receipts}));
+  assert.throws(() => replayWindow(snapshots, 24, 24), /order contradicts.*history/);
+  assert.throws(() => run(...rows), /order contradicts.*history/);
+  // A missing predecessor makes this four-outcome window indeterminate.
+  assert.equal(run(...rows.slice(1)).cases, 4);
+  assert.equal(run(rows[0], ...rows.slice(2)).cases, 4);
+  for (const row of rows.slice(0, 4)) row.evidence.archive.ok = false;
+  assert.equal(replayWindow(snapshots, 24, 24).cases, 1);
+});
