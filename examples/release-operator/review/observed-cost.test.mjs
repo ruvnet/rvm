@@ -18,6 +18,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     missingTimingSlots: {archive: [3], boot: []},
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
+    jointFailureCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
@@ -34,6 +35,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
     missingTimingSlots: {archive: [], boot: []},
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
+    jointFailureCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
@@ -1409,4 +1411,18 @@ test("a proven ledger gap cannot contain a committed audit that benefits from re
   receipts[0].evidence.boot.ok = false;
   assert.deepEqual(receiptWindowCoverage([snapshot], 10, 14).committedBeneficialSwapCountBounds,
     {lower: 1, upper: 1});
+});
+
+test("window coverage separates joint failures from single failures with identical timing coverage", () => {
+  const rows = [receipt("archive", false, false), receipt("boot", false, false),
+    receipt("archive", false, true), receipt("boot", true, false)];
+  rows.forEach((row, i) => { row.id = "audit-" + (i + 1); });
+  delete rows[1].evidence.archive.elapsedMs;
+  delete rows[3].evidence.boot.elapsedMs;
+  const snapshots = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const early = receiptWindowCoverage(snapshots, 1, 2);
+  const late = receiptWindowCoverage(snapshots, 3, 4);
+  assert.deepEqual(early.failingCases, late.failingCases);
+  assert.deepEqual(early.jointFailureCases, {recorded: 2, timed: 1});
+  assert.deepEqual(late.jointFailureCases, {recorded: 0, timed: 0});
 });

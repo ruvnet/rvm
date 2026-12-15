@@ -534,6 +534,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row.evidence]));
   const byFirstCheck = emptyOrderCoverage();
   const failingCases = {recorded: 0, timed: 0};
+  const jointFailureCases = {recorded: 0, timed: 0};
   const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: []};
   const beneficialSwapCountBounds = {lower: 0, upper: 0};
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
@@ -570,6 +571,10 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     // A check's duration cancels between the two orders if the other check passes.
     if (!archiveTimed && !evidence.boot.ok) missingOrderDifferenceTimingSlots.archive.push(slot);
     if (!bootTimed && !evidence.archive.ok) missingOrderDifferenceTimingSlots.boot.push(slot);
+    if (!evidence.archive.ok && !evidence.boot.ok) {
+      jointFailureCases.recorded++;
+      if (archiveTimed && bootTimed) jointFailureCases.timed++;
+    }
     if (!evidence.archive.ok || !evidence.boot.ok) {
       failingCases.recorded++;
       if (archiveTimed && bootTimed) {
@@ -593,7 +598,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     lower: beneficialSwapCountBounds.lower,
     upper: beneficialSwapCountBounds.upper - slotsWithoutCommittedReceipt.length
   };
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
 }
 
 // An explicit window can be scored only when every requested slot is observed.
