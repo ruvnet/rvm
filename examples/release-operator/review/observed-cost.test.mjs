@@ -1341,7 +1341,7 @@ test("disjoint holdout histories must fit the elapsed slots across the training 
 test("consecutive committed generations identify ledger gaps even outside the sampled rows", () => {
   const rows = [10, 14].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
   const snapshot = {schema: 1, receipts: rows, generation: 2, lastSlot: 14};
-  assert.deepEqual(receiptWindowCoverage([snapshot, snapshot], 9, 15).slotsWithoutCommittedReceipt, [11, 12, 13]);
+  assert.deepEqual(receiptWindowCoverage([snapshot, snapshot], 9, 15).slotsWithoutCommittedReceipt, [9, 11, 12, 13]);
   assert.deepEqual(receiptWindowCoverage([snapshot], 12, 13).slotsWithoutCommittedReceipt, [12, 13]);
   assert.deepEqual(receiptWindowCoverage([{schema: 1, receipts: rows}], 12, 13).slotsWithoutCommittedReceipt, []);
   assert.throws(() => replayWindow([snapshot], 10, 14), /Missing audit receipts/);
@@ -1506,4 +1506,20 @@ test("a generation gap limits beneficial swaps even when the missing audit slot 
   const resolved = receiptWindowCoverage([late, partial, early, partial], 11, 13);
   assert.deepEqual(resolved.committedBeneficialSwapCountBounds, {lower: 0, upper: 0});
   assert.deepEqual(resolved.slotsWithoutCommittedReceipt, [11, 12, 13]);
+});
+
+test("the first retained generation bounds beneficial swaps before the retained window", () => {
+  const at = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const retained = Array.from({length: 64}, (_, i) => at(10 + i));
+  const snapshot = {schema: 1, generation: 65, lastSlot: 73, receipts: retained};
+  // The first retained receipt is generation 2. Only one earlier audit can exist.
+  const before = receiptWindowCoverage([snapshot], 0, 9);
+  assert.deepEqual(before.committedBeneficialSwapCountBounds, {lower: 0, upper: 1});
+  assert.deepEqual(before.slotsWithoutCommittedReceipt, []);
+  const partial = {schema: 1, receipts: [at(9)]};
+  const located = receiptWindowCoverage([partial, snapshot], 0, 8);
+  assert.deepEqual(located.committedBeneficialSwapCountBounds, {lower: 0, upper: 0});
+  assert.deepEqual(located.slotsWithoutCommittedReceipt, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  // A partial snapshot alone gives no generation count for the prefix.
+  assert.equal(receiptWindowCoverage([partial], 0, 8).committedBeneficialSwapCountBounds.upper, 9);
 });
