@@ -37,6 +37,7 @@ const reviewInputDigest = {
   archive: "43f021c2063178af9bd6156b005cd906715cc4c48cf7510a6bdaa792996fb012",
   boot: "1a84bc693836cc61244d08938d05dce2390d80299eb9814f6d0b8636bc5e9277"
 };
+const admittedReorderDigest = hash({admissible: true});
 const allowedDecisionDigest = hash({allowed: true, reason: "allowed"});
 // Exact SHA256 of the commissioned ADR 162 baseline manifest.
 const baselineManifestDigest = "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e";
@@ -283,6 +284,9 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
         throw Error("Recorded review model differs from the pinned deterministic reviewer");
       if (steps.some(step => (versioned || Object.hasOwn(step, "costUsd")) && step.costUsd !== 0))
         throw Error("Recorded review cost differs from the pinned zero-cost reviewer");
+      if (bootFirst && (versioned || Object.hasOwn(steps.at(-1), "outputHash")) &&
+          steps.at(-1).outputHash !== admittedReorderDigest)
+        throw Error("Recorded reorder admission output differs from pinned approval");
       for (const step of steps.slice(0, e.order.length)) {
         if ((versioned || Object.hasOwn(step, "inputHash")) && step.inputHash !== reviewInputDigest[step.step])
           throw Error("Recorded diagnostic review input differs from pinned capability request");
