@@ -20,6 +20,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     failingCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
+    slotsWithoutCommittedReceipt: [],
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
@@ -34,6 +35,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
     failingCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
+    slotsWithoutCommittedReceipt: [],
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
     timingPairs: {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0}
@@ -1318,4 +1320,13 @@ test("disjoint holdout histories must fit the elapsed slots across the training 
     assert.throws(() => score(training, [snapshot(164, 129)], frozen), /generation/);
     assert.throws(() => score(training, [snapshot(164, 127)], frozen), /generation/);
   }
+});
+
+test("consecutive committed generations identify ledger gaps even outside the sampled rows", () => {
+  const rows = [10, 14].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const snapshot = {schema: 1, receipts: rows, generation: 2, lastSlot: 14};
+  assert.deepEqual(receiptWindowCoverage([snapshot, snapshot], 9, 15).slotsWithoutCommittedReceipt, [11, 12, 13]);
+  assert.deepEqual(receiptWindowCoverage([snapshot], 12, 13).slotsWithoutCommittedReceipt, [12, 13]);
+  assert.deepEqual(receiptWindowCoverage([{schema: 1, receipts: rows}], 12, 13).slotsWithoutCommittedReceipt, []);
+  assert.throws(() => replayWindow([snapshot], 10, 14), /Missing audit receipts/);
 });

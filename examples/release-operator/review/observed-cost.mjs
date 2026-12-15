@@ -502,7 +502,21 @@ export function parseWindowSlots(first, last) {
 // Count only the order actually executed. Missing slots have no observed order.
 export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   validateWindow(firstSlot, lastSlot);
-  return coverageForReceipts(uniqueReceipts(snapshots), firstSlot, lastSlot);
+  const generations = new Map();
+  const receipts = uniqueReceipts(snapshots, 0, generations);
+  const slotsWithoutCommittedReceipt = [];
+  // A pair of consecutive generations leaves no room for another committed
+  // receipt between them. It says nothing about uncommitted attempts.
+  for (let i = 1; i < receipts.length; i++) {
+    const previous = receipts[i - 1].id;
+    const current = receipts[i].id;
+    const generation = generations.get(previous);
+    if (generation === undefined || generations.get(current) !== generation + 1) continue;
+    const start = Math.max(firstSlot, Number(previous.slice(6)) + 1);
+    const end = Math.min(lastSlot, Number(current.slice(6)) - 1);
+    for (let slot = start; slot <= end; slot++) slotsWithoutCommittedReceipt.push(slot);
+  }
+  return {...coverageForReceipts(receipts, firstSlot, lastSlot), slotsWithoutCommittedReceipt};
 }
 
 function coverageForReceipts(receipts, firstSlot, lastSlot) {
