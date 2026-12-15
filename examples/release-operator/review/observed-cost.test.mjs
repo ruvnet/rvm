@@ -1330,3 +1330,18 @@ test("consecutive committed generations identify ledger gaps even outside the sa
   assert.deepEqual(receiptWindowCoverage([{schema: 1, receipts: rows}], 12, 13).slotsWithoutCommittedReceipt, []);
   assert.throws(() => replayWindow([snapshot], 10, 14), /Missing audit receipts/);
 });
+
+test("scoring errors distinguish proven ledger gaps from missing snapshot coverage", () => {
+  const rows = [10, 14].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const snapshot = {schema: 1, generation: 2, lastSlot: 14, receipts: rows};
+  for (const [first, last, missing, proven] of [
+    [12, 13, [12, 13], [12, 13]],
+    [13, 15, [13, 15], [13]]
+  ]) {
+    assert.throws(() => replayWindow([snapshot], first, last), error => {
+      assert.deepEqual(error.incompleteWindow.missingSlots, missing);
+      assert.deepEqual(error.incompleteWindow.slotsWithoutCommittedReceipt, proven);
+      return true;
+    });
+  }
+});
