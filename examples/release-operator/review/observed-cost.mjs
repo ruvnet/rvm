@@ -311,7 +311,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
         bootLowerMs: bootLower, availableUpperMs: intervalUpper};
       throw error;
     }
-    if (Object.hasOwn(e, "passed") && e.passed !== (e.archive.ok && e.boot.ok))
+    if ((internalV1 || Object.hasOwn(e, "passed")) && e.passed !== (e.archive.ok && e.boot.ok))
       throw Error("Recorded verdict disagrees with diagnostic outcomes");
     const [first, second] = e.order;
     // Count actual outcomes even when the elapsed time for a check is missing.

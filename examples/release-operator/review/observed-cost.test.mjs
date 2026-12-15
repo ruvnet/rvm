@@ -713,6 +713,7 @@ test("a recorded completion cannot supply timing evidence before its audit slot 
 
 test("a successful v1 internal archive probe must identify the measured archive", () => {
   const row = {...receipt("archive", true, true), version: 1, provider: "internal"};
+  row.evidence.passed = true;
   row.evidence.boot.debianVersion = "13.7";
   row.evidence.boot.bootMs = 10;
   const snapshot = {schema: 1, receipts: [row]};
@@ -727,6 +728,7 @@ test("a successful v1 internal archive probe must identify the measured archive"
 
 test("a successful internal v1 boot must identify the measured Debian release", () => {
   const row = {...receipt("boot", false, true), version: 1, provider: "internal"};
+  row.evidence.passed = false;
   row.evidence.archive.error = "Archive verification failed";
   const snapshot = {schema: 1, receipts: [row]};
   assert.throws(() => replay(snapshot), /Debian version/);
@@ -746,6 +748,7 @@ test("a successful internal v1 boot must identify the measured Debian release", 
 
 test("failed internal v1 probes require their recorded failure category", () => {
   const row = {...receipt("archive", false, false), version: 1, provider: "internal"};
+  row.evidence.passed = false;
   const snapshot = {schema: 1, receipts: [row]};
   const errors = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
   for (const check of Object.keys(errors)) row.evidence[check].error = errors[check];
@@ -907,6 +910,7 @@ test("positive possible savings can coexist with a fixed order regression", () =
 
 test("internal v1 probe failures cannot carry a successful probe payload into replay", () => {
   const row = {...receipt("archive", false, false), version: 1, provider: "internal"};
+  row.evidence.passed = false;
   row.evidence.archive.error = "Archive verification failed";
   row.evidence.boot.error = "Guest boot verification failed";
   const snapshot = {schema: 1, receipts: [row]};
@@ -1361,4 +1365,15 @@ test("incumbent timings cannot claim a candidate on baseline or rollback", () =>
       assert.throws(() => replayWindow([{schema: 1, receipts: [row]}], 1, 1), /cannot carry a candidate/);
     }
   }
+});
+
+test("internal v1 timings require the probe's overall verdict", () => {
+  const row = {...receipt("archive", false, false), version: 1, provider: "internal"};
+  row.evidence.archive.error = "Archive verification failed";
+  row.evidence.boot.error = "Guest boot verification failed";
+  const snapshot = {schema: 1, receipts: [row]};
+  assert.throws(() => replay(snapshot), /verdict/);
+  assert.throws(() => replayWindow([snapshot], 1, 1), /verdict/);
+  row.evidence.passed = false;
+  assert.equal(replay(snapshot).cases, 1);
 });
