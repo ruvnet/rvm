@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validateDeliveryHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -114,7 +114,7 @@ export function rollingFixedOrderHoldout(trainingSnapshots, rollingSnapshots, ex
     }
     if (!foundLater) throw Error("Expected a later holdout receipt");
   }
-  return scoreHoldout(frozen, laterSnapshots(), training.receipts);
+  return scoreHoldout(frozen, laterSnapshots(), training);
 }
 
 export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedFreeze) {
@@ -122,7 +122,7 @@ export function fixedOrderHoldout(trainingSnapshots, holdoutSnapshots, expectedF
   const frozen = freezeTraining(training);
   if (expectedFreeze !== undefined && !isDeepStrictEqual(expectedFreeze, frozen))
     throw Error("Training inputs or order differ from the expected freeze");
-  return scoreHoldout(frozen, holdoutSnapshots, training.receipts);
+  return scoreHoldout(frozen, holdoutSnapshots, training);
 }
 
 // Keep the two timing terms separate until the final sum. Even a correctly
@@ -149,7 +149,7 @@ function leaveOneOutSavings(receipts, savings) {
   };
 }
 
-function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
+function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, generationById}) {
   // Work relative to the final training slot so epoch-sized numbers do not
   // discard the fractional milliseconds in measured durations.
   const trainingEndSlot = Number(frozen.trainingEnd.slice(6));
@@ -190,7 +190,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
   const holdout = replayHistoryWithReceipts(holdoutSnapshots, receipts => {
     if (trainingEndSlot >= Number(receipts[0].id.slice(6)))
       throw Error("Holdout slots must follow all training slots");
-    validateDeliveryHistory([...trainingReceipts, ...receipts]);
+    validatePooledHistory([...trainingReceipts, ...receipts], generationById);
     // Without a completion timestamp, slot opening is the earliest possible completion.
     const earliestCompletion = row => row.verifiedAt
       ? Date.parse(row.verifiedAt) - originMs
@@ -206,7 +206,7 @@ function scoreHoldout(frozen, holdoutSnapshots, trainingReceipts) {
       if (row.verifiedAt && secondLower >= gapMs + 1)
         throw Error("Holdout first diagnostic completed before the training cutoff");
     }
-  }, trainingCases, trainingEndSlot);
+  }, trainingCases, trainingEndSlot, generationById);
   const holdoutStart = holdout.receipts[0].id;
   const missingHoldoutSlotRanges = holdout.score.missingSlotRanges ?? [];
   const comparison = summarize(holdout);

@@ -1303,3 +1303,19 @@ test("rolling holdout rejects a changed generation for an identical training rec
   assert.doesNotThrow(() => rollingFixedOrderHoldout(training, [later], frozen));
   assert.throws(() => rollingFixedOrderHoldout(training, [{...later, generation: 66}], frozen), /generation/);
 });
+
+test("disjoint holdout histories must fit the elapsed slots across the training cutoff", () => {
+  const snapshot = (start, generation) => ({
+    schema: 1, generation, lastSlot: start + 63,
+    receipts: Array.from({length: 64}, (_, i) => ({
+      ...receipt("archive", true, true), id: "audit-" + (start + i)
+    }))
+  });
+  const training = [snapshot(100, 64)];
+  const frozen = freezeFixedOrder(training);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    assert.doesNotThrow(() => score(training, [snapshot(164, 128)], frozen));
+    assert.throws(() => score(training, [snapshot(164, 129)], frozen), /generation/);
+    assert.throws(() => score(training, [snapshot(164, 127)], frozen), /generation/);
+  }
+});

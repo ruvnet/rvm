@@ -461,6 +461,11 @@ function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map()
     }
   }
   const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
+  validatePooledHistory(receipts, generationById);
+  return receipts;
+}
+
+export function validatePooledHistory(receipts, generationById) {
   // Every unique receipt consumes one generation, including receipts from partial snapshots.
   let minimumGeneration = 1;
   let previousSlotOffset;
@@ -478,7 +483,6 @@ function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map()
     minimumGeneration = generation + 1;
   }
   validateDeliveryHistory(receipts, false, generationById);
-  return receipts;
 }
 
 function validateWindow(firstSlot, lastSlot) {
@@ -578,8 +582,7 @@ export function replayWindow(snapshots, firstSlot, lastSlot) {
   return {firstSlot, lastSlot, ...replayReceipts(receipts)};
 }
 
-export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases, previousSlot) {
-  const generationById = new Map();
+export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases, previousSlot, generationById = new Map()) {
   const receipts = uniqueReceipts(snapshots, trainingCases, generationById);
   if (!receipts.length) throw Error("Expected at least one retained audit receipt");
   validateSample?.(receipts);
