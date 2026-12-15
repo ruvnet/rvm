@@ -206,6 +206,9 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);
     if (!Number.isSafeInteger(slot) || slot <= previous || receipt.mode !== "audit" ||
         receipt.actualMoneyMovedCents !== 0) throw Error("Invalid audit sequence");
+    const generation = generationById?.get(receipt.id);
+    if (generation !== undefined && generation - 1 > slot)
+      throw Error("Checkpoint generation exceeds the available audit slots");
     // A check may finish in a later slot, including across a UTC day boundary.
     let slotElapsedMs;
     if (Object.hasOwn(receipt, "verifiedAt")) {
