@@ -1245,9 +1245,15 @@ test("pooled complete generations detect when a manifest fell out of the previou
     ({schema: 1, generation: end, lastSlot: end, receipts: rows.slice(end - 64, end)}));
   assert.equal(replay(history[1]).cases, 64);
   assert.throws(() => replayHistory(history), /active.*prior/);
+  // Even without generation metadata, 64 consecutive predecessors exclude the old canary.
+  const partial = history.map(({receipts}) => ({schema: 1, receipts}));
+  assert.throws(() => replayHistory(partial), /active.*prior/);
+  const gap = partial.map(({receipts}) => ({schema: 1, receipts: receipts.filter(row => row.id !== "audit-20")}));
+  assert.equal(replayHistory(gap).cases, 65);
   rows[1].evidence.delivery = {...rows[65].evidence.delivery};
   rows[1].evidence.review = fixtureReview(rows[1], "release.boot");
   assert.equal(replayHistory(history).cases, 66);
+  assert.equal(replayHistory(partial).cases, 66);
 });
 
 test("a rejected delivery cannot supply provenance for an active field manifest", () => {
