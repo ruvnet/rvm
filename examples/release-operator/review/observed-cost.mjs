@@ -149,12 +149,15 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
         throw Error("Recorded active manifest has no prior receipt in the operator history");
       const width = fieldWindows[candidate % 5];
       const previousCount = generation === undefined ? width : Math.min(width, generation - 1);
-      const known = Math.min(previousCount, consecutive - 1);
-      const unknown = previousCount - known;
+      // One commit per slot bounds the age of sparse observations even across a gap.
+      const start = Math.max(0, index - previousCount);
+      const known = receipts.slice(start, index).filter((row, offset) =>
+        index - (start + offset) < consecutive || slot - Number(row.id.slice(6)) <= width);
+      const unknown = previousCount - known.length;
       const prior = fieldPriors[Math.floor(candidate / 5)];
       let archive = prior + Math.min(23, width - previousCount);
       let boot = prior;
-      for (const row of receipts.slice(index - known, index)) {
+      for (const row of known) {
         if (!row.evidence.archive.ok) archive++;
         if (!row.evidence.boot.ok) boot++;
       }
