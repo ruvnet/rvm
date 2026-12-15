@@ -502,6 +502,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
   const byFirstCheck = emptyOrderCoverage();
   const failingCases = {recorded: 0, timed: 0};
   const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: []};
+  const beneficialSwapCountBounds = {lower: 0, upper: 0};
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
@@ -512,9 +513,21 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
     const evidence = bySlot.get(slot);
     if (!evidence) {
       missingSlots.push(slot);
+      beneficialSwapCountBounds.upper++;
       continue;
     }
     const [first, second] = evidence.order;
+    // With fixed durations a swap saves time only when the second check failed.
+    // For joint failures the first duration must strictly exceed the second.
+    // These count bounds use diagnostic evidence alone, so can be conservative.
+    if (!evidence[second].ok) {
+      const firstLower = first === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
+      const firstUpper = evidence[first].elapsedMs ?? maxDurationMs;
+      const secondLower = second === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
+      const secondUpper = evidence[second].elapsedMs ?? maxDurationMs;
+      if (firstLower > (evidence[first].ok ? 0 : secondUpper)) beneficialSwapCountBounds.lower++;
+      if (firstUpper > (evidence[first].ok ? 0 : secondLower)) beneficialSwapCountBounds.upper++;
+    }
     const group = byFirstCheck[first];
     group.recorded++;
     const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
@@ -541,7 +554,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot) {
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, swapBenefitSlots};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, swapBenefitSlots, beneficialSwapCountBounds};
 }
 
 // An explicit window can be scored only when every requested slot is observed.

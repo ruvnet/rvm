@@ -19,6 +19,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
+    beneficialSwapCountBounds: {lower: 0, upper: 3},
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
@@ -32,6 +33,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
+    beneficialSwapCountBounds: {lower: 0, upper: 3},
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
     timingPairs: {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0}
@@ -1270,4 +1272,23 @@ test("missing durations affect the order difference only when the other check fa
   assert.deepEqual(coverage.missingOrderDifferenceTimingSlots, {archive: [3,4,5], boot: [2,4]});
   assert.deepEqual(coverage.missingSlots, [6]);
   assert.throws(() => replayHistory(snapshots), /paired/);
+});
+
+test("window bounds the count of beneficial swaps with partial durations and missing receipts", () => {
+  const rows = [
+    receipt("archive", true, false),
+    receipt("archive", true, false),
+    receipt("boot", false, false),
+    receipt("boot", true, true),
+    receipt("archive", false, true),
+    receipt("boot", false, false)
+  ].map((row, index) => ({...row, id: "audit-" + (index + 1)}));
+  delete rows[0].evidence.boot.elapsedMs; // Moving the failing check saves the known first duration.
+  rows[1].evidence.archive.elapsedMs = 0;
+  delete rows[1].evidence.boot.elapsedMs; // A zero first duration rules out a saving.
+  delete rows[2].evidence.boot.elapsedMs; // Either failure could be faster.
+  const snapshots = [rows, rows.slice(2)].map(receipts => ({schema: 1, receipts}));
+  const window = receiptWindowCoverage(snapshots, 1, 7);
+  assert.deepEqual(window.beneficialSwapCountBounds, {lower: 2, upper: 4});
+  assert.throws(() => replayWindow(snapshots, 1, 7), /Missing audit receipts/);
 });
