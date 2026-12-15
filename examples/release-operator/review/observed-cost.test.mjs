@@ -1536,3 +1536,18 @@ test("a later gap cannot make room for a generation preceding slot zero", () => 
   assert.equal(replay(snapshot).cases, 64);
   assert.equal(receiptWindowCoverage([snapshot], 1, 1).recorded, 1);
 });
+
+test("a joint failure's completion time can settle the swap count without a second timing", () => {
+  const row = receipt("archive", false, false);
+  row.verifiedAt = new Date(21600000 + 19).toISOString();
+  row.evidence.archive.elapsedMs = 10;
+  delete row.evidence.boot.elapsedMs;
+  const bounds = () => receiptWindowCoverage([{schema: 1, receipts: [row]}], 1, 1).committedBeneficialSwapCountBounds;
+  // Both checks took strictly less than 20 ms together. Boot must have been quicker.
+  assert.deepEqual(bounds(), {lower: 1, upper: 1});
+  row.evidence.order.reverse();
+  assert.deepEqual(bounds(), {lower: 0, upper: 0});
+  row.verifiedAt = new Date(21600000 + 20).toISOString();
+  assert.deepEqual(bounds(), {lower: 0, upper: 1});
+  assert.throws(() => run(row), /paired check durations/);
+});
