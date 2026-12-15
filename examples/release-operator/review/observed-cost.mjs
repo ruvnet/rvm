@@ -552,7 +552,7 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
 }
 
 function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
-  const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row.evidence]));
+  const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row]));
   const slotsWithoutCommittedReceipt = [];
   let excessMissingSlots = 0;
   // Slot and receipt indices start at zero. The first committed receipt is generation one.
@@ -588,23 +588,34 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const missingOrderDifferenceTimingSlots = {archive: [], boot: []};
   for (let offset = 0; offset < expected; offset++) {
     const slot = firstSlot + offset;
-    const evidence = bySlot.get(slot);
-    if (!evidence) {
+    const row = bySlot.get(slot);
+    if (!row) {
       missingSlots.push(slot);
       beneficialSwapCountBounds.upper++;
       continue;
     }
+    const evidence = row.evidence;
     const [first, second] = evidence.order;
     // With fixed durations a swap saves time only when the second check failed.
     // For joint failures the first duration must strictly exceed the second.
-    // These count bounds use diagnostic evidence alone, so can be conservative.
     if (!evidence[second].ok) {
       const firstLower = first === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
       const firstUpper = evidence[first].elapsedMs ?? maxDurationMs;
       const secondLower = second === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
       const secondUpper = evidence[second].elapsedMs ?? maxDurationMs;
-      if (firstLower > (evidence[first].ok ? 0 : secondUpper)) beneficialSwapCountBounds.lower++;
-      if (firstUpper > (evidence[first].ok ? 0 : secondLower)) beneficialSwapCountBounds.upper++;
+      let guaranteed = firstLower > (evidence[first].ok ? 0 : secondUpper);
+      let possible = firstUpper > (evidence[first].ok ? 0 : secondLower);
+      if (!evidence[first].ok && row.verifiedAt !== undefined) {
+        // A tie at either lower bound requires both sequential checks to fit
+        // before the exclusive end of the recorded completion millisecond.
+        const end = Date.parse(row.verifiedAt) - slot * 21600000 + 1;
+        const review = evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [];
+        const tieFits = duration => sumPairedDeltas([duration, duration, ...review, -end]) < 0;
+        guaranteed ||= !tieFits(firstLower);
+        possible &&= tieFits(secondLower);
+      }
+      if (guaranteed) beneficialSwapCountBounds.lower++;
+      if (possible) beneficialSwapCountBounds.upper++;
     }
     const group = byFirstCheck[first];
     group.recorded++;
