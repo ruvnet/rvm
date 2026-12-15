@@ -214,6 +214,14 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
           throw Error("Incomplete or invalid field policy identity");
         if (status !== "rollback" && (!Number.isInteger(candidate) || candidate < 0 || candidate >= 20))
           throw Error("Incomplete or invalid field policy identity");
+        if (status !== "rollback" && e.order[0] === "archive") {
+          const width = [2, 4, 8, 16, 32][candidate % 5];
+          const prior = [1, 2, 4, 8][Math.floor(candidate / 5)];
+          // Even a full window of archive failures and zero boot failures
+          // cannot exceed these odds in the pinned delivery rule.
+          if (5 * (prior + width) < 24 * prior)
+            throw Error("Recorded field candidate cannot select archive first");
+        }
       }
     }
     let reviewElapsedMs = 0;

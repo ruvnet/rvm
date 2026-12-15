@@ -1055,7 +1055,7 @@ test("field policy replay requires the candidate ID and exact manifest digest", 
   row.evidence.review = fixtureReview(row, "release.boot");
   const digest = "ab".repeat(32);
   for (const status of ["canary", "active"]) {
-    for (const candidate of [0, 19]) {
+    for (const candidate of [1, 19]) {
       row.evidence.delivery = {status, candidate, digest};
       assert.equal(run(row).cases, 1);
     }
@@ -1073,7 +1073,7 @@ test("one field manifest cannot identify different candidates in a replay", () =
     const row = receipt("archive", true, true);
     row.id = "audit-" + (index + 1);
     row.evidence.review = fixtureReview(row, "release.boot");
-    row.evidence.delivery = {status, candidate: 0, digest: "ab".repeat(32)};
+    row.evidence.delivery = {status, candidate: 2, digest: "ab".repeat(32)};
     return row;
   });
   const snapshots = rows.map(row => ({schema: 1, receipts: [row]}));
@@ -1376,4 +1376,22 @@ test("internal v1 timings require the probe's overall verdict", () => {
   assert.throws(() => replayWindow([snapshot], 1, 1), /verdict/);
   row.evidence.passed = false;
   assert.equal(replay(snapshot).cases, 1);
+});
+
+test("an archive-first field receipt must be reachable for the recorded policy", () => {
+  const row = receipt("archive", true, true);
+  row.evidence.review = fixtureReview(row, "release.boot");
+  const snapshot = {schema: 1, receipts: [row]};
+  const alwaysBootFirst = new Set([0, 5, 6, 10, 11, 12, 15, 16, 17, 18]);
+  for (const status of ["active", "canary"]) {
+    for (let candidate = 0; candidate < 20; candidate++) {
+      row.evidence.delivery = {status, candidate, digest: "ab".repeat(32)};
+      if (alwaysBootFirst.has(candidate)) {
+        assert.throws(() => run(row), /cannot select archive first/);
+        assert.throws(() => replayWindow([snapshot], 1, 1), /cannot select archive first/);
+      } else {
+        assert.equal(run(row).cases, 1);
+      }
+    }
+  }
 });
