@@ -434,6 +434,39 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay_grid_orders(initial)
 
+    def test_failure_order_groups_ignore_only_passed_costs(self):
+        from reversal_lag import replay_grid_orders
+        rows = [{"id": f"audit-{i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": True}, "boot": {"ok": True}}}
+                for i in range(12)]
+        checkpoint = {"schema": 1, "generation": 12, "lastSlot": 11, "receipts": rows}
+        passed = replay_grid_orders(checkpoint)
+        self.assertGreater(len(passed["groups"]), 1)
+        self.assertEqual(len(passed["failure_order_groups"]), 1)
+        self.assertEqual(passed["failed_slots"], [])
+        rows[2]["evidence"]["archive"]["ok"] = False
+        rows[4]["evidence"]["boot"]["ok"] = False
+        rows[7]["evidence"] = {"archive": {"ok": False}, "boot": {"ok": False}}
+        report = replay_grid_orders(checkpoint)
+        self.assertEqual(report["failed_slots"], [2, 4, 7])
+        # Distinct synthetic costs ensure every decision on a failure can be
+        # distinguished, including which diagnostic ran first on joint failure.
+        groups_by_cost = {}
+        for group in report["groups"]:
+            total = 0
+            for i, row in enumerate(rows):
+                first = "archive" if i in group["archive_first_slots"] else "boot"
+                second = "boot" if first == "archive" else "archive"
+                duration = {"archive": 4**i, "boot": 2 * 4**i}
+                total += duration[first]
+                if row["evidence"][first]["ok"]:
+                    total += duration[second]
+            groups_by_cost.setdefault(total, set()).update(group["settings"])
+        expected = {frozenset(names) for names in groups_by_cost.values()}
+        actual = {frozenset(g["settings"]) for g in report["failure_order_groups"]}
+        self.assertGreater(len(expected), 1)
+        self.assertEqual(actual, expected)
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
