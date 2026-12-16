@@ -230,7 +230,19 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   const regressionDeltas = [];
   let worstRegressionTerms = [0, 0];
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
-  for (const { id, evidence } of holdout.receipts) {
+  const trainingTimestamps = trainingReceipts.filter(row => row.verifiedAt)
+    .map(row => Date.parse(row.verifiedAt));
+  const lastRecordedTrainingMs = Math.max(...trainingTimestamps);
+  const startedBeforeTrainingCompletion = [];
+  for (const { id, evidence, verifiedAt } of holdout.receipts) {
+    // The first result may arrive after training even though its check began
+    // earlier. Only report overlap proved by the two full sequential timings
+    // and the exclusive upper edge of the receipt's completion millisecond.
+    if (verifiedAt && Number.isFinite(lastRecordedTrainingMs)) {
+      const gap = Date.parse(verifiedAt) - lastRecordedTrainingMs;
+      if (sumPairedDeltas([gap, 1, -evidence.archive.elapsedMs, -evidence.boot.elapsedMs]) <= 0)
+        startedBeforeTrainingCompletion.push(id);
+    }
     const selectedV1 = v1ReportingDelayMs(evidence, first);
     selectedV1ModeledDelayMs += selectedV1;
     const [recordedFirst] = evidence.order;
@@ -288,6 +300,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, trainingOrderEvidence, worstTrainingOmission, holdoutCases: comparison.cases,
+    ...(startedBeforeTrainingCompletion.length ? {startedBeforeTrainingCompletion} : {}),
     ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),
     selectedDelayMs, selectedV1ModeledDelayMs, v1TrainingComparator,
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs

@@ -745,3 +745,23 @@ test("both passing orders and the hindsight minimum equal the measured delay", (
   assert.deepEqual(report.fixedOrderDelayMs, {archiveFirst: expected, bootFirst: expected});
   assert.equal(report.maximumGainFraction, 0);
 });
+
+test("holdout reports a check run that began before recorded training completion", () => {
+  const training = fixture("archive", false, true);
+  const cutoff = 2 * 21600000 + 1000;
+  training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
+  const frozen = freezeFixedOrder([training]);
+  const later = fixture("archive", true, true);
+  const row = later.receipts[0];
+  row.id = "audit-2";
+  row.verifiedAt = new Date(cutoff + 5).toISOString();
+  row.evidence.boot.elapsedMs = 2;
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    row.evidence.archive.elapsedMs = 4;
+    const report = score([training], [later, later], frozen);
+    assert.equal(report.holdoutCases, 1);
+    assert.deepEqual(report.startedBeforeTrainingCompletion, ["audit-2"]);
+    row.evidence.archive.elapsedMs = 3.75;
+    assert.equal(score([training], [later], frozen).startedBeforeTrainingCompletion, undefined);
+  }
+});
