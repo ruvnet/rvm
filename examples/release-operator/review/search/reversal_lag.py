@@ -6,7 +6,9 @@ decision selects the new failing check first. Zero means already selected.
 None means unreachable even after replacing the whole window. These synthetic
 step responses do not estimate field latency or change a policy score.
 """
+import argparse
 import json
+import re
 from math import comb, gcd
 
 WIDTHS = (2, 4, 8, 16, 32)
@@ -277,5 +279,56 @@ def limits(width, prior):
     }
 
 
+def replay_grid_orders(checkpoint):
+    """Group frozen settings by their hypothetical first checks on recorded outcomes."""
+    rows = checkpoint["receipts"]
+    generation = checkpoint["generation"]
+    if (checkpoint.get("schema") != 1 or type(generation) is not int or generation < 0
+            or not isinstance(rows, list) or len(rows) != min(64, generation)):
+        raise ValueError("Expected a complete retained audit checkpoint")
+    slots = []
+    outcomes = []
+    for row in rows:
+        match = re.fullmatch(r"audit-(0|[1-9][0-9]*)", row["id"])
+        if not match or row.get("mode") != "audit":
+            raise ValueError("Expected an audit receipt")
+        slot = int(match.group(1))
+        if slots and slot <= slots[-1]:
+            raise ValueError("Expected increasing audit slots")
+        slots.append(slot)
+        pair = tuple(row["evidence"][name]["ok"] for name in ("archive", "boot"))
+        if any(type(ok) is not bool for ok in pair):
+            raise ValueError("Expected paired diagnostic outcomes")
+        outcomes.append(pair)
+    if checkpoint["lastSlot"] != (slots[-1] if slots else -1):
+        raise ValueError("Checkpoint cursor differs from retained history")
+
+    # If earlier generations were evicted, the initial fixture is no longer
+    # valid. Start comparing only once every setting has a full known window.
+    start = max(WIDTHS) if generation > len(rows) else 0
+    groups = {}
+    for width in WIDTHS:
+        for prior in PRIORS:
+            archive_slots = []
+            for i in range(start, len(rows)):
+                recent = outcomes[max(0, i - width):i]
+                a = prior + min(23, width - len(recent)) + sum(not x for x, _ in recent)
+                b = prior + sum(not y for _, y in recent)
+                if 5 * a >= 24 * b:
+                    archive_slots.append(slots[i])
+            groups.setdefault(tuple(archive_slots), []).append(f"cost{width}p{prior}")
+    return {"compared_slots": slots[start:], "warmup_receipts": start,
+            "groups": [{"archive_first_slots": key, "settings": names}
+                       for key, names in groups.items()]}
+
+
 if __name__ == "__main__":
-    print(json.dumps([limits(w, p) for p in PRIORS for w in WIDTHS], indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
+    args = parser.parse_args()
+    if args.checkpoint:
+        with open(args.checkpoint, encoding="utf-8") as source:
+            report = replay_grid_orders(json.load(source))
+    else:
+        report = [limits(w, p) for p in PRIORS for w in WIDTHS]
+    print(json.dumps(report, indent=2))
