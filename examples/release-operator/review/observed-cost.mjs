@@ -64,6 +64,8 @@ export function replay(checkpoint) {
   if (checkpoint?.schema !== 1 || !Array.isArray(checkpoint.receipts) ||
       !checkpoint.receipts.length || checkpoint.receipts.length > 64)
     throw Error("Expected 1 to 64 retained audit receipts");
+  if (Object.hasOwn(checkpoint, "paused") && typeof checkpoint.paused !== "boolean")
+    throw Error("Invalid checkpoint pause flag");
   const {receipts, generation, lastSlot} = checkpoint;
   if (Object.hasOwn(checkpoint, "generation") &&
       (!Number.isSafeInteger(generation) || receipts.length !== Math.min(generation, 64)))

@@ -424,6 +424,18 @@ test("full boot time must contain the rounded guest startup interval", () => {
   assert.throws(() => run(row), e => e.coverage?.missingBoot === 1);
 });
 
+test("historical replay accepts either pause state and rejects malformed declarations", () => {
+  const row = receipt("archive", true, true);
+  const snapshot = {schema: 1, receipts: [row]};
+  for (const paused of [true, false])
+    assert.deepEqual(replay({...snapshot, paused}), replay(snapshot));
+  for (const paused of ["false", 0, null]) {
+    const malformed = {...snapshot, paused};
+    assert.throws(() => replay(malformed), /pause flag/);
+    assert.throws(() => replayHistory([snapshot, malformed]), /pause flag/);
+  }
+});
+
 test("declared checkpoint metadata detects lost receipts before scoring or pooling", () => {
   const row = receipt("archive", true, true);
   const checkpoint = {schema: 1, generation: 1, lastSlot: 1, receipts: [row]};
