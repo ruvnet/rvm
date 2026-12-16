@@ -407,6 +407,33 @@ class ReversalTests(unittest.TestCase):
                 distinct += 1
         self.assertEqual((equivalent, distinct), (45, 145))
 
+    def test_recorded_orders_use_only_known_prior_outcomes(self):
+        from reversal_lag import replay_grid_orders
+        rows = [{"id": f"audit-{100 + 2*i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": i % 5 == 0}, "boot": {"ok": i % 17 != 0}}}
+                for i in range(80)]
+        snapshot = {"schema": 1, "generation": 80, "lastSlot": 258, "receipts": rows[-64:]}
+        result = replay_grid_orders(snapshot)
+        self.assertEqual(result["warmup_receipts"], 32)
+        self.assertEqual(result["compared_slots"], list(range(196, 259, 2)))
+        for width, prior in product(WIDTHS, PRIORS):
+            archive, boot = (1 << 23) - 1, 0
+            expected = []
+            mask = (1 << width) - 1
+            for i, row in enumerate(rows):
+                if i >= 48 and 5*(prior + (archive & mask).bit_count()) >= 24*(prior + (boot & mask).bit_count()):
+                    expected.append(100 + 2*i)
+                archive = archive * 2 + (not row["evidence"]["archive"]["ok"])
+                boot = boot * 2 + (not row["evidence"]["boot"]["ok"])
+            actual, = [g for g in result["groups"] if f"cost{width}p{prior}" in g["settings"]]
+            self.assertEqual(list(actual["archive_first_slots"]), expected)
+        initial = dict(snapshot, generation=1, receipts=rows[:1], lastSlot=100)
+        groups = replay_grid_orders(initial)["groups"]
+        self.assertIn("cost16p1", next(g for g in groups if g["archive_first_slots"])["settings"])
+        rows[0]["evidence"]["boot"]["ok"] = 1
+        with self.assertRaises(ValueError):
+            replay_grid_orders(initial)
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
