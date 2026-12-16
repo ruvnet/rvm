@@ -1609,3 +1609,17 @@ test("audit replay rejects timing evidence carrying a simulated charge or settle
     }
   }
 });
+
+test("a longer unmeasured first boot cannot dilute the fraction saved by moving a failed archive first", () => {
+  const row = receipt("boot", false, true);
+  row.evidence.archive.elapsedMs = 1;
+  row.evidence.boot.bootMs = 101;
+  delete row.evidence.boot.elapsedMs;
+  assert.throws(() => run(row), error => {
+    // Rounded guest startup gives a 100.5 ms lower bound on full boot time.
+    assert.equal(error.retainedFixedDurationGainLowerFraction, 100.5 / 101.5);
+    assert.equal(error.coverage.complete, 0);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});

@@ -191,6 +191,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   let widestReportingDelayInterval = null;
   let widestSavingsInterval = null;
   let minimumReportingDelayLowerMs = 0;
+  let minimumReportingDelayUpperMs = 0;
   let incompleteReportingDelayLowerMs = 0;
   let incompleteReportingDelayUpperMs = 0;
   let incompleteFixedDurationSavingsLowerMs = 0;
@@ -393,6 +394,11 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       firstLower + (e[first].ok ? nextLower : 0),
       nextLower + (e[second].ok ? firstLower : 0)
     );
+    minimumReportingDelayUpperMs += Math.min(
+      intervalUpper,
+      firstUpper + (e[first].ok ? nextUpper : 0),
+      nextUpper + (e[second].ok ? firstUpper : 0)
+    );
     if (!complete) {
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
@@ -457,11 +463,16 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
     error.retainedFixedDurationSavingsLowerMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsLowerMs;
     error.retainedFixedDurationSavingsUpperMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsUpperMs;
-    // Divide guaranteed per-case oracle savings by the largest possible
-    // recorded delay. A possible zero denominator leaves the ratio undefined.
-    error.retainedFixedDurationGainLowerFraction = error.retainedReportingDelayLowerMs > 0
-      ? error.retainedFixedDurationSavingsLowerMs / error.retainedReportingDelayUpperMs
-      : null;
+    // Recorded delay equals oracle savings plus the unavoidable reporting delay.
+    // Bounding the latter separately avoids counting a longer saved check against its own gain.
+    const savingsLower = error.retainedFixedDurationSavingsLowerMs;
+    error.retainedFixedDurationGainLowerFraction = null;
+    if (error.retainedReportingDelayLowerMs > 0) {
+      error.retainedFixedDurationGainLowerFraction = savingsLower === 0 ? 0 : Math.max(
+        savingsLower / error.retainedReportingDelayUpperMs,
+        savingsLower / (savingsLower + minimumReportingDelayUpperMs)
+      );
+    }
     // Gain = saving / (saving + unavoidable delay). Bound each term in
     // the direction that maximizes gain, withholding ratios for possible zero totals.
     const savingsUpper = error.retainedFixedDurationSavingsUpperMs;
