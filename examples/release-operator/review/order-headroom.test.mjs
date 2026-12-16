@@ -729,3 +729,19 @@ test("regression costs agree with the joint-failure total when every switch lose
     assert.equal(result.regressions.totalExtraMs, result.bothFailed.netExtraMs);
   }
 });
+
+test("both passing orders and the hindsight minimum equal the measured delay", () => {
+  const receipts = Array.from({length: 4}, (_, index) => {
+    const row = fixture(index % 2 ? "boot" : "archive", true, true).receipts[0];
+    row.id = "audit-" + index;
+    row.evidence.archive.elapsedMs = index === 0 ? 2 ** 26 : 0;
+    row.evidence.boot.elapsedMs = 2 ** -28;
+    return row;
+  });
+  const report = orderHeadroom({schema: 1, receipts});
+  const expected = 2 ** 26 + 4 * 2 ** -28;
+  assert.equal(report.observedDelayMs, expected);
+  assert.equal(report.minimumDelayMs, expected);
+  assert.deepEqual(report.fixedOrderDelayMs, {archiveFirst: expected, bootFirst: expected});
+  assert.equal(report.maximumGainFraction, 0);
+});

@@ -14,9 +14,8 @@ export function orderHeadroomHistory(snapshots) {
 
 function summarize({ receipts, score }) {
   const { observedDelayMs, v1ModeledDelayMs, cases } = score;
-  const fixedOrderDelayMs = {archiveFirst: 0, bootFirst: 0};
+  const archiveDurations = [], bootDurations = [], minimumDurations = [];
   const fixedSavings = {archive: [], boot: []};
-  let minimumDelayMs = 0;
   const savings = [];
   let failingCases = 0;
   for (const { evidence } of receipts) {
@@ -24,16 +23,23 @@ function summarize({ receipts, score }) {
     // Only switching the recorded order contributes a paired difference.
     fixedSavings[second].push(...savingTerms(evidence, second, first));
     savings.push(maximumFixedDurationSavingMs(evidence[first], evidence[second]));
-    const archiveFirst = archive.elapsedMs + (archive.ok ? boot.elapsedMs : 0);
-    const bootFirst = boot.elapsedMs + (boot.ok ? archive.elapsedMs : 0);
-    fixedOrderDelayMs.archiveFirst += archiveFirst;
-    fixedOrderDelayMs.bootFirst += bootFirst;
-    minimumDelayMs += Math.min(archiveFirst, bootFirst);
+    archiveDurations.push(archive.elapsedMs);
+    if (archive.ok) archiveDurations.push(boot.elapsedMs);
+    bootDurations.push(boot.elapsedMs);
+    if (boot.ok) bootDurations.push(archive.elapsedMs);
+
+    // Both passes require both durations. Otherwise the fastest possible
+    // first report comes from running the quickest failing diagnostic first.
+    if (archive.ok && boot.ok) minimumDurations.push(archive.elapsedMs, boot.elapsedMs);
+    else minimumDurations.push(Math.min(archive.ok ? Infinity : archive.elapsedMs,
+                                        boot.ok ? Infinity : boot.elapsedMs));
     if (!archive.ok || !boot.ok) failingCases++;
   }
   return {
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
-    observedDelayMs, v1ModeledDelayMs, minimumDelayMs, fixedOrderDelayMs,
+    observedDelayMs, v1ModeledDelayMs, minimumDelayMs: sumPairedDeltas(minimumDurations),
+    fixedOrderDelayMs: {archiveFirst: sumPairedDeltas(archiveDurations),
+                       bootFirst: sumPairedDeltas(bootDurations)},
     bestFixedOrderGainFraction: observedDelayMs > 0
       ? Math.max(sumPairedDeltas(fixedSavings.archive), sumPairedDeltas(fixedSavings.boot)) / observedDelayMs
       : null,
