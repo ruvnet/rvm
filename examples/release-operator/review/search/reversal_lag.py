@@ -117,6 +117,7 @@ def limits(width, prior):
     # phase (one fewer in history), and boot first on every archive-only phase.
     period = width + 1
     joint = shared_limit + 1
+    single_flip = None
     shortest_wrong_cycle = None
     every_phase_wrong = None
     if 0 < joint < period:
@@ -126,6 +127,15 @@ def limits(width, prior):
         # with today's keeps the history count fixed and flips the correct choice.
         # Thus a guarantee for every placement needs a window of whole periods
         # minus one phase. Reduce the joint fraction to get the shortest period.
+        # Flip one boot outcome, then resume the cycle. Today's prediction
+        # becomes correct. During the next width decisions the history has
+        # one extra (or one fewer) joint failure. Only phases on the other
+        # side of the inclusive threshold change their choice.
+        single_flip = {
+            "decisions": period,
+            "correct_if_boot_failure_added": 1 + joint,
+            "correct_if_boot_failure_removed": 1 + period - joint,
+        }
         repeats = gcd(period, joint)
         shortest_wrong_cycle = {"period": period // repeats,
                                 "joint_failures": joint // repeats,
@@ -187,6 +197,7 @@ def limits(width, prior):
         # the history before the current incident.
         "shared_burst_excess_ms": full_burst,
         "shortest_every_placement_wrong_cycle": shortest_wrong_cycle,
+        "single_flip_in_every_phase_wrong_cycle": single_flip,
         "every_phase_wrong_cycle": every_phase_wrong,
         "periodic_32_excess_ms": periodic_32_excess_ms(width, prior),
         "periodic_8_one_joint_all_placements": periodic_placement_totals(width, prior, period=8, shared=1),
