@@ -1566,3 +1566,20 @@ test("window identifies only incomplete receipts whose swap benefit is still und
   assert.deepEqual(coverage.swapBenefitSlots.unresolvedWithMissingTiming, [3]);
   assert.deepEqual(coverage.missingSlots, [4]);
 });
+
+test("recorded delay preserves the total of sub-ulp check durations", () => {
+  const large = 2 ** 26;
+  const small = 2 ** -28;
+  const rows = Array.from({length: 4}, (_, i) => {
+    const row = receipt("archive", true, true);
+    row.id = "audit-" + i;
+    row.evidence.archive.elapsedMs = i === 0 ? large : 0;
+    row.evidence.boot.elapsedMs = small;
+    return row;
+  });
+  const exact = large + 4 * small;
+  assert.equal(run(...rows).observedDelayMs, exact);
+  const missing = {...receipt("boot", true, true), id: "audit-4"};
+  delete missing.evidence.archive.elapsedMs;
+  assert.throws(() => run(...rows, missing), error => error.timedObservedDelayMs === exact);
+});

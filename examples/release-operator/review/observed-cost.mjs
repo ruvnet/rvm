@@ -177,7 +177,8 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
 
 function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = false, generationById) {
   const byFirstCheck = emptyOrderCoverage();
-  let observedDelayMs = 0, v1ModeledDelayMs = 0, previous = previousSlot;
+  const reportingDurations = [];
+  let v1ModeledDelayMs = 0, previous = previousSlot;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
   const missingSlotRanges = [];
   const missingTimingIds = {archive: [], boot: []};
@@ -418,8 +419,10 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     timedV1ModeledDelayMs += modeledDelay;
     coverage.complete++;
     byFirstCheck[first].timed++;
-    observedDelayMs += e[first].elapsedMs + (e[first].ok ? e[second].elapsedMs : 0);
+    reportingDurations.push(e[first].elapsedMs);
+    if (e[first].ok) reportingDurations.push(e[second].elapsedMs);
   }
+  const observedDelayMs = sumPairedDeltas(reportingDurations);
   validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
