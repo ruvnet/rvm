@@ -394,8 +394,11 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       firstLower + (e[first].ok ? nextLower : 0),
       nextLower + (e[second].ok ? firstLower : 0)
     );
+    // With two failures either order stops reporting at its first failure.
+    // The quicker probe takes at most half of their shared elapsed time budget.
+    const oracleIntervalUpper = outcome === "bothFailed" ? intervalUpper / 2 : intervalUpper;
     minimumReportingDelayUpperMs += Math.min(
-      intervalUpper,
+      oracleIntervalUpper,
       firstUpper + (e[first].ok ? nextUpper : 0),
       nextUpper + (e[second].ok ? firstUpper : 0)
     );

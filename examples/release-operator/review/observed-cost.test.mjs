@@ -1623,3 +1623,24 @@ test("a longer unmeasured first boot cannot dilute the fraction saved by moving 
     return true;
   });
 });
+
+test("two failures sharing a time budget bound the delay of the quicker diagnostic", () => {
+  const bootFirst = receipt("boot", false, true);
+  bootFirst.evidence.archive.elapsedMs = 1;
+  bootFirst.evidence.boot.bootMs = 101;
+  delete bootFirst.evidence.boot.elapsedMs;
+
+  const jointFailure = {...receipt("archive", false, false), id: "audit-2"};
+  jointFailure.verifiedAt = new Date(2 * 21600000 + 99).toISOString();
+  delete jointFailure.evidence.archive.elapsedMs;
+  delete jointFailure.evidence.boot.elapsedMs;
+
+  assert.throws(() => run(bootFirst, jointFailure), error => {
+    // The first audit saves at least 100.5 ms and costs the oracle 1 ms.
+    // In the second audit the faster failed check takes at most 50 of 100 ms.
+    assert.equal(error.retainedFixedDurationGainLowerFraction, 100.5 / 151.5);
+    assert.equal(error.coverage.complete, 0);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
