@@ -501,6 +501,32 @@ class ReversalTests(unittest.TestCase):
                     self.assertEqual(set(group["weakly_dominates_settings"]), expected)
         self.assertTrue({(0, 0), (-1, 0), (-1, 1)} <= comparisons)
 
+    def test_recorded_order_agreement_excludes_unknown_and_warmup(self):
+        from reversal_lag import replay_grid_orders
+        rows = [{"id": f"audit-{i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": True}, "boot": {"ok": True}}}
+                for i in range(64)]
+        for i, row in enumerate(rows):
+            if i % 3:
+                row["evidence"]["order"] = (["archive", "boot"] if i % 2
+                                            else ["boot", "archive"])
+        checkpoint = {"schema": 1, "generation": 65, "lastSlot": 63, "receipts": rows}
+        report = replay_grid_orders(checkpoint)
+        unknown = [i for i in range(32, 64) if i % 3 == 0]
+        self.assertEqual(report["unknown_order_slots"], unknown)
+        for group in report["groups"]:
+            expected = []
+            for i in range(32, 64):
+                if i not in unknown:
+                    first = "archive" if i in group["archive_first_slots"] else "boot"
+                    expected.append(first == rows[i]["evidence"]["order"][0])
+            self.assertEqual(group["recorded_order_matches"], expected.count(True))
+            self.assertEqual(group["recorded_order_mismatches"], expected.count(False))
+        for invalid in (None, ["boot"], ["boot", "boot"], ["archive", "other"]):
+            rows[-1]["evidence"]["order"] = invalid
+            with self.assertRaises(ValueError):
+                replay_grid_orders(checkpoint)
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))

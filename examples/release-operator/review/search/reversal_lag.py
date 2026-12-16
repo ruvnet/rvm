@@ -287,6 +287,7 @@ def replay_grid_orders(checkpoint):
             or not isinstance(rows, list) or len(rows) != min(64, generation)):
         raise ValueError("Expected a complete retained audit checkpoint")
     slots = []
+    recorded_first = {}
     outcomes = []
     for row in rows:
         match = re.fullmatch(r"audit-(0|[1-9][0-9]*)", row["id"])
@@ -296,6 +297,11 @@ def replay_grid_orders(checkpoint):
         if slots and slot <= slots[-1]:
             raise ValueError("Expected increasing audit slots")
         slots.append(slot)
+        if "order" in row["evidence"]:
+            order = row["evidence"]["order"]
+            if order not in (["archive", "boot"], ["boot", "archive"]):
+                raise ValueError("Expected an ordered pair of distinct diagnostics")
+            recorded_first[slot] = order[0]
         pair = tuple(row["evidence"][name]["ok"] for name in ("archive", "boot"))
         if any(type(ok) is not bool for ok in pair):
             raise ValueError("Expected paired diagnostic outcomes")
@@ -345,11 +351,21 @@ def replay_grid_orders(checkpoint):
                      for name in failure_groups[peer]]
         ranked_groups.append({"archive_first_failed_slots": key, "settings": failure_groups[key],
                               "weakly_dominates_settings": sorted(dominated)})
+    # Agreement describes the logged action only. An unobserved order has
+    # no measured latency on that receipt, even when both checks passed.
+    compared = set(slots[start:])
+    known = compared.intersection(recorded_first)
+    recorded_archive = {slot for slot in known if recorded_first[slot] == "archive"}
+    traces = []
+    for key, names in groups.items():
+        different = known.intersection(key) ^ recorded_archive
+        traces.append({"archive_first_slots": key, "settings": names,
+                       "recorded_order_matches": len(known) - len(different),
+                       "recorded_order_mismatches": len(different)})
     return {"compared_slots": slots[start:], "warmup_receipts": start,
             "failed_slots": sorted(failed),
             "failure_order_groups": ranked_groups,
-            "groups": [{"archive_first_slots": key, "settings": names}
-                       for key, names in groups.items()]}
+            "unknown_order_slots": sorted(compared - known), "groups": traces}
 
 
 if __name__ == "__main__":
