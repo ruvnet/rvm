@@ -57,11 +57,11 @@ def periodic_archive_failures(width, prior, period=25, failures=5):
 
 def periodic_placement_totals(width, prior, period=32, shared=4):
     """Sum excess delay over every placement in one repeating synthetic cycle."""
-    if not 1 <= width <= period or not 0 <= shared <= period:
-        raise ValueError("window and joint failures must fit the period")
-    # By rotation each phase contributes equally. If width equals the period,
-    # the history includes the current phase from the preceding cycle.
-    distinct_past = min(width, period - 1)
+    if width < 1 or period < 1 or not 0 <= shared <= period:
+        raise ValueError("expected a positive window and period with valid joint failure count")
+    # Full cycles contribute a fixed count. The trailing partial cycle
+    # samples distinct earlier phases and excludes the current phase.
+    cycles, distinct_past = divmod(width, period)
     outside = period - 1 - distinct_past
     saved = lost = 0
     for joint_now in (0, 1):
@@ -69,7 +69,7 @@ def periodic_placement_totals(width, prior, period=32, shared=4):
             other = shared - joint_now - recent
             if not 0 <= other <= outside:
                 continue
-            history_count = recent + (joint_now if width == period else 0)
+            history_count = cycles * shared + recent
             archive_first = 5 * (width + prior) >= 24 * (prior + history_count)
             if archive_first:
                 continue
@@ -169,6 +169,7 @@ def limits(width, prior):
         # the history before the current incident.
         "shared_burst_excess_ms": full_burst,
         "periodic_32_excess_ms": periodic_32_excess_ms(width, prior),
+        "periodic_8_one_joint_all_placements": periodic_placement_totals(width, prior, period=8, shared=1),
         "periodic_32_all_placements": periodic_placement_totals(width, prior),
         "shortest_burst_beating_fixed_archive_first": first_win if first_win <= width else None,
         # None means boot was already first before the burst.
