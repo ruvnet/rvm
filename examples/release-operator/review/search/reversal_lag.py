@@ -112,6 +112,15 @@ def limits(width, prior):
     # Every observation contains an archive failure. If k also contain boot
     # failures, archive remains first while 5*(prior+width) >= 24*(prior+k).
     shared_limit = (5 * width - 19 * prior) // 24
+    # A cycle one observation longer than the window omits only today's
+    # phase. At limit + 1 joint failures, archive is first on every joint
+    # phase (one fewer in history), and boot first on every archive-only phase.
+    period = width + 1
+    joint = shared_limit + 1
+    every_phase_wrong = None
+    if 0 < joint < period:
+        every_phase_wrong = {"period": period, "joint_failures": joint,
+                             "excess_ms": 19 * joint + 5 * (period - joint)}
     # With no boot failures, archive is first once 5 * archive_count >= 19 * prior.
     # A clear observation evicts an archive failure from a full archive-only window.
     archive_threshold = (19 * prior + 4) // 5
@@ -168,6 +177,7 @@ def limits(width, prior):
         # fails for one window, then recovers for one window. Decisions use
         # the history before the current incident.
         "shared_burst_excess_ms": full_burst,
+        "every_phase_wrong_cycle": every_phase_wrong,
         "periodic_32_excess_ms": periodic_32_excess_ms(width, prior),
         "periodic_8_one_joint_all_placements": periodic_placement_totals(width, prior, period=8, shared=1),
         "periodic_32_all_placements": periodic_placement_totals(width, prior),
