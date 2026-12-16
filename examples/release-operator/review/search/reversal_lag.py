@@ -325,10 +325,29 @@ def replay_grid_orders(checkpoint):
     for archive_slots, names in groups.items():
         key = tuple(slot for slot in archive_slots if slot in failed)
         failure_groups.setdefault(key, []).extend(names)
+    # For any fixed, nonnegative durations per receipt, choosing the only
+    # failing check first saves the passing check's duration. A disagreement
+    # on a joint failure can favor either order. Compare only groups with
+    # identical joint choices, then test inclusion of their single-failure wins.
+    archive_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
+                    if pair == (False, True)}
+    boot_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
+                 if pair == (True, False)}
+    joint = failed - archive_only - boot_only
+    profiles = {}
+    for key in failure_groups:
+        archive = set(key)
+        profiles[key] = (archive & joint, (archive & archive_only) | (boot_only - archive))
+    ranked_groups = []
+    for key, (joint_choices, wins) in profiles.items():
+        dominated = [name for peer, (peer_joint, peer_wins) in profiles.items()
+                     if joint_choices == peer_joint and wins > peer_wins
+                     for name in failure_groups[peer]]
+        ranked_groups.append({"archive_first_failed_slots": key, "settings": failure_groups[key],
+                              "weakly_dominates_settings": sorted(dominated)})
     return {"compared_slots": slots[start:], "warmup_receipts": start,
             "failed_slots": sorted(failed),
-            "failure_order_groups": [{"archive_first_failed_slots": key, "settings": names}
-                                     for key, names in failure_groups.items()],
+            "failure_order_groups": ranked_groups,
             "groups": [{"archive_first_slots": key, "settings": names}
                        for key, names in groups.items()]}
 

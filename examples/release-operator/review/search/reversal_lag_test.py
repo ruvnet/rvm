@@ -467,6 +467,40 @@ class ReversalTests(unittest.TestCase):
         self.assertGreater(len(expected), 1)
         self.assertEqual(actual, expected)
 
+    def test_duration_independent_dominance_matches_direct_reporting_delay(self):
+        from reversal_lag import replay_grid_orders
+        pairs = [(True, True), (False, True), (True, False), (False, False)]
+        # All durations zero except one diagnostic on one receipt. Reporting
+        # delay is linear, so these basis cases cover every nonnegative sum.
+        comparisons = set()
+        for outcomes in product(pairs, repeat=3):
+            rows = [{"id": f"audit-{i}", "mode": "audit",
+                     "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                    for i, (a, b) in enumerate(outcomes)]
+            report = replay_grid_orders({"schema": 1, "generation": 3, "lastSlot": 2,
+                                         "receipts": rows})
+            costs = {}
+            for group in report["groups"]:
+                coefficients = []
+                for i, pair in enumerate(outcomes):
+                    first = 0 if i in group["archive_first_slots"] else 1
+                    ran_before_report = {first}
+                    if pair[first]:
+                        ran_before_report.add(1 - first)
+                    coefficients.extend(check in ran_before_report for check in (0, 1))
+                for name in group["settings"]:
+                    costs[name] = coefficients
+            for group in report["failure_order_groups"]:
+                for name in group["settings"]:
+                    expected = set()
+                    for peer, other in costs.items():
+                        deltas = [a - b for a, b in zip(costs[name], other)]
+                        comparisons.add((min(deltas), max(deltas)))
+                        if max(deltas) <= 0 and min(deltas) < 0:
+                            expected.add(peer)
+                    self.assertEqual(set(group["weakly_dominates_settings"]), expected)
+        self.assertTrue({(0, 0), (-1, 0), (-1, 1)} <= comparisons)
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
