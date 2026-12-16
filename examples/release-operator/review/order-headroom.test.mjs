@@ -765,3 +765,23 @@ test("holdout reports a check run that began before recorded training completion
     assert.equal(score([training], [later], frozen).startedBeforeTrainingCompletion, undefined);
   }
 });
+
+test("full training durations can prove holdout overlap without a training timestamp", () => {
+  const training = fixture("archive", true, true);
+  const train = training.receipts[0].evidence;
+  train.archive.elapsedMs = 21600000;
+  train.boot.elapsedMs = 10;
+  const frozen = freezeFixedOrder([training]);
+  const later = fixture("archive", true, true);
+  const row = later.receipts[0];
+  row.id = "audit-2";
+  row.verifiedAt = new Date(2 * 21600000 + 15).toISOString();
+  row.evidence.boot.elapsedMs = 2;
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    row.evidence.archive.elapsedMs = 4;
+    assert.deepEqual(score([training], [later], frozen).startedBeforeTrainingCompletion, ["audit-2"]);
+    // A fractional millisecond permits a start after the earliest training finish.
+    row.evidence.archive.elapsedMs = 3.75;
+    assert.equal(score([training], [later], frozen).startedBeforeTrainingCompletion, undefined);
+  }
+});

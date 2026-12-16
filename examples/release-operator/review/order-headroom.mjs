@@ -233,14 +233,28 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   const trainingTimestamps = trainingReceipts.filter(row => row.verifiedAt)
     .map(row => Date.parse(row.verifiedAt));
   const lastRecordedTrainingMs = Math.max(...trainingTimestamps);
+  const latestInterval = trainingReceipts.map(({id, evidence}) => ({
+    slotStart: Number(id.slice(6)) * 21600000,
+    durations: [evidence.archive.elapsedMs, evidence.boot.elapsedMs,
+      ...(evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [])]
+  })).reduce((latest, row) =>
+    sumPairedDeltas([row.slotStart - latest.slotStart, ...row.durations,
+      ...latest.durations.map(ms => -ms)]) > 0 ? row : latest);
+  const trainingTerms = latestInterval.durations.map(ms => -ms);
   const startedBeforeTrainingCompletion = [];
   for (const { id, evidence, verifiedAt } of holdout.receipts) {
     // The first result may arrive after training even though its check began
     // earlier. Only report overlap proved by the two full sequential timings
     // and the exclusive upper edge of the receipt's completion millisecond.
-    if (verifiedAt && Number.isFinite(lastRecordedTrainingMs)) {
-      const gap = Date.parse(verifiedAt) - lastRecordedTrainingMs;
-      if (sumPairedDeltas([gap, 1, -evidence.archive.elapsedMs, -evidence.boot.elapsedMs]) <= 0)
+    if (verifiedAt) {
+      const end = Date.parse(verifiedAt);
+      const holdoutTerms = [1, -evidence.archive.elapsedMs, -evidence.boot.elapsedMs];
+      const beforeTimestamp = Number.isFinite(lastRecordedTrainingMs) &&
+        sumPairedDeltas([end - lastRecordedTrainingMs, ...holdoutTerms]) <= 0;
+      // Even without a timestamp, training could not finish before its slot
+      // opened and its sequential review and diagnostic durations had elapsed.
+      if (beforeTimestamp ||
+          sumPairedDeltas([end - latestInterval.slotStart, ...holdoutTerms, ...trainingTerms]) <= 0)
         startedBeforeTrainingCompletion.push(id);
     }
     const selectedV1 = v1ReportingDelayMs(evidence, first);
