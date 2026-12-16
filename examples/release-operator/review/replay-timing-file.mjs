@@ -6,7 +6,12 @@ import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {parseReplaySource, parseWindowSlots, receiptWindowCoverage, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
 
-const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+function digest(bytes) {
+  // Node replaces unpaired surrogates with U+FFFD when hashing a string.
+  if (typeof bytes === "string" && !bytes.isWellFormed())
+    throw Error("Unpaired surrogate in replay source");
+  return createHash("sha256").update(bytes).digest("hex");
+}
 
 function readTimingPair(checkpointBytes, timingBytes) {
   const timings = parseReplaySource(timingBytes);

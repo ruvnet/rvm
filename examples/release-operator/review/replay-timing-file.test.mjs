@@ -530,3 +530,20 @@ test("paired elapsed times cannot substitute for a missing diagnostic outcome", 
     }
   }
 });
+
+test("string inputs must represent exact UTF-8 bytes before binding timings", () => {
+  const checkpoint = JSON.stringify({schema: 1, label: "�", receipts: [{id: "audit-1",
+    mode: "audit", actualMoneyMovedCents: 0, evidence: {order: ["boot", "archive"],
+      archive: {ok: true}, boot: {ok: false}}}]});
+  const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", label: "�",
+    checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+    rows: [{id: "audit-1", archiveElapsedMs: 9, bootElapsedMs: 2}]});
+  assert.equal(replayTimingFile(checkpoint, timings).observedDelayMs, 2);
+  for (const [source, timing] of [[checkpoint.replace("�", "\ud800"), timings],
+                                 [checkpoint, timings.replace("�", "\udfff")]]) {
+    assert.deepEqual(Buffer.from(source), Buffer.from(checkpoint));
+    assert.deepEqual(Buffer.from(timing), Buffer.from(timings));
+    assert.throws(() => replayTimingFile(source, timing), /unpaired surrogate/i);
+    assert.throws(() => replayTimingHistory([[source, timing]]), /unpaired surrogate/i);
+  }
+});
