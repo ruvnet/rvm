@@ -332,6 +332,35 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(limits(32, 1)["shortest_every_placement_wrong_cycle"],
                          {"period": 11, "joint_failures": 2, "excess_ms": 83})
 
+    def test_single_boot_outcome_flip_in_wrong_cycle(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            row = limits(width, prior)
+            cycle = row["every_phase_wrong_cycle"]
+            report = row["single_flip_in_every_phase_wrong_cycle"]
+            if cycle is None:
+                self.assertIsNone(report)
+                continue
+            period, joint = cycle["period"], cycle["joint_failures"]
+            self.assertEqual(report["decisions"], width + 1)
+            for phases in (set(range(joint)), {i * period // joint for i in range(joint)}):
+                for start in range(period):
+                    history = [(start + age) % period in phases for age in range(-width, 0)]
+                    correct = []
+                    for age in range(2 * period):
+                        boot_fails = (start + age) % period in phases
+                        if age == 0:
+                            boot_fails = not boot_fails
+                        archive_first = 5 * (prior + width) >= 24 * (prior + sum(history))
+                        correct.append(archive_first != boot_fails)
+                        history = history[1:] + [boot_fails]
+                    key = ("correct_if_boot_failure_removed" if start in phases
+                           else "correct_if_boot_failure_added")
+                    self.assertEqual(sum(correct[:period]), report[key])
+                    self.assertFalse(any(correct[period:]))
+        self.assertEqual(limits(16, 1)["single_flip_in_every_phase_wrong_cycle"],
+                         {"decisions": 17, "correct_if_boot_failure_added": 4,
+                          "correct_if_boot_failure_removed": 15})
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
