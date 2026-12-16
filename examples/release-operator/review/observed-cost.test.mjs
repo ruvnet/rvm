@@ -19,7 +19,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     jointFailureCases: {recorded: 0, timed: 0},
-    swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
+    swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
     slotsWithoutCommittedReceipt: [],
@@ -36,7 +36,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     jointFailureCases: {recorded: 0, timed: 0},
-    swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: []},
+    swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
     slotsWithoutCommittedReceipt: [],
@@ -75,7 +75,7 @@ test("window distinguishes fixed duration swap benefits from second failures mis
   delete rows[4].evidence.boot.elapsedMs;
   const snapshots = [{schema: 1, receipts: rows}];
   assert.deepEqual(receiptWindowCoverage(snapshots, 1, 6).swapBenefitSlots, {
-    positiveAtRecordedDurations: [2, 4], secondFailureMissingTiming: [5]
+    positiveAtRecordedDurations: [2, 4], secondFailureMissingTiming: [5], unresolvedWithMissingTiming: []
   });
   assert.throws(() => replayHistory(snapshots), /paired/);
 });
@@ -1550,4 +1550,19 @@ test("a joint failure's completion time can settle the swap count without a seco
   row.verifiedAt = new Date(21600000 + 20).toISOString();
   assert.deepEqual(bounds(), {lower: 0, upper: 1});
   assert.throws(() => run(row), /paired check durations/);
+});
+
+test("window identifies only incomplete receipts whose swap benefit is still undecided", () => {
+  const rows = [1, 2, 3].map(slot => {
+    const row = receipt(slot === 1 ? "archive" : "boot", false, false);
+    row.id = "audit-" + slot;
+    row.verifiedAt = new Date(slot * 21600000 + (slot === 3 ? 20 : 19)).toISOString();
+    row.evidence.archive.elapsedMs = 10;
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  const coverage = receiptWindowCoverage([{schema: 1, receipts: rows}], 1, 4);
+  assert.deepEqual(coverage.swapBenefitSlots.secondFailureMissingTiming, [1, 2, 3]);
+  assert.deepEqual(coverage.swapBenefitSlots.unresolvedWithMissingTiming, [3]);
+  assert.deepEqual(coverage.missingSlots, [4]);
 });
