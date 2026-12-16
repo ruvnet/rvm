@@ -290,6 +290,31 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(limits(16, 1)["quiet_gap_response"],
                          {"clear_until_boot_first": 13, "archive_failures_until_archive_first": 4})
 
+    def test_cycle_one_longer_than_window_can_miss_every_phase(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            period = width + 1
+            report = limits(width, prior)["every_phase_wrong_cycle"]
+            for shared in range(1, period):
+                phases = list(range(shared))
+                if width <= 8 or (width, prior, shared) == (16, 1, 3):
+                    placements = combinations(range(period), shared)
+                else:
+                    placements = [phases]
+                for positions in placements:
+                    joint = set(positions)
+                    losses = []
+                    for phase in range(period):
+                        count = sum((phase - age) % period in joint for age in range(1, period))
+                        archive_first = 5 * (width + prior) >= 24 * (count + prior)
+                        loss = (19 if archive_first else 0) if phase in joint else (0 if archive_first else 5)
+                        losses.append(loss)
+                    self.assertEqual(all(losses), report is not None and report["joint_failures"] == shared)
+                    if all(losses):
+                        self.assertEqual(report["excess_ms"], sum(losses))
+                        self.assertEqual(report["period"], period)
+        self.assertEqual(limits(16, 1)["every_phase_wrong_cycle"],
+                         {"period": 17, "joint_failures": 3, "excess_ms": 127})
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
