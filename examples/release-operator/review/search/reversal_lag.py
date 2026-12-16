@@ -128,6 +128,24 @@ def first_cycle_excess_bounds(width, prior, joint):
     return {"minimum_ms": bounds[joint][0], "maximum_ms": bounds[joint][1]}
 
 
+def distinguishing_history(width, prior, peer_width, peer_prior):
+    """From clear history, give a burst and quiet tail that separate two frozen rules."""
+    # Boot always passes in the witness. Even with arbitrary boot failures,
+    # an archive-first choice requires at least ceil(19*prior/5) archive failures.
+    need = (19 * prior + 4) // 5
+    peer_need = (19 * peer_prior + 4) // 5
+    reachable = [n for n, w in ((need, width), (peer_need, peer_width)) if n <= w]
+    if not reachable:
+        return None  # Both always select boot on every possible history.
+    burst = min(reachable)
+    if need != peer_need or len(reachable) == 1:
+        return {"archive_only": burst, "quiet": 0}
+    if width == peer_width:
+        return None  # The frozen priors have distinct thresholds.
+    # Evict the oldest failure from the shorter window only.
+    return {"archive_only": burst, "quiet": min(width, peer_width) - burst + 1}
+
+
 def limits(width, prior):
     # For k archive-only outcomes following a boot-only window, v1 chooses
     # archive when 5*(prior+k) >= 24*(prior+width-k). Ties favor archive.
@@ -187,6 +205,10 @@ def limits(width, prior):
     # rule's total excess is constant through bursts up to one full window.
     first_win = (full_burst["during"] + full_burst["recovery"]) // 19 + 1
     return {
+        "distinguishing_history_from_clear_by_peer": {
+            f"cost{w}p{p}": distinguishing_history(width, prior, w, p)
+            for w in WIDTHS for p in PRIORS if (w, p) != (width, prior)
+        },
         "width": width,
         "prior": prior,
         "shortest_exclusive_boot_reversal_beating_fixed_archive_first": (
