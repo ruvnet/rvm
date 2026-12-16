@@ -7,7 +7,7 @@ None means unreachable even after replacing the whole window. These synthetic
 step responses do not estimate field latency or change a policy score.
 """
 import json
-from math import comb
+from math import comb, gcd
 
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
@@ -117,10 +117,19 @@ def limits(width, prior):
     # phase (one fewer in history), and boot first on every archive-only phase.
     period = width + 1
     joint = shared_limit + 1
+    shortest_wrong_cycle = None
     every_phase_wrong = None
     if 0 < joint < period:
         every_phase_wrong = {"period": period, "joint_failures": joint,
                              "excess_ms": 19 * joint + 5 * (period - joint)}
+        # If an earlier phase besides today's is omitted, swapping its outcome
+        # with today's keeps the history count fixed and flips the correct choice.
+        # Thus a guarantee for every placement needs a window of whole periods
+        # minus one phase. Reduce the joint fraction to get the shortest period.
+        repeats = gcd(period, joint)
+        shortest_wrong_cycle = {"period": period // repeats,
+                                "joint_failures": joint // repeats,
+                                "excess_ms": every_phase_wrong["excess_ms"] // repeats}
     # With no boot failures, archive is first once 5 * archive_count >= 19 * prior.
     # A clear observation evicts an archive failure from a full archive-only window.
     archive_threshold = (19 * prior + 4) // 5
@@ -177,6 +186,7 @@ def limits(width, prior):
         # fails for one window, then recovers for one window. Decisions use
         # the history before the current incident.
         "shared_burst_excess_ms": full_burst,
+        "shortest_every_placement_wrong_cycle": shortest_wrong_cycle,
         "every_phase_wrong_cycle": every_phase_wrong,
         "periodic_32_excess_ms": periodic_32_excess_ms(width, prior),
         "periodic_8_one_joint_all_placements": periodic_placement_totals(width, prior, period=8, shared=1),
