@@ -307,10 +307,13 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   if (startedBeforeTrainingCompletion.length) {
     // Keep the order frozen. Unflagged cases may still have uncertain start times.
     const excluded = new Set(startedBeforeTrainingCompletion);
-    const retained = savings.filter((_, i) => !excluded.has(holdout.receipts[i].id));
+    const retained = Array.from(holdout.receipts.keys()).filter(i => !excluded.has(holdout.receipts[i].id));
+    const retainedSavings = terms => retained.length
+      ? sumPairedDeltas(retained.flatMap(i => terms[i])) : null;
     excludingProvenOverlap = {
       cases: retained.length,
-      savedVsRecordedMs: retained.length ? sumPairedDeltas(retained.flat()) : null
+      savedVsRecordedMs: retainedSavings(savings),
+      savedVsV1OrderMs: retainedSavings(v1Savings)
     };
   }
   const worstLeaveOneOut = leaveOneOutSavings(holdout.receipts, savings);

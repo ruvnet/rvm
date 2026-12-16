@@ -787,7 +787,9 @@ test("full training durations can prove holdout overlap without a training times
 });
 
 test("excluding proven training overlap can reverse the frozen order's apparent savings", () => {
-  const training = fixture("archive", false, true);
+  const training = fixture("archive", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 1;
+  training.receipts[0].evidence.boot.elapsedMs = 100;
   const cutoff = 2 * 21600000 + 1000;
   training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
   const frozen = freezeFixedOrder([training]);
@@ -803,9 +805,16 @@ test("excluding proven training overlap can reverse the frozen order's apparent 
     const snapshot = {schema: 1, receipts: [overlap, later]};
     const report = score([training], [snapshot, snapshot], frozen);
     assert.equal(report.recordedDelayMs - report.selectedDelayMs, 88);
-    assert.deepEqual(report.excludingProvenOverlap, {cases: 1, savedVsRecordedMs: -12});
+    assert.deepEqual(report.excludingProvenOverlap, {cases: 1, savedVsRecordedMs: -12, savedVsV1OrderMs: -12});
+    assert.equal(report.v1TrainingComparator.selected, "bootFirst");
+    assert.equal(report.v1TrainingComparator.savedByMeasuredOrderMs, 88);
+    // Recording the measured order hides its loss to the frozen v1 order.
+    const recordedArchive = structuredClone(snapshot);
+    recordedArchive.receipts[1].evidence.order = ["archive", "boot"];
+    assert.deepEqual(score([training], [recordedArchive], frozen).excludingProvenOverlap,
+      {cases: 1, savedVsRecordedMs: 0, savedVsV1OrderMs: -12});
     snapshot.receipts.pop();
     assert.deepEqual(score([training], [snapshot], frozen).excludingProvenOverlap,
-      {cases: 0, savedVsRecordedMs: null});
+      {cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null});
   }
 });
