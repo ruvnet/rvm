@@ -579,7 +579,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const byFirstCheck = emptyOrderCoverage();
   const failingCases = {recorded: 0, timed: 0};
   const jointFailureCases = {recorded: 0, timed: 0};
-  const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: []};
+  const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []};
   const beneficialSwapCountBounds = {lower: 0, upper: 0};
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
   const expected = lastSlot - firstSlot + 1;
@@ -616,6 +616,9 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
       }
       if (guaranteed) beneficialSwapCountBounds.lower++;
       if (possible) beneficialSwapCountBounds.upper++;
+      // With both timings present the bounds agree. Only these observed slots
+      // need more timing evidence to decide the direction of a swap.
+      if (possible && !guaranteed) swapBenefitSlots.unresolvedWithMissingTiming.push(slot);
     }
     const group = byFirstCheck[first];
     group.recorded++;
