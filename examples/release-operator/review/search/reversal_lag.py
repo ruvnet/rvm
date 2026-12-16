@@ -317,7 +317,18 @@ def replay_grid_orders(checkpoint):
                 if 5 * a >= 24 * b:
                     archive_slots.append(slots[i])
             groups.setdefault(tuple(archive_slots), []).append(f"cost{width}p{prior}")
+    # With fixed per-check durations, both passes cost archive + boot either
+    # way. Keep their outcomes in policy history, but exclude them from the
+    # comparison of possible differences in time to the first failure report.
+    failed = {slots[i] for i in range(start, len(rows)) if not all(outcomes[i])}
+    failure_groups = {}
+    for archive_slots, names in groups.items():
+        key = tuple(slot for slot in archive_slots if slot in failed)
+        failure_groups.setdefault(key, []).extend(names)
     return {"compared_slots": slots[start:], "warmup_receipts": start,
+            "failed_slots": sorted(failed),
+            "failure_order_groups": [{"archive_first_failed_slots": key, "settings": names}
+                                     for key, names in failure_groups.items()],
             "groups": [{"archive_first_slots": key, "settings": names}
                        for key, names in groups.items()]}
 
