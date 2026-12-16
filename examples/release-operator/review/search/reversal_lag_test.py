@@ -361,6 +361,31 @@ class ReversalTests(unittest.TestCase):
                          {"decisions": 17, "correct_if_boot_failure_added": 4,
                           "correct_if_boot_failure_removed": 15})
 
+    def test_first_cycle_bounds_against_direct_fixture_replay(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            row = limits(width, prior)
+            cycle = row["every_phase_wrong_cycle"]
+            bounds = row["first_cycle_excess_from_v1_fixture"]
+            if cycle is None:
+                self.assertIsNone(bounds)
+                continue
+            if width > 16:
+                continue
+            losses = []
+            mask = (1 << width) - 1
+            for placement in combinations(range(width + 1), cycle["joint_failures"]):
+                archive = (1 << 23) - 1
+                boot = ((1 << 24) - 1) << 40
+                loss = 0
+                for phase in range(width + 1):
+                    first = 5 * (prior + (archive & mask).bit_count()) >= 24 * (prior + (boot & mask).bit_count())
+                    fails = phase in placement
+                    loss += (19 if first else 0) if fails else (0 if first else 5)
+                    archive = (archive << 1) | 1
+                    boot = (boot << 1) | fails
+                losses.append(loss)
+            self.assertEqual(bounds, {"minimum_ms": min(losses), "maximum_ms": max(losses)})
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
