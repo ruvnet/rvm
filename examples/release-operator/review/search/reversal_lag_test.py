@@ -386,6 +386,27 @@ class ReversalTests(unittest.TestCase):
                 losses.append(loss)
             self.assertEqual(bounds, {"minimum_ms": min(losses), "maximum_ms": max(losses)})
 
+    def test_frozen_grid_equivalence_and_separating_histories(self):
+        settings = list(product(WIDTHS, PRIORS))
+        equivalent = distinct = 0
+        for index, (width, prior) in enumerate(settings):
+            witnesses = limits(width, prior)["distinguishing_history_from_clear_by_peer"]
+            for peer_width, peer_prior in settings[index + 1:]:
+                witness = witnesses[f"cost{peer_width}p{peer_prior}"]
+                if witness is None:
+                    for w, p in ((width, prior), (peer_width, peer_prior)):
+                        # Independent enumeration of all possible marginal counts.
+                        self.assertFalse(any(5 * (p + a) >= 24 * (p + b)
+                                             for a, b in product(range(w + 1), repeat=2)))
+                    equivalent += 1
+                    continue
+                history = [1] * witness["archive_only"] + [0] * witness["quiet"]
+                first = 5 * (prior + sum(history[-width:])) >= 24 * prior
+                peer_first = 5 * (peer_prior + sum(history[-peer_width:])) >= 24 * peer_prior
+                self.assertNotEqual(first, peer_first)
+                distinct += 1
+        self.assertEqual((equivalent, distinct), (45, 145))
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
