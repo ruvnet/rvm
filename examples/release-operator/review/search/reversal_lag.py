@@ -103,6 +103,31 @@ def periodic_32_excess_ms(width, prior):
     return excess
 
 
+def first_cycle_excess_bounds(width, prior, joint):
+    """Extremes over placements in width + 1 phases, starting at the v1 fixture."""
+    period = width + 1
+    bounds = {0: (0, 0)}
+    for phase in range(period):
+        # No new observation has aged out yet. The low 23 archive bits of
+        # the fixture were set; its boot bits are outside every frozen window.
+        archive = prior + phase + min(23, width - phase)
+        following = {}
+        for count, (low, high) in bounds.items():
+            archive_first = 5 * archive >= 24 * (prior + count)
+            for boot_fails in (False, True):
+                after = count + boot_fails
+                if not after <= joint <= after + period - phase - 1:
+                    continue
+                loss = (19 if archive_first else 0) if boot_fails else (0 if archive_first else 5)
+                lower, upper = low + loss, high + loss
+                if after in following:
+                    lower = min(lower, following[after][0])
+                    upper = max(upper, following[after][1])
+                following[after] = lower, upper
+        bounds = following
+    return {"minimum_ms": bounds[joint][0], "maximum_ms": bounds[joint][1]}
+
+
 def limits(width, prior):
     # For k archive-only outcomes following a boot-only window, v1 chooses
     # archive when 5*(prior+k) >= 24*(prior+width-k). Ties favor archive.
@@ -197,6 +222,9 @@ def limits(width, prior):
         # the history before the current incident.
         "shared_burst_excess_ms": full_burst,
         "shortest_every_placement_wrong_cycle": shortest_wrong_cycle,
+        "first_cycle_excess_from_v1_fixture": (
+            first_cycle_excess_bounds(width, prior, joint) if every_phase_wrong else None
+        ),
         "single_flip_in_every_phase_wrong_cycle": single_flip,
         "every_phase_wrong_cycle": every_phase_wrong,
         "periodic_32_excess_ms": periodic_32_excess_ms(width, prior),
