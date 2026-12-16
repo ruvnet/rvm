@@ -91,7 +91,7 @@ class ReversalTests(unittest.TestCase):
     def test_periodic_mean_matches_every_placement_on_small_cycles(self):
         from reversal_lag import periodic_placement_totals
         for period in (4, 8):
-            for width in (2, period):
+            for width in (2, period, period + 1, 2 * period, 2 * period + 3):
                 for shared in range(period + 1):
                     total = count = saved = lost = 0
                     for positions in combinations(range(period), shared):
