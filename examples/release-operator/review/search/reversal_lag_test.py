@@ -1,7 +1,8 @@
 import unittest
 from itertools import combinations, product
 
-from reversal_lag import PRIORS, WIDTHS, limits, recovery_lag_bounds, shared_burst_cost
+from reversal_lag import (PRIORS, WIDTHS, limits, periodic_placement_totals,
+                          recovery_lag_bounds, shared_burst_cost)
 
 
 def first_switch(width, prior, target):
@@ -314,6 +315,22 @@ class ReversalTests(unittest.TestCase):
                         self.assertEqual(report["period"], period)
         self.assertEqual(limits(16, 1)["every_phase_wrong_cycle"],
                          {"period": 17, "joint_failures": 3, "excess_ms": 127})
+
+    def test_shortest_cycle_wrong_on_every_phase_for_every_placement(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            expected = None
+            for period in range(2, width + 2):
+                for shared in range(1, period):
+                    report = periodic_placement_totals(width, prior, period, shared)
+                    worst = 19 * shared + 5 * (period - shared)
+                    if report["total_excess_ms"] == worst * report["placements"]:
+                        expected = {"period": period, "joint_failures": shared, "excess_ms": worst}
+                        break
+                if expected:
+                    break
+            self.assertEqual(limits(width, prior)["shortest_every_placement_wrong_cycle"], expected)
+        self.assertEqual(limits(32, 1)["shortest_every_placement_wrong_cycle"],
+                         {"period": 11, "joint_failures": 2, "excess_ms": 83})
 
     def test_frozen_candidate(self):
         row = limits(16, 1)
