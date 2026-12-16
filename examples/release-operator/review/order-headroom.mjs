@@ -303,6 +303,16 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     savedByMeasuredOrderMs: sumPairedDeltas(v1Savings.flat()),
     worstLeaveOneOut: leaveOneOutSavings(holdout.receipts, v1Savings)
   };
+  let excludingProvenOverlap;
+  if (startedBeforeTrainingCompletion.length) {
+    // Keep the order frozen. Unflagged cases may still have uncertain start times.
+    const excluded = new Set(startedBeforeTrainingCompletion);
+    const retained = savings.filter((_, i) => !excluded.has(holdout.receipts[i].id));
+    excludingProvenOverlap = {
+      cases: retained.length,
+      savedVsRecordedMs: retained.length ? sumPairedDeltas(retained.flat()) : null
+    };
+  }
   const worstLeaveOneOut = leaveOneOutSavings(holdout.receipts, savings);
   // Signed uniform change to reporting delay per reordered case that makes the
   // pooled replay tie the recorded order. An unchanged case has no such penalty.
@@ -314,7 +324,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts),
     trainingCases, trainingOrderEvidence, worstTrainingOmission, holdoutCases: comparison.cases,
-    ...(startedBeforeTrainingCompletion.length ? {startedBeforeTrainingCompletion} : {}),
+    ...(excludingProvenOverlap ? {startedBeforeTrainingCompletion, excludingProvenOverlap} : {}),
     ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),
     selectedDelayMs, selectedV1ModeledDelayMs, v1TrainingComparator,
     recordedDelayMs: comparison.observedDelayMs, v1ModeledDelayMs: comparison.v1ModeledDelayMs

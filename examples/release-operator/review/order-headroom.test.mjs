@@ -785,3 +785,27 @@ test("full training durations can prove holdout overlap without a training times
     assert.equal(score([training], [later], frozen).startedBeforeTrainingCompletion, undefined);
   }
 });
+
+test("excluding proven training overlap can reverse the frozen order's apparent savings", () => {
+  const training = fixture("archive", false, true);
+  const cutoff = 2 * 21600000 + 1000;
+  training.receipts[0].verifiedAt = new Date(cutoff).toISOString();
+  const frozen = freezeFixedOrder([training]);
+  const overlap = fixture("boot", false, true).receipts[0];
+  overlap.id = "audit-2";
+  overlap.verifiedAt = new Date(cutoff + 5).toISOString();
+  overlap.evidence.boot.elapsedMs = 100;
+  overlap.evidence.archive.elapsedMs = 2;
+  const later = fixture("boot", true, false).receipts[0];
+  later.id = "audit-3";
+  later.verifiedAt = new Date(3 * 21600000 + 100).toISOString();
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const snapshot = {schema: 1, receipts: [overlap, later]};
+    const report = score([training], [snapshot, snapshot], frozen);
+    assert.equal(report.recordedDelayMs - report.selectedDelayMs, 88);
+    assert.deepEqual(report.excludingProvenOverlap, {cases: 1, savedVsRecordedMs: -12});
+    snapshot.receipts.pop();
+    assert.deepEqual(score([training], [snapshot], frozen).excludingProvenOverlap,
+      {cases: 0, savedVsRecordedMs: null});
+  }
+});
