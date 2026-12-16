@@ -207,6 +207,11 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);
     if (!Number.isSafeInteger(slot) || slot <= previous || receipt.mode !== "audit" ||
         receipt.actualMoneyMovedCents !== 0) throw Error("Invalid audit sequence");
+    // The audit ledger reserves the internal provider at zero cost and zero net.
+    // Partial timing fixtures may omit these fields; declared amounts must agree.
+    if (["simulatedNetCents", "simulatedCostCents"].some(field =>
+      Object.hasOwn(receipt, field) && receipt[field] !== 0))
+      throw Error("Expected zero simulated audit amounts");
     const generation = generationById?.get(receipt.id);
     if (generation !== undefined && generation - 1 > slot)
       throw Error("Checkpoint generation exceeds the available audit slots");

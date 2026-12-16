@@ -1583,3 +1583,17 @@ test("recorded delay preserves the total of sub-ulp check durations", () => {
   delete missing.evidence.archive.elapsedMs;
   assert.throws(() => run(...rows, missing), error => error.timedObservedDelayMs === exact);
 });
+
+test("audit replay rejects timing evidence carrying a simulated charge or settlement", () => {
+  const row = receipt("archive", true, true);
+  const zero = {...row, simulatedNetCents: 0, simulatedCostCents: 0};
+  assert.deepEqual(run(zero), run(row));
+  for (const field of ["simulatedNetCents", "simulatedCostCents"]) {
+    for (const value of [1, -1, "0", null]) {
+      const mixed = {...zero, [field]: value};
+      const snapshot = {schema: 1, receipts: [mixed]};
+      assert.throws(() => replay(snapshot), /simulated audit amounts/);
+      assert.throws(() => replayHistory([snapshot]), /simulated audit amounts/);
+    }
+  }
+});
