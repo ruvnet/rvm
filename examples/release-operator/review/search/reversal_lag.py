@@ -279,13 +279,14 @@ def limits(width, prior):
     }
 
 
-def exclusive_failure_reversals(archive_only, boot_only, correct_slots, outcomes_by_slot, last_slot):
-    """Measure first correct choice after an observed switch in the failing check."""
+def exclusive_failure_runs(archive_only, boot_only, correct_slots, outcomes_by_slot, last_slot, *, after_joint):
+    """Measure lag from an adjacent opposite or joint failure into an exclusive failure."""
     runs = []
     for check, current, opposite in (("archive", archive_only, boot_only),
                                      ("boot", boot_only, archive_only)):
+        predecessor = (False, False) if after_joint else (check == "archive", check == "boot")
         for start in current:
-            if start - 1 not in opposite:
+            if outcomes_by_slot.get(start - 1) != predecessor:
                 continue
             end = start + 1
             while end in current:
@@ -373,16 +374,6 @@ def replay_grid_orders(checkpoint):
     boot_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
                  if pair == (True, False)}
     joint = failed - archive_only - boot_only
-    # A reversal needs a preceding outcome, not a preceding scored decision.
-    # With just one extra slot it can only be a predecessor, never a run onset.
-    reversal_archive = archive_only.copy()
-    reversal_boot = boot_only.copy()
-    if start:
-        previous = outcomes[start - 1]
-        if previous == (False, True):
-            reversal_archive.add(slots[start - 1])
-        elif previous == (True, False):
-            reversal_boot.add(slots[start - 1])
     profiles = {}
     for key in failure_groups:
         archive = set(key)
@@ -409,8 +400,10 @@ def replay_grid_orders(checkpoint):
             "unknown_order_slots": sorted(failed - known),
             "same_order_slots": sorted(known_failures - reordered),
         }
-        ranked_groups.append({"exclusive_failure_reversals": exclusive_failure_reversals(
-                                  reversal_archive, reversal_boot, wins, outcomes_by_slot, checkpoint["lastSlot"]),
+        ranked_groups.append({"exclusive_failure_reversals": exclusive_failure_runs(
+                                  archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=False),
+                              "after_joint_failure": exclusive_failure_runs(
+                                  archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=True),
                               "versus_recorded_failure_order": comparison,
                               "archive_first_failed_slots": key, "settings": failure_groups[key],
                               "weakly_dominates_settings": sorted(dominated)})

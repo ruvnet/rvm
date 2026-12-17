@@ -562,6 +562,22 @@ class ReversalTests(unittest.TestCase):
             "joint_failure_reordered_slots": [3], "unknown_order_slots": [4],
             "same_order_slots": [5]})
 
+    def test_archive_recovery_lag_after_joint_failures(self):
+        from reversal_lag import replay_grid_orders
+        # A truncated ledger ends warmup with joint failures. Archive keeps
+        # failing as boot recovers. A gap later breaks the second transition.
+        pairs = [(False, False)] * 32 + [(False, True)] * 16
+        pairs += [(True, True), (False, False)] + [(True, False)] * 14
+        rows = [{"id": f"audit-{100 + i + int(i >= 50)}", "mode": "audit",
+                 "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                for i, (a, b) in enumerate(pairs)]
+        report = replay_grid_orders({"schema": 1, "generation": 65, "lastSlot": 164, "receipts": rows})
+        group = next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+        self.assertEqual(group["exclusive_failure_reversals"], [])
+        self.assertEqual(group["after_joint_failure"], [
+            {"start_slot": 132, "failed_check": "archive", "observations": 16,
+             "observations_before_first_match": 14, "end_reason": "both_passed"}])
+
     def test_recorded_reversal_lag_counts_only_observed_contiguous_streaks(self):
         from reversal_lag import replay_grid_orders
         boot, archive = (True, False), (False, True)
