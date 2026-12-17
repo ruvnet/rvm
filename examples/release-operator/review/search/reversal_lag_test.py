@@ -1,0 +1,722 @@
+import unittest
+from itertools import combinations, product
+
+from reversal_lag import (PRIORS, WIDTHS, limits, periodic_placement_totals,
+                          recovery_lag_bounds, shared_burst_cost)
+
+
+def first_switch(width, prior, target):
+    # Replay individual observations directly, independent of the lag formula.
+    history = ["boot" if target == "archive" else "archive"] * width
+    for observed in range(width + 1):
+        archive_count = prior + history.count("archive")
+        boot_count = prior + history.count("boot")
+        first = "archive" if 5 * archive_count >= 24 * boot_count else "boot"
+        if first == target:
+            return observed
+        history = history[1:] + [target]
+    return None
+
+
+class ReversalTests(unittest.TestCase):
+    def test_archive_first_on_failure_across_periodic_placements(self):
+        from reversal_lag import periodic_archive_failures
+        for period in (4, 7):
+            for width, prior, failures in product(WIDTHS, PRIORS, range(1, period + 1)):
+                count = caught = total = 0
+                for phases in combinations(range(period), failures):
+                    count += 1
+                    for phase in phases:
+                        recent = sum((phase - age) % period in phases for age in range(1, width + 1))
+                        caught += 5 * (prior + recent) >= 24 * prior
+                        total += 1
+                self.assertEqual(periodic_archive_failures(width, prior, period, failures),
+                                 {"placements": count, "failures": total, "archive_first_on_failure": caught})
+
+    def test_periodic_archive_failure_can_miss_its_own_phase(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            result = limits(width, prior)["first_period_missing_archive_failure"]
+            for period in range(1, width + 2):
+                history = [day % period == 0 for day in range(-width, 0)]
+                archive_first = []
+                for phase in range(period):
+                    archive_first.append(5 * (prior + sum(history)) >= 24 * prior)
+                    history = history[1:] + [phase == 0]
+                if not archive_first[0]:
+                    self.assertEqual(result, {"period": period,
+                                              "archive_first_phases": sum(archive_first)})
+                    break
+            else:
+                self.fail("expected at least one period to miss the archive failure")
+        self.assertEqual(limits(16, 1)["first_period_missing_archive_failure"],
+                         {"period": 5, "archive_first_phases": 1})
+
+    def test_exclusive_reversal_must_repay_the_return_to_archive(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            winning = []
+            for length in range(1, width + 1):
+                history = ["archive"] * width
+                excess = 0
+                for failed in ["boot"] * length + ["archive"] * width:
+                    first = ("archive" if 5 * (prior + history.count("archive")) >=
+                             24 * (prior + history.count("boot")) else "boot")
+                    if first != failed:
+                        excess += 24 if first == "archive" else 5
+                    history = history[1:] + [failed]
+                if excess < 24 * length:
+                    winning.append(length)
+            threshold = limits(width, prior)["shortest_exclusive_boot_reversal_beating_fixed_archive_first"]
+            self.assertEqual(winning, [] if threshold is None else list(range(threshold, width + 1)))
+        self.assertEqual(limits(16, 1)["shortest_exclusive_boot_reversal_beating_fixed_archive_first"], 6)
+
+    def test_archive_pulse_including_boot_recovery(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            threshold = limits(width, prior)["shortest_exclusive_archive_reversal_beating_fixed_boot_first"]
+            for length in range(1, 6 * width + 2):
+                history = ["boot"] * width
+                excess = 0
+                for failed in ["archive"] * length + ["boot"] * width:
+                    archive = prior + history.count("archive")
+                    boot = prior + history.count("boot")
+                    if 5 * archive >= 24 * boot:
+                        excess += 24 if failed == "boot" else 0
+                    else:
+                        excess += 5 if failed == "archive" else 0
+                    history = history[1:] + [failed]
+                with self.subTest(width=width, prior=prior, length=length):
+                    self.assertEqual(excess < 5 * length, threshold is not None and length >= threshold)
+                    if (width, prior) == (16, 1) and length in (28, 29):
+                        self.assertEqual(excess, 142)
+        self.assertEqual(limits(16, 1)["shortest_exclusive_archive_reversal_beating_fixed_boot_first"], 29)
+
+    def test_periodic_mean_matches_every_placement_on_small_cycles(self):
+        from reversal_lag import periodic_placement_totals
+        for period in (4, 8):
+            for width in (2, period, period + 1, 2 * period, 2 * period + 3):
+                for shared in range(period + 1):
+                    total = count = saved = lost = 0
+                    for positions in combinations(range(period), shared):
+                        count += 1
+                        for phase in range(period):
+                            recent = sum((phase - age) % period in positions
+                                         for age in range(1, width + 1))
+                            archive_first = 5 * (1 + width) >= 24 * (1 + recent)
+                            if phase in positions and archive_first:
+                                total += 19
+                            if phase not in positions and not archive_first:
+                                total += 5
+                            if not archive_first:
+                                if phase in positions:
+                                    saved += 19
+                                else:
+                                    lost += 5
+                    self.assertEqual(periodic_placement_totals(width, 1, period, shared),
+                                     {"total_excess_ms": total, "placements": count,
+                                      "saved_on_joint_vs_archive_ms": saved,
+                                      "lost_on_archive_only_vs_archive_ms": lost})
+
+    def test_same_frequency_spaced_and_clustered(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                report = limits(width, prior)["periodic_32_excess_ms"]
+                for label, positions in [("spaced", {0, 8, 16, 24}), ("clustered", {0, 1, 2, 3})]:
+                    history = [False] * width
+                    cost = 0
+                    for i in range(64):
+                        shared = i % 32 in positions
+                        archive_first = 5 * (width + prior) >= 24 * (prior + sum(history))
+                        if i >= 32:
+                            cost += 24 if archive_first else (5 if shared else 29)
+                        history = history[1:] + [shared]
+                    self.assertEqual(report[label], cost - (28 * 24 + 4 * 5))
+        self.assertEqual(limits(16, 1)["periodic_32_excess_ms"], {"spaced": 76, "clustered": 127})
+
+    def test_short_bursts_against_rolling_history(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                winning_lengths = []
+                for length in range(1, width + 1):
+                    history = [False] * width
+                    during = recovery = 0
+                    for index in range(length + width):
+                        shared = index < length
+                        archive_first = 5 * (prior + width) >= 24 * (prior + sum(history))
+                        if shared and archive_first:
+                            during += 19
+                        if not shared and not archive_first:
+                            recovery += 5
+                        history = history[1:] + [shared]
+                    self.assertEqual(shared_burst_cost(width, prior, length),
+                                     {"during": during, "recovery": recovery})
+                    if during + recovery < 19 * length:
+                        winning_lengths.append(length)
+                crossover = limits(width, prior)["shortest_burst_beating_fixed_archive_first"]
+                self.assertEqual(winning_lengths, [] if crossover is None else list(range(crossover, width + 1)))
+        self.assertEqual(limits(16, 1)["shortest_burst_beating_fixed_archive_first"], 7)
+        self.assertEqual(limits(16, 1)["shortest_shared_burst_switching_to_boot"], 3)
+        self.assertEqual(shared_burst_cost(16, 1, 2)["recovery"], 0)
+        self.assertEqual(shared_burst_cost(16, 1, 3)["recovery"], 70)
+
+    def test_excess_delay_against_direct_v1_replay(self):
+        costs = {"archive": 24, "boot": 5}
+        for width in WIDTHS:
+            for prior in PRIORS:
+                for target, old in [("archive", "boot"), ("boot", "archive")]:
+                    history = [old] * width
+                    elapsed = 0
+                    for _ in range(width):
+                        a = prior + history.count("archive")
+                        b = prior + history.count("boot")
+                        first = "archive" if 5 * a >= 24 * b else "boot"
+                        elapsed += costs[first] if first == target else sum(costs.values())
+                        history = history[1:] + [target]
+                    expected = elapsed - width * costs[target]
+                    report = limits(width, prior)["first_window_excess_ms"]
+                    with self.subTest(width=width, prior=prior, target=target):
+                        self.assertEqual(report[f"{target}_after_{old}"], expected)
+
+    def test_entire_grid_in_both_directions(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                with self.subTest(width=width, prior=prior):
+                    row = limits(width, prior)
+                    self.assertEqual(row["archive_after_boot"], first_switch(width, prior, "archive"))
+                    self.assertEqual(row["boot_after_archive"], first_switch(width, prior, "boot"))
+
+    def test_shared_burst_and_recovery_against_rolling_history(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                # Archive fails throughout. Boot joins for one window, then recovers.
+                history = [False] * width
+                excess = []
+                for boot_fails in (True, False):
+                    penalty = 0
+                    for _ in range(width):
+                        archive_first = 5 * (prior + width) >= 24 * (prior + sum(history))
+                        first, second = ((24, True), (5, boot_fails))
+                        if not archive_first:
+                            first, second = second, first
+                        delay = first[0] if first[1] else first[0] + second[0]
+                        penalty += delay - (5 if boot_fails else 24)
+                        history = history[1:] + [boot_fails]
+                    excess.append(penalty)
+                with self.subTest(width=width, prior=prior):
+                    report = limits(width, prior)["shared_burst_excess_ms"]
+                    self.assertEqual(excess, [report["during"], report["recovery"]])
+        self.assertEqual(limits(16, 1)["shared_burst_excess_ms"],
+                         {"during": 57, "recovery": 70})
+
+    def test_shared_failure_placement_bounds(self):
+        def recovery(history, prior):
+            width = len(history)
+            for elapsed in range(width + 1):
+                if 5 * (prior + width) >= 24 * (prior + sum(history)):
+                    return elapsed
+                history = history[1:] + (False,)
+            return None
+
+        for width in WIDTHS:
+            for prior in PRIORS:
+                for count in range(width + 1):
+                    oldest = (True,) * count + (False,) * (width - count)
+                    early, late = recovery(oldest, prior), recovery(oldest[::-1], prior)
+                    expected = None if early is None else {"earliest": early, "latest": late}
+                    self.assertEqual(recovery_lag_bounds(width, prior, count), expected)
+                if width <= 8:
+                    for history in product((False, True), repeat=width):
+                        bounds = recovery_lag_bounds(width, prior, sum(history))
+                        lag = recovery(history, prior)
+                        if bounds is None:
+                            self.assertIsNone(lag)
+                        else:
+                            self.assertLessEqual(bounds["earliest"], lag)
+                            self.assertLessEqual(lag, bounds["latest"])
+        self.assertEqual(limits(16, 1)["recovery_lag_at_first_shared_switch"],
+                         {"earliest": 1, "latest": 14})
+
+    def test_recovery_distribution_counts_each_distinct_placement_once(self):
+        for width, prior in product((2, 4, 8, 16), PRIORS):
+            row = limits(width, prior)
+            count = row["shortest_shared_burst_switching_to_boot"]
+            distribution = row["recovery_placements_by_lag_at_first_switch"]
+            if count is None:
+                self.assertIsNone(distribution)
+                continue
+            measured = {}
+            for positions in combinations(range(width), count):
+                history = [i in positions for i in range(width)]
+                lag = 0
+                while 5 * (width + prior) < 24 * (prior + sum(history)):
+                    history = history[1:] + [False]
+                    lag += 1
+                measured[lag] = measured.get(lag, 0) + 1
+            self.assertEqual(distribution, [
+                {"observations": lag, "placements": measured[lag]} for lag in sorted(measured)
+            ])
+
+    def test_half_window_recovery_tail_counts_distinct_placements(self):
+        for width in (2, 4, 8):
+            for prior in PRIORS:
+                row = limits(width, prior)
+                limit = row["max_shared_failures_for_archive_first"]
+                tail = row["half_window_recovery_tail_at_first_switch"]
+                if limit is None:
+                    self.assertIsNone(tail)
+                    continue
+                histories = [h for h in product((False, True), repeat=width) if sum(h) == limit + 1]
+                remaining = [h[width // 2:] for h in histories]
+                slow = sum(5 * (prior + width) < 24 * (prior + sum(h)) for h in remaining)
+                self.assertEqual(tail, {"still_boot_first": slow, "placements": len(histories)})
+        self.assertEqual(limits(16, 1)["half_window_recovery_tail_at_first_switch"],
+                         {"still_boot_first": 56, "placements": 560})
+
+    def test_quiet_gap_and_archive_recurrence_across_frozen_grid(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            history = [True] * width
+            def first_choice(target, incoming):
+                for count in range(width + 1):
+                    archive_first = 5 * (prior + sum(history)) >= 24 * prior
+                    if archive_first == target:
+                        return count
+                    history.pop(0)
+                    history.append(incoming)
+                return None
+
+            lost = first_choice(False, False)
+            history = [False] * width
+            restored = first_choice(True, True)
+            self.assertEqual(limits(width, prior)["quiet_gap_response"],
+                             {"clear_until_boot_first": lost,
+                              "archive_failures_until_archive_first": restored})
+        self.assertEqual(limits(16, 1)["quiet_gap_response"],
+                         {"clear_until_boot_first": 13, "archive_failures_until_archive_first": 4})
+
+    def test_cycle_one_longer_than_window_can_miss_every_phase(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            period = width + 1
+            report = limits(width, prior)["every_phase_wrong_cycle"]
+            for shared in range(1, period):
+                phases = list(range(shared))
+                if width <= 8 or (width, prior, shared) == (16, 1, 3):
+                    placements = combinations(range(period), shared)
+                else:
+                    placements = [phases]
+                for positions in placements:
+                    joint = set(positions)
+                    losses = []
+                    for phase in range(period):
+                        count = sum((phase - age) % period in joint for age in range(1, period))
+                        archive_first = 5 * (width + prior) >= 24 * (count + prior)
+                        loss = (19 if archive_first else 0) if phase in joint else (0 if archive_first else 5)
+                        losses.append(loss)
+                    self.assertEqual(all(losses), report is not None and report["joint_failures"] == shared)
+                    if all(losses):
+                        self.assertEqual(report["excess_ms"], sum(losses))
+                        self.assertEqual(report["period"], period)
+        self.assertEqual(limits(16, 1)["every_phase_wrong_cycle"],
+                         {"period": 17, "joint_failures": 3, "excess_ms": 127})
+
+    def test_shortest_cycle_wrong_on_every_phase_for_every_placement(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            expected = None
+            for period in range(2, width + 2):
+                for shared in range(1, period):
+                    report = periodic_placement_totals(width, prior, period, shared)
+                    worst = 19 * shared + 5 * (period - shared)
+                    if report["total_excess_ms"] == worst * report["placements"]:
+                        expected = {"period": period, "joint_failures": shared, "excess_ms": worst}
+                        break
+                if expected:
+                    break
+            self.assertEqual(limits(width, prior)["shortest_every_placement_wrong_cycle"], expected)
+        self.assertEqual(limits(32, 1)["shortest_every_placement_wrong_cycle"],
+                         {"period": 11, "joint_failures": 2, "excess_ms": 83})
+
+    def test_single_boot_outcome_flip_in_wrong_cycle(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            row = limits(width, prior)
+            cycle = row["every_phase_wrong_cycle"]
+            report = row["single_flip_in_every_phase_wrong_cycle"]
+            if cycle is None:
+                self.assertIsNone(report)
+                continue
+            period, joint = cycle["period"], cycle["joint_failures"]
+            self.assertEqual(report["decisions"], width + 1)
+            for phases in (set(range(joint)), {i * period // joint for i in range(joint)}):
+                for start in range(period):
+                    history = [(start + age) % period in phases for age in range(-width, 0)]
+                    correct = []
+                    for age in range(2 * period):
+                        boot_fails = (start + age) % period in phases
+                        if age == 0:
+                            boot_fails = not boot_fails
+                        archive_first = 5 * (prior + width) >= 24 * (prior + sum(history))
+                        correct.append(archive_first != boot_fails)
+                        history = history[1:] + [boot_fails]
+                    key = ("correct_if_boot_failure_removed" if start in phases
+                           else "correct_if_boot_failure_added")
+                    self.assertEqual(sum(correct[:period]), report[key])
+                    self.assertFalse(any(correct[period:]))
+        self.assertEqual(limits(16, 1)["single_flip_in_every_phase_wrong_cycle"],
+                         {"decisions": 17, "correct_if_boot_failure_added": 4,
+                          "correct_if_boot_failure_removed": 15})
+
+    def test_first_cycle_bounds_against_direct_fixture_replay(self):
+        for width, prior in product(WIDTHS, PRIORS):
+            row = limits(width, prior)
+            cycle = row["every_phase_wrong_cycle"]
+            bounds = row["first_cycle_excess_from_v1_fixture"]
+            if cycle is None:
+                self.assertIsNone(bounds)
+                continue
+            if width > 16:
+                continue
+            losses = []
+            mask = (1 << width) - 1
+            for placement in combinations(range(width + 1), cycle["joint_failures"]):
+                archive = (1 << 23) - 1
+                boot = ((1 << 24) - 1) << 40
+                loss = 0
+                for phase in range(width + 1):
+                    first = 5 * (prior + (archive & mask).bit_count()) >= 24 * (prior + (boot & mask).bit_count())
+                    fails = phase in placement
+                    loss += (19 if first else 0) if fails else (0 if first else 5)
+                    archive = (archive << 1) | 1
+                    boot = (boot << 1) | fails
+                losses.append(loss)
+            self.assertEqual(bounds, {"minimum_ms": min(losses), "maximum_ms": max(losses)})
+
+    def test_frozen_grid_equivalence_and_separating_histories(self):
+        settings = list(product(WIDTHS, PRIORS))
+        equivalent = distinct = 0
+        for index, (width, prior) in enumerate(settings):
+            witnesses = limits(width, prior)["distinguishing_history_from_clear_by_peer"]
+            for peer_width, peer_prior in settings[index + 1:]:
+                witness = witnesses[f"cost{peer_width}p{peer_prior}"]
+                if witness is None:
+                    for w, p in ((width, prior), (peer_width, peer_prior)):
+                        # Independent enumeration of all possible marginal counts.
+                        self.assertFalse(any(5 * (p + a) >= 24 * (p + b)
+                                             for a, b in product(range(w + 1), repeat=2)))
+                    equivalent += 1
+                    continue
+                history = [1] * witness["archive_only"] + [0] * witness["quiet"]
+                first = 5 * (prior + sum(history[-width:])) >= 24 * prior
+                peer_first = 5 * (peer_prior + sum(history[-peer_width:])) >= 24 * peer_prior
+                self.assertNotEqual(first, peer_first)
+                distinct += 1
+        self.assertEqual((equivalent, distinct), (45, 145))
+
+    def test_checkpoint_cli_rejects_conflicting_outcomes(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            path.write_text(r'{"schema":1,"generation":1,"lastSlot":1,"receipts":['
+                            r'{"id":"audit-1","mode":"audit","evidence":{'
+                            r'"archive":{"ok":true,"o\u006b":false},"boot":{"ok":true}}}]}')
+            run = subprocess.run([sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                                  "--checkpoint", str(path)], capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertEqual(run.stdout, "")
+            self.assertIn("Duplicate checkpoint member", run.stderr)
+
+    def test_recorded_orders_use_only_known_prior_outcomes(self):
+        from reversal_lag import replay_grid_orders
+        rows = [{"id": f"audit-{100 + 2*i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": i % 5 == 0}, "boot": {"ok": i % 17 != 0}}}
+                for i in range(80)]
+        snapshot = {"schema": 1, "generation": 80, "lastSlot": 258, "receipts": rows[-64:]}
+        result = replay_grid_orders(snapshot)
+        self.assertEqual(result["warmup_receipts"], 32)
+        self.assertEqual(result["compared_slots"], list(range(196, 259, 2)))
+        for width, prior in product(WIDTHS, PRIORS):
+            archive, boot = (1 << 23) - 1, 0
+            expected = []
+            mask = (1 << width) - 1
+            for i, row in enumerate(rows):
+                if i >= 48 and 5*(prior + (archive & mask).bit_count()) >= 24*(prior + (boot & mask).bit_count()):
+                    expected.append(100 + 2*i)
+                archive = archive * 2 + (not row["evidence"]["archive"]["ok"])
+                boot = boot * 2 + (not row["evidence"]["boot"]["ok"])
+            actual, = [g for g in result["groups"] if f"cost{width}p{prior}" in g["settings"]]
+            self.assertEqual(list(actual["archive_first_slots"]), expected)
+        initial = dict(snapshot, generation=1, receipts=rows[:1], lastSlot=100)
+        groups = replay_grid_orders(initial)["groups"]
+        self.assertIn("cost16p1", next(g for g in groups if g["archive_first_slots"])["settings"])
+        rows[0]["evidence"]["boot"]["ok"] = 1
+        with self.assertRaises(ValueError):
+            replay_grid_orders(initial)
+
+    def test_failure_order_groups_ignore_only_passed_costs(self):
+        from reversal_lag import replay_grid_orders
+        rows = [{"id": f"audit-{i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": True}, "boot": {"ok": True}}}
+                for i in range(12)]
+        checkpoint = {"schema": 1, "generation": 12, "lastSlot": 11, "receipts": rows}
+        passed = replay_grid_orders(checkpoint)
+        self.assertGreater(len(passed["groups"]), 1)
+        self.assertEqual(len(passed["failure_order_groups"]), 1)
+        self.assertEqual(passed["failed_slots"], [])
+        rows[2]["evidence"]["archive"]["ok"] = False
+        rows[4]["evidence"]["boot"]["ok"] = False
+        rows[7]["evidence"] = {"archive": {"ok": False}, "boot": {"ok": False}}
+        report = replay_grid_orders(checkpoint)
+        self.assertEqual(report["failed_slots"], [2, 4, 7])
+        # Distinct synthetic costs ensure every decision on a failure can be
+        # distinguished, including which diagnostic ran first on joint failure.
+        groups_by_cost = {}
+        for group in report["groups"]:
+            total = 0
+            for i, row in enumerate(rows):
+                first = "archive" if i in group["archive_first_slots"] else "boot"
+                second = "boot" if first == "archive" else "archive"
+                duration = {"archive": 4**i, "boot": 2 * 4**i}
+                total += duration[first]
+                if row["evidence"][first]["ok"]:
+                    total += duration[second]
+            groups_by_cost.setdefault(total, set()).update(group["settings"])
+        expected = {frozenset(names) for names in groups_by_cost.values()}
+        actual = {frozenset(g["settings"]) for g in report["failure_order_groups"]}
+        self.assertGreater(len(expected), 1)
+        self.assertEqual(actual, expected)
+
+    def test_duration_independent_dominance_matches_direct_reporting_delay(self):
+        from reversal_lag import replay_grid_orders
+        pairs = [(True, True), (False, True), (True, False), (False, False)]
+        # All durations zero except one diagnostic on one receipt. Reporting
+        # delay is linear, so these basis cases cover every nonnegative sum.
+        comparisons = set()
+        for outcomes in product(pairs, repeat=3):
+            rows = [{"id": f"audit-{i}", "mode": "audit",
+                     "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                    for i, (a, b) in enumerate(outcomes)]
+            report = replay_grid_orders({"schema": 1, "generation": 3, "lastSlot": 2,
+                                         "receipts": rows})
+            costs = {}
+            for group in report["groups"]:
+                coefficients = []
+                for i, pair in enumerate(outcomes):
+                    first = 0 if i in group["archive_first_slots"] else 1
+                    ran_before_report = {first}
+                    if pair[first]:
+                        ran_before_report.add(1 - first)
+                    coefficients.extend(check in ran_before_report for check in (0, 1))
+                for name in group["settings"]:
+                    costs[name] = coefficients
+            for group in report["failure_order_groups"]:
+                for name in group["settings"]:
+                    expected = set()
+                    for peer, other in costs.items():
+                        deltas = [a - b for a, b in zip(costs[name], other)]
+                        comparisons.add((min(deltas), max(deltas)))
+                        if max(deltas) <= 0 and min(deltas) < 0:
+                            expected.add(peer)
+                    self.assertEqual(set(group["weakly_dominates_settings"]), expected)
+        self.assertTrue({(0, 0), (-1, 0), (-1, 1)} <= comparisons)
+
+    def test_recorded_order_agreement_excludes_unknown_and_warmup(self):
+        from reversal_lag import replay_grid_orders
+        rows = [{"id": f"audit-{i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": True}, "boot": {"ok": True}}}
+                for i in range(64)]
+        for i, row in enumerate(rows):
+            if i % 3:
+                row["evidence"]["order"] = (["archive", "boot"] if i % 2
+                                            else ["boot", "archive"])
+        checkpoint = {"schema": 1, "generation": 65, "lastSlot": 63, "receipts": rows}
+        report = replay_grid_orders(checkpoint)
+        unknown = [i for i in range(32, 64) if i % 3 == 0]
+        self.assertEqual(report["unknown_order_slots"], unknown)
+        for group in report["groups"]:
+            expected = []
+            for i in range(32, 64):
+                if i not in unknown:
+                    first = "archive" if i in group["archive_first_slots"] else "boot"
+                    expected.append(first == rows[i]["evidence"]["order"][0])
+            self.assertEqual(group["recorded_order_matches"], expected.count(True))
+            self.assertEqual(group["recorded_order_mismatches"], expected.count(False))
+        for invalid in (None, ["boot"], ["boot", "boot"], ["archive", "other"]):
+            rows[-1]["evidence"]["order"] = invalid
+            with self.assertRaises(ValueError):
+                replay_grid_orders(checkpoint)
+
+    def test_failure_comparison_against_recorded_order(self):
+        from reversal_lag import replay_grid_orders
+        # cost2p8 always chooses boot. Passing runs have no order effect.
+        pairs = [(True, True), (True, False), (False, True), (False, False),
+                 (True, False), (False, False)]
+        rows = [{"id": f"audit-{i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": a}, "boot": {"ok": b},
+                              "order": ["archive", "boot"]}}
+                for i, (a, b) in enumerate(pairs)]
+        del rows[4]["evidence"]["order"]
+        rows[5]["evidence"]["order"] = ["boot", "archive"]
+        report = replay_grid_orders({"schema": 1, "generation": 6, "lastSlot": 5, "receipts": rows})
+        group = next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
+        self.assertEqual(group["versus_recorded_failure_order"], {
+            "passing_check_avoided_slots": [1], "passing_check_added_slots": [2],
+            "joint_failure_reordered_slots": [3], "unknown_order_slots": [4],
+            "same_order_slots": [5]})
+
+    def test_archive_recovery_lag_after_joint_failures(self):
+        from reversal_lag import replay_grid_orders
+        # A truncated ledger ends warmup with joint failures. Archive keeps
+        # failing as boot recovers. A gap later breaks the second transition.
+        pairs = [(False, False)] * 32 + [(False, True)] * 16
+        pairs += [(True, True), (False, False)] + [(True, False)] * 14
+        rows = [{"id": f"audit-{100 + i + int(i >= 50)}", "mode": "audit",
+                 "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                for i, (a, b) in enumerate(pairs)]
+        report = replay_grid_orders({"schema": 1, "generation": 65, "lastSlot": 164, "receipts": rows})
+        group = next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+        self.assertEqual(group["exclusive_failure_reversals"], [])
+        self.assertEqual(group["after_joint_failure"], [
+            {"start_slot": 132, "failed_check": "archive", "observations": 16,
+             "observations_before_first_match": 14, "end_reason": "both_passed",
+             "prior_joint_observations": 32, "joint_onset_observed": False}])
+
+    def test_joint_exposure_length_requires_contiguous_receipts(self):
+        from reversal_lag import replay_grid_orders
+        healthy, joint, archive = (True, True), (False, False), (False, True)
+        observations = [(10, healthy), (11, joint), (12, archive),
+                        (13, healthy), (14, joint), (15, joint), (16, joint), (17, archive),
+                        (18, joint), (20, joint), (21, archive)]
+        rows = [{"id": f"audit-{slot}", "mode": "audit",
+                 "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                for slot, (a, b) in observations]
+        report = replay_grid_orders({"schema": 1, "generation": len(rows),
+                                     "lastSlot": 21, "receipts": rows})
+        for group in report["failure_order_groups"]:
+            self.assertEqual([(run["start_slot"], run["prior_joint_observations"],
+                               run["joint_onset_observed"]) for run in group["after_joint_failure"]],
+                             [(12, 1, True), (17, 3, True), (21, 1, False)])
+
+    def test_recorded_reversal_lag_counts_only_observed_contiguous_streaks(self):
+        from reversal_lag import replay_grid_orders
+        boot, archive = (True, False), (False, True)
+        pairs = [boot]*16 + [archive]*16 + [boot]*16 + [archive]*4
+        # A missing slot, a joint failure and a healthy receipt each interrupt a run.
+        pairs.extend([boot, (False, False), archive, (True, True), boot])
+        rows = [{"id": f"audit-{i + int(i >= 52)}", "mode": "audit",
+                 "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                for i, (a, b) in enumerate(pairs)]
+        result = replay_grid_orders({"schema": 1, "generation": len(rows),
+                                     "lastSlot": len(rows), "receipts": rows})
+        group = next(g for g in result["failure_order_groups"] if "cost16p1" in g["settings"])
+        runs = group["exclusive_failure_reversals"]
+        self.assertEqual([(r["start_slot"], r["failed_check"], r["observations"],
+                           r["observations_before_first_match"]) for r in runs],
+                         [(16, "archive", 16, 14), (32, "boot", 16, 3), (48, "archive", 4, None)])
+        always_boot = next(g for g in result["failure_order_groups"] if "cost2p8" in g["settings"])
+        self.assertEqual(always_boot["exclusive_failure_reversals"][1]["observations_before_first_match"], 0)
+
+    def test_unmatched_archive_run_distinguishes_observed_end_from_missing_evidence(self):
+        from reversal_lag import replay_grid_orders
+        for tail, reason in [
+            ([(3, True, True)], "both_passed"),
+            ([(3, False, False)], "both_failed"),
+            ([(3, True, False)], "opposite_failure"),
+            ([(4, True, False)], "missing_slot"),
+            ([], "checkpoint_end"),
+        ]:
+            with self.subTest(reason=reason):
+                observations = [(0, True, False), (1, False, True), (2, False, True)] + tail
+                rows = [{"id": f"audit-{slot}", "mode": "audit",
+                         "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                        for slot, a, b in observations]
+                result = replay_grid_orders({"schema": 1, "generation": len(rows),
+                                             "lastSlot": observations[-1][0], "receipts": rows})
+                group = next(g for g in result["failure_order_groups"] if "cost2p8" in g["settings"])
+                run = group["exclusive_failure_reversals"][0]
+                self.assertEqual(run["observations"], 2)
+                self.assertIsNone(run["observations_before_first_match"])
+                self.assertEqual(run["end_reason"], reason)
+
+    def test_reversal_at_first_scored_slot_uses_last_observed_warmup_outcome(self):
+        from reversal_lag import replay_grid_orders
+        rows = [{"id": f"audit-{100+i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": i < 32}, "boot": {"ok": i >= 32}}}
+                for i in range(64)]
+        snapshot = {"schema": 1, "generation": 65, "lastSlot": 163, "receipts": rows}
+        def runs():
+            report = replay_grid_orders(snapshot)
+            self.assertEqual(report["compared_slots"][0], 132)
+            group = next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+            return group["exclusive_failure_reversals"]
+
+        self.assertEqual(runs(), [{"start_slot": 132, "failed_check": "archive",
+                                   "observations": 32, "observations_before_first_match": 14,
+                                   "end_reason": "checkpoint_end"}])
+        rows[31]["evidence"]["archive"]["ok"] = False  # Both failed before scoring.
+        self.assertEqual(runs(), [])
+        rows[31]["evidence"]["archive"]["ok"] = True
+        for row in rows[:32]:
+            row["id"] = "audit-" + str(int(row["id"][6:]) - 1)
+        self.assertEqual(runs(), [])  # A missing slot interrupts the transition.
+
+    def test_logged_reversal_distinguishes_missing_order_from_a_known_miss(self):
+        from reversal_lag import replay_grid_orders
+        # Archive starts failing after boot. Orders on the next three receipts
+        # are independent of any hypothetical frozen policy.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "archive": {"ok": i == 0}, "boot": {"ok": i != 0}}} for i in range(4)]
+        def bounds(orders):
+            for row, first in zip(rows[1:], orders):
+                e = row["evidence"]
+                e.pop("order", None)
+                if first:
+                    e["order"] = [first, "boot" if first == "archive" else "archive"]
+            report = replay_grid_orders({"schema": 1, "lastSlot": 3, "generation": 4, "receipts": rows})
+            run, = report["recorded_exclusive_failure_reversals"]
+            return run["earliest_possible_match_lag"], run["first_confirmed_match_lag"]
+        self.assertEqual(bounds(["boot", None, "archive"]), (1, 2))
+        self.assertEqual(bounds(["boot", "boot", "archive"]), (2, 2))
+        self.assertEqual(bounds(["boot", None, "boot"]), (1, None))
+        self.assertEqual(bounds(["boot"] * 3), (None, None))
+
+    def test_logged_lag_after_joint_failure_requires_adjacent_evidence(self):
+        from reversal_lag import replay_grid_orders
+        pairs = [(True, True), (False, False), (False, False), (True, False), (True, False)]
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "archive": {"ok": a}, "boot": {"ok": b}}} for i, (a, b) in enumerate(pairs)]
+        rows[-1]["evidence"]["order"] = ["boot", "archive"]
+        def report():
+            return replay_grid_orders({"schema": 1, "generation": len(rows),
+                                       "lastSlot": int(rows[-1]["id"][6:]), "receipts": rows})
+        run, = report()["recorded_after_joint_failure"]
+        self.assertEqual(run["prior_joint_observations"], 2)
+        self.assertTrue(run["joint_onset_observed"])
+        self.assertEqual((run["earliest_possible_match_lag"], run["first_confirmed_match_lag"]), (0, 1))
+        self.assertEqual(report()["recorded_exclusive_failure_reversals"], [])
+        rows[-2]["id"], rows[-1]["id"] = "audit-4", "audit-5"
+        self.assertEqual(report()["recorded_after_joint_failure"], [])
+
+    def test_frozen_candidate(self):
+        row = limits(16, 1)
+        self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
+
+    def test_shared_failures_in_an_otherwise_archive_only_window(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                bound = limits(width, prior)["max_shared_failures_for_archive_first"]
+                for shared in range(width + 1):
+                    history = [(True, i < shared) for i in range(width)]
+                    archive = prior + sum(a for a, _ in history)
+                    boot = prior + sum(b for _, b in history)
+                    with self.subTest(width=width, prior=prior, shared=shared):
+                        self.assertEqual(bound is not None and shared <= bound,
+                                         5 * archive >= 24 * boot)
+        self.assertEqual(limits(16, 1)["max_shared_failures_for_archive_first"], 2)
+
+    def test_unreachable_archive_even_at_maximum_archive_count(self):
+        for width in WIDTHS:
+            for prior in PRIORS:
+                reachable = limits(width, prior)["archive_after_boot"] is not None
+                self.assertEqual(reachable, 5 * (prior + width) >= 24 * prior)
+
+if __name__ == "__main__":
+    unittest.main()

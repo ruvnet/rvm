@@ -1,0 +1,460 @@
+"""Offline analytic limits for the twenty frozen v1 candidate rules.
+
+A full window of failures exclusive to one diagnostic is followed by failures
+exclusive to the other. Lag counts newly observed outcomes before the next
+decision selects the new failing check first. Zero means already selected.
+None means unreachable even after replacing the whole window. These synthetic
+step responses do not estimate field latency or change a policy score.
+"""
+import argparse
+import json
+import re
+from math import comb, gcd
+
+WIDTHS = (2, 4, 8, 16, 32)
+PRIORS = (1, 2, 4, 8)
+
+
+def shared_burst_cost(width, prior, length):
+    """Excess modeled delay during a joint failure burst and one recovery window."""
+    if not 1 <= length <= width:
+        raise ValueError("burst length must be between one and the window width")
+    limit = (5 * width - 19 * prior) // 24
+    # If the burst crosses the threshold, its oldest failures remain in the
+    # window until width - length recovery observations have displaced the padding.
+    recovery_lag = 0 if length <= limit else min(width, width - limit)
+    return {"during": 19 * min(length, max(0, limit + 1)), "recovery": 5 * recovery_lag}
+
+
+def recovery_lag_bounds(width, prior, shared_count):
+    """Archive fails throughout. Bound recovery after boot stops failing."""
+    if not 0 <= shared_count <= width:
+        raise ValueError("shared count must fit the window")
+    limit = (5 * width - 19 * prior) // 24
+    if limit < 0:
+        return None  # Even a fully archive-only history cannot select archive.
+    if shared_count <= limit:
+        return {"earliest": 0, "latest": 0}
+    # The (shared_count - limit)th oldest shared failure must leave.
+    # Oldest-packed and newest-packed histories attain the two bounds.
+    return {"earliest": shared_count - limit, "latest": width - limit}
+
+
+def periodic_archive_failures(width, prior, period=25, failures=5):
+    """Count archive-first decisions on failing phases. Boot always passes."""
+    if width < 1 or prior < 1 or not 1 <= failures <= period:
+        raise ValueError("expected positive window, prior and valid failure count")
+    cycles, remainder = divmod(width, period)
+    # Fix the current phase as a failure. Each complete past cycle contributes
+    # all failures. The remaining history excludes the current phase.
+    outside = period - 1 - remainder
+    caught = 0
+    for recent in range(max(0, failures - 1 - outside), min(remainder, failures - 1) + 1):
+        if 5 * (prior + cycles * failures + recent) >= 24 * prior:
+            caught += comb(remainder, recent) * comb(outside, failures - 1 - recent)
+    placements = comb(period, failures)
+    return {"placements": placements, "failures": failures * placements,
+            "archive_first_on_failure": period * caught}
+
+
+def periodic_placement_totals(width, prior, period=32, shared=4):
+    """Sum excess delay over every placement in one repeating synthetic cycle."""
+    if width < 1 or period < 1 or not 0 <= shared <= period:
+        raise ValueError("expected a positive window and period with valid joint failure count")
+    # Full cycles contribute a fixed count. The trailing partial cycle
+    # samples distinct earlier phases and excludes the current phase.
+    cycles, distinct_past = divmod(width, period)
+    outside = period - 1 - distinct_past
+    saved = lost = 0
+    for joint_now in (0, 1):
+        for recent in range(distinct_past + 1):
+            other = shared - joint_now - recent
+            if not 0 <= other <= outside:
+                continue
+            history_count = cycles * shared + recent
+            archive_first = 5 * (width + prior) >= 24 * (prior + history_count)
+            if archive_first:
+                continue
+            decisions = period * comb(distinct_past, recent) * comb(outside, other)
+            if joint_now:
+                saved += 19 * decisions
+            else:
+                lost += 5 * decisions
+    placements = comb(period, shared)
+    # Fixed archive first loses 19 ms to the oracle on each joint failure.
+    return {"total_excess_ms": 19 * shared * placements + lost - saved,
+            "placements": placements,
+            "saved_on_joint_vs_archive_ms": saved,
+            "lost_on_archive_only_vs_archive_ms": lost}
+
+
+def periodic_32_excess_ms(width, prior):
+    """One steady-state cycle: archive always fails, boot joins four times."""
+    excess = {}
+    for name, shared in (("spaced", {0, 8, 16, 24}), ("clustered", {0, 1, 2, 3})):
+        delay = 0
+        for phase in range(32):
+            # Wrap into the previous cycle so the first decision has a full history.
+            count = sum((phase - age) % 32 in shared for age in range(1, width + 1))
+            archive_first = 5 * (prior + width) >= 24 * (prior + count)
+            if phase in shared and archive_first:
+                delay += 19
+            elif phase not in shared and not archive_first:
+                delay += 5
+        excess[name] = delay
+    return excess
+
+
+def first_cycle_excess_bounds(width, prior, joint):
+    """Extremes over placements in width + 1 phases, starting at the v1 fixture."""
+    period = width + 1
+    bounds = {0: (0, 0)}
+    for phase in range(period):
+        # No new observation has aged out yet. The low 23 archive bits of
+        # the fixture were set; its boot bits are outside every frozen window.
+        archive = prior + phase + min(23, width - phase)
+        following = {}
+        for count, (low, high) in bounds.items():
+            archive_first = 5 * archive >= 24 * (prior + count)
+            for boot_fails in (False, True):
+                after = count + boot_fails
+                if not after <= joint <= after + period - phase - 1:
+                    continue
+                loss = (19 if archive_first else 0) if boot_fails else (0 if archive_first else 5)
+                lower, upper = low + loss, high + loss
+                if after in following:
+                    lower = min(lower, following[after][0])
+                    upper = max(upper, following[after][1])
+                following[after] = lower, upper
+        bounds = following
+    return {"minimum_ms": bounds[joint][0], "maximum_ms": bounds[joint][1]}
+
+
+def distinguishing_history(width, prior, peer_width, peer_prior):
+    """From clear history, give a burst and quiet tail that separate two frozen rules."""
+    # Boot always passes in the witness. Even with arbitrary boot failures,
+    # an archive-first choice requires at least ceil(19*prior/5) archive failures.
+    need = (19 * prior + 4) // 5
+    peer_need = (19 * peer_prior + 4) // 5
+    reachable = [n for n, w in ((need, width), (peer_need, peer_width)) if n <= w]
+    if not reachable:
+        return None  # Both always select boot on every possible history.
+    burst = min(reachable)
+    if need != peer_need or len(reachable) == 1:
+        return {"archive_only": burst, "quiet": 0}
+    if width == peer_width:
+        return None  # The frozen priors have distinct thresholds.
+    # Evict the oldest failure from the shorter window only.
+    return {"archive_only": burst, "quiet": min(width, peer_width) - burst + 1}
+
+
+def limits(width, prior):
+    # For k archive-only outcomes following a boot-only window, v1 chooses
+    # archive when 5*(prior+k) >= 24*(prior+width-k). Ties favor archive.
+    archive_lag = (24 * width + 19 * prior + 28) // 29
+    # In the reverse direction boot needs a strict inequality.
+    boot_lag = max(0, (5 * width - 19 * prior) // 29 + 1)
+    # Every observation contains an archive failure. If k also contain boot
+    # failures, archive remains first while 5*(prior+width) >= 24*(prior+k).
+    shared_limit = (5 * width - 19 * prior) // 24
+    # A cycle one observation longer than the window omits only today's
+    # phase. At limit + 1 joint failures, archive is first on every joint
+    # phase (one fewer in history), and boot first on every archive-only phase.
+    period = width + 1
+    joint = shared_limit + 1
+    single_flip = None
+    shortest_wrong_cycle = None
+    every_phase_wrong = None
+    if 0 < joint < period:
+        every_phase_wrong = {"period": period, "joint_failures": joint,
+                             "excess_ms": 19 * joint + 5 * (period - joint)}
+        # If an earlier phase besides today's is omitted, swapping its outcome
+        # with today's keeps the history count fixed and flips the correct choice.
+        # Thus a guarantee for every placement needs a window of whole periods
+        # minus one phase. Reduce the joint fraction to get the shortest period.
+        # Flip one boot outcome, then resume the cycle. Today's prediction
+        # becomes correct. During the next width decisions the history has
+        # one extra (or one fewer) joint failure. Only phases on the other
+        # side of the inclusive threshold change their choice.
+        single_flip = {
+            "decisions": period,
+            "correct_if_boot_failure_added": 1 + joint,
+            "correct_if_boot_failure_removed": 1 + period - joint,
+        }
+        repeats = gcd(period, joint)
+        shortest_wrong_cycle = {"period": period // repeats,
+                                "joint_failures": joint // repeats,
+                                "excess_ms": every_phase_wrong["excess_ms"] // repeats}
+    # With no boot failures, archive is first once 5 * archive_count >= 19 * prior.
+    # A clear observation evicts an archive failure from a full archive-only window.
+    archive_threshold = (19 * prior + 4) // 5
+    # In steady state one archive failure recurs every P observations, with
+    # boot always healthy. Just before each failure, floor(width/P) earlier
+    # failures are visible. Find the first spacing that misses the failure.
+    missed_period = width // archive_threshold + 1
+    low_count, extra_phases = divmod(width, missed_period)
+    # Only the remainder phases have one extra failure in their history.
+    archive_phases = extra_phases if low_count + 1 >= archive_threshold else 0
+    # A boot-only pulse replaces archive-only failures, then archive alone fails
+    # for one recovery window. Below the switch length the two rules tie.
+    # Once switched, padding leaves first, so recovery costs the same as
+    # recovery from a full boot-only window. Fixed archive loses 24 ms per pulse step.
+    exclusive_excess = 24 * boot_lag + 5 * min(width, archive_lag)
+    exclusive_first_win = exclusive_excess // 24 + 1
+    full_burst = shared_burst_cost(width, prior, width)
+    # Keeping archive first costs 19 extra ms per joint failure and zero on
+    # recovery. Before a switch the rules tie. Once switched, the adaptive
+    # rule's total excess is constant through bursts up to one full window.
+    first_win = (full_burst["during"] + full_burst["recovery"]) // 19 + 1
+    return {
+        "distinguishing_history_from_clear_by_peer": {
+            f"cost{w}p{p}": distinguishing_history(width, prior, w, p)
+            for w in WIDTHS for p in PRIORS if (w, p) != (width, prior)
+        },
+        "width": width,
+        "prior": prior,
+        "shortest_exclusive_boot_reversal_beating_fixed_archive_first": (
+            exclusive_first_win if exclusive_first_win <= width else None
+        ),
+        # Starting boot first, fixed boot loses 5 ms per archive-only failure.
+        # Once the archive switch is reachable, onset and recovery together
+        # cost exclusive_excess even for pulses longer than the window.
+        "shortest_exclusive_archive_reversal_beating_fixed_boot_first": (
+            exclusive_excess // 5 + 1 if archive_lag <= width else None
+        ),
+        "archive_after_boot": archive_lag if archive_lag <= width else None,
+        "boot_after_archive": boot_lag,
+        "five_archive_failures_in_25_observations": periodic_archive_failures(width, prior),
+        "first_period_missing_archive_failure": {
+            "period": missed_period,
+            "archive_first_phases": archive_phases,
+        },
+        "quiet_gap_response": {
+            "clear_until_boot_first": max(0, width - archive_threshold + 1),
+            # Starting from a completely clear window, then recurring archive failures.
+            "archive_failures_until_archive_first": archive_threshold if archive_threshold <= width else None,
+        },
+        # Excess time until the first failure report over the first width
+        # incidents after reversal. An incorrect first check adds its full
+        # modeled duration. An unreachable switch loses on every incident.
+        "first_window_excess_ms": {
+            "archive_after_boot": 5 * min(width, archive_lag),
+            "boot_after_archive": 24 * boot_lag,
+        },
+        # Archive fails throughout. After an archive-only window, boot also
+        # fails for one window, then recovers for one window. Decisions use
+        # the history before the current incident.
+        "shared_burst_excess_ms": full_burst,
+        "shortest_every_placement_wrong_cycle": shortest_wrong_cycle,
+        "first_cycle_excess_from_v1_fixture": (
+            first_cycle_excess_bounds(width, prior, joint) if every_phase_wrong else None
+        ),
+        "single_flip_in_every_phase_wrong_cycle": single_flip,
+        "every_phase_wrong_cycle": every_phase_wrong,
+        "periodic_32_excess_ms": periodic_32_excess_ms(width, prior),
+        "periodic_8_one_joint_all_placements": periodic_placement_totals(width, prior, period=8, shared=1),
+        "periodic_32_all_placements": periodic_placement_totals(width, prior),
+        "shortest_burst_beating_fixed_archive_first": first_win if first_win <= width else None,
+        # None means boot was already first before the burst.
+        "shortest_shared_burst_switching_to_boot": shared_limit + 1 if shared_limit >= 0 else None,
+        # At the minimum count that switches the rule, placement alone
+        # determines how long archive-only recovery takes.
+        "recovery_lag_at_first_shared_switch": (
+            recovery_lag_bounds(width, prior, shared_limit + 1) if shared_limit >= 0 else None
+        ),
+        # The oldest shared failure is evicted at observation lag. The other
+        # shared failures occupy any shared_limit of the remaining newer slots.
+        "recovery_placements_by_lag_at_first_switch": ([
+            {"observations": lag, "placements": comb(width - lag, shared_limit)}
+            for lag in range(1, width - shared_limit + 1)
+        ] if shared_limit >= 0 else None),
+        # At the first switching count, evicting even one shared failure
+        # restores archive first. Count placements surviving half a window
+        # of archive-only observations; these counts are not field odds.
+        "half_window_recovery_tail_at_first_switch": ({
+            "still_boot_first": comb(width - width // 2, shared_limit + 1),
+            "placements": comb(width, shared_limit + 1),
+        } if shared_limit >= 0 else None),
+        "max_shared_failures_for_archive_first": shared_limit if shared_limit >= 0 else None,
+    }
+
+
+def exclusive_failure_runs(archive_only, boot_only, correct_slots, outcomes_by_slot, last_slot, *, after_joint):
+    """Measure lag from an adjacent opposite or joint failure into an exclusive failure."""
+    runs = []
+    for check, current, opposite in (("archive", archive_only, boot_only),
+                                     ("boot", boot_only, archive_only)):
+        predecessor = (False, False) if after_joint else (check == "archive", check == "boot")
+        for start in current:
+            if outcomes_by_slot.get(start - 1) != predecessor:
+                continue
+            end = start + 1
+            while end in current:
+                end += 1
+            # Decisions precede the current outcome. A match at onset has lag zero.
+            if end > last_slot:
+                end_reason = "checkpoint_end"
+            elif end not in outcomes_by_slot:
+                end_reason = "missing_slot"
+            elif end in opposite:
+                end_reason = "opposite_failure"
+            else:
+                end_reason = "both_passed" if all(outcomes_by_slot[end]) else "both_failed"
+            lag = next((slot - start for slot in range(start, end) if slot in correct_slots), None)
+            run = {"start_slot": start, "failed_check": check, "observations": end - start,
+                   "observations_before_first_match": lag, "end_reason": end_reason}
+            if after_joint:
+                first_joint = start - 1
+                while outcomes_by_slot.get(first_joint - 1) == (False, False):
+                    first_joint -= 1
+                # Without an adjacent nonjoint receipt the count is a lower bound.
+                run["prior_joint_observations"] = start - first_joint
+                run["joint_onset_observed"] = first_joint - 1 in outcomes_by_slot
+            runs.append(run)
+    return sorted(runs, key=lambda run: run["start_slot"])
+
+
+def unique_checkpoint_members(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate checkpoint member")
+    return result
+
+
+def replay_grid_orders(checkpoint):
+    """Group frozen settings by their hypothetical first checks on recorded outcomes."""
+    rows = checkpoint["receipts"]
+    generation = checkpoint["generation"]
+    if (checkpoint.get("schema") != 1 or type(generation) is not int or generation < 0
+            or not isinstance(rows, list) or len(rows) != min(64, generation)):
+        raise ValueError("Expected a complete retained audit checkpoint")
+    slots = []
+    recorded_first = {}
+    outcomes = []
+    for row in rows:
+        match = re.fullmatch(r"audit-(0|[1-9][0-9]*)", row["id"])
+        if not match or row.get("mode") != "audit":
+            raise ValueError("Expected an audit receipt")
+        slot = int(match.group(1))
+        if slots and slot <= slots[-1]:
+            raise ValueError("Expected increasing audit slots")
+        slots.append(slot)
+        if "order" in row["evidence"]:
+            order = row["evidence"]["order"]
+            if order not in (["archive", "boot"], ["boot", "archive"]):
+                raise ValueError("Expected an ordered pair of distinct diagnostics")
+            recorded_first[slot] = order[0]
+        pair = tuple(row["evidence"][name]["ok"] for name in ("archive", "boot"))
+        if any(type(ok) is not bool for ok in pair):
+            raise ValueError("Expected paired diagnostic outcomes")
+        outcomes.append(pair)
+    if checkpoint["lastSlot"] != (slots[-1] if slots else -1):
+        raise ValueError("Checkpoint cursor differs from retained history")
+
+    # If earlier generations were evicted, the initial fixture is no longer
+    # valid. Start comparing only once every setting has a full known window.
+    start = max(WIDTHS) if generation > len(rows) else 0
+    groups = {}
+    for width in WIDTHS:
+        for prior in PRIORS:
+            archive_slots = []
+            for i in range(start, len(rows)):
+                recent = outcomes[max(0, i - width):i]
+                a = prior + min(23, width - len(recent)) + sum(not x for x, _ in recent)
+                b = prior + sum(not y for _, y in recent)
+                if 5 * a >= 24 * b:
+                    archive_slots.append(slots[i])
+            groups.setdefault(tuple(archive_slots), []).append(f"cost{width}p{prior}")
+    # With fixed per-check durations, both passes cost archive + boot either
+    # way. Keep their outcomes in policy history, but exclude them from the
+    # comparison of possible differences in time to the first failure report.
+    failed = {slots[i] for i in range(start, len(rows)) if not all(outcomes[i])}
+    failure_groups = {}
+    for archive_slots, names in groups.items():
+        key = tuple(slot for slot in archive_slots if slot in failed)
+        failure_groups.setdefault(key, []).extend(names)
+    # For any fixed, nonnegative durations per receipt, choosing the only
+    # failing check first saves the passing check's duration. A disagreement
+    # on a joint failure can favor either order. Compare only groups with
+    # identical joint choices, then test inclusion of their single-failure wins.
+    archive_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
+                    if pair == (False, True)}
+    boot_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
+                 if pair == (True, False)}
+    joint = failed - archive_only - boot_only
+    profiles = {}
+    for key in failure_groups:
+        archive = set(key)
+        profiles[key] = (archive & joint, (archive & archive_only) | (boot_only - archive))
+    # Agreement describes the logged action only. An unobserved order has
+    # no measured latency on that receipt, even when both checks passed.
+    compared = set(slots[start:])
+    known = compared.intersection(recorded_first)
+    recorded_archive = {slot for slot in known if recorded_first[slot] == "archive"}
+    known_failures = failed & known
+    outcomes_by_slot = dict(zip(slots, outcomes))
+    ranked_groups = []
+    for key, (joint_choices, wins) in profiles.items():
+        dominated = [name for peer, (peer_joint, peer_wins) in profiles.items()
+                     if joint_choices == peer_joint and wins > peer_wins
+                     for name in failure_groups[peer]]
+        reordered = known_failures & (set(key) ^ recorded_archive)
+        # A single failure changes delay by the duration of the passing check.
+        # For joint failures, the sign depends on both check durations.
+        comparison = {
+            "passing_check_avoided_slots": sorted(reordered & wins),
+            "passing_check_added_slots": sorted(reordered - joint - wins),
+            "joint_failure_reordered_slots": sorted(reordered & joint),
+            "unknown_order_slots": sorted(failed - known),
+            "same_order_slots": sorted(known_failures - reordered),
+        }
+        ranked_groups.append({"exclusive_failure_reversals": exclusive_failure_runs(
+                                  archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=False),
+                              "after_joint_failure": exclusive_failure_runs(
+                                  archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=True),
+                              "versus_recorded_failure_order": comparison,
+                              "archive_first_failed_slots": key, "settings": failure_groups[key],
+                              "weakly_dominates_settings": sorted(dominated)})
+    # The observed order needs no reconstructed policy history. Include the
+    # warmup receipts here when the reversal itself is visible on both sides.
+    logged_archive = {s for s, pair in outcomes_by_slot.items() if pair == (False, True)}
+    logged_boot = {s for s, pair in outcomes_by_slot.items() if pair == (True, False)}
+    matches = {s for s, first in recorded_first.items()
+               if s in (logged_archive if first == "archive" else logged_boot)}
+
+    def recorded_runs(after_joint):
+        logged_runs = exclusive_failure_runs(logged_archive, logged_boot, matches, outcomes_by_slot,
+                                             checkpoint["lastSlot"], after_joint=after_joint)
+        for run in logged_runs:
+            confirmed = run.pop("observations_before_first_match")
+            run_start = run["start_slot"]
+            before = run["observations"] if confirmed is None else confirmed
+            run["first_confirmed_match_lag"] = confirmed
+            run["earliest_possible_match_lag"] = next(
+                (lag for lag in range(before) if run_start + lag not in recorded_first), confirmed)
+        return logged_runs
+
+    traces = []
+    for key, names in groups.items():
+        different = known.intersection(key) ^ recorded_archive
+        traces.append({"archive_first_slots": key, "settings": names,
+                       "recorded_order_matches": len(known) - len(different),
+                       "recorded_order_mismatches": len(different)})
+    return {"recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
+            "recorded_after_joint_failure": recorded_runs(after_joint=True),
+            "compared_slots": slots[start:], "warmup_receipts": start,
+            "failed_slots": sorted(failed),
+            "failure_order_groups": ranked_groups,
+            "unknown_order_slots": sorted(compared - known), "groups": traces}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
+    args = parser.parse_args()
+    if args.checkpoint:
+        with open(args.checkpoint, encoding="utf-8") as source:
+            report = replay_grid_orders(json.load(source, object_pairs_hook=unique_checkpoint_members))
+    else:
+        report = [limits(w, p) for p in PRIORS for w in WIDTHS]
+    print(json.dumps(report, indent=2))
