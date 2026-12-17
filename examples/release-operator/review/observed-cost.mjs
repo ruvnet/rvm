@@ -17,6 +17,8 @@ export function parseReplaySource(bytes) {
     if (value === 0 && /^[^eE]*[1-9]/.test(context.source)) {
       if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key))
         throw Error("Full check duration underflow");
+      if (key === "bootMs" || key === "latencyMs")
+        throw Error("Diagnostic evidence timing underflow");
       if (["actualMoneyMovedCents", "simulatedNetCents", "simulatedCostCents", "costUsd"].includes(key))
         throw Error("Audit cost underflow");
     }

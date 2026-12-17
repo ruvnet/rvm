@@ -1847,3 +1847,14 @@ test("missing timings for recorded reporting delay stop at the first failure", (
   assert.equal(window.timingPairs.both, 0);
   assert.throws(() => run(...rows), /paired/i);
 });
+
+test("guest startup and review timings preserve the distinction between zero and underflow", () => {
+  for (const key of ["bootMs", "latencyMs"]) {
+    const parse = token => parseReplaySource('{"' + key + '":' + token + '}');
+    for (const token of ["1e-400", "-1e-400"]) {
+      assert.throws(() => parse(token), /timing underflow/i);
+    }
+    assert.equal(parse("0e-400")[key], 0);
+    assert.equal(parse("2068")[key], 2068);
+  }
+});
