@@ -1644,3 +1644,26 @@ test("two failures sharing a time budget bound the delay of the quicker diagnost
     return true;
   });
 });
+
+test("the pooled oracle ceiling covers a realizable fixed order across timing snapshots", () => {
+  const durations = [86400000, 4e-9, 4e-9, 4e-9];
+  const rows = durations.map((ms, i) => {
+    const row = receipt("archive", true, false);
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = ms;
+    return row;
+  });
+  // Moving the failed boot first saves precisely the archive duration even
+  // when the boot duration is missing. Mix complete and incomplete rows.
+  delete rows[3].evidence.boot.elapsedMs;
+  const expected = 86400000 + 12e-9;
+  const snapshot = {schema: 1, receipts: rows};
+  for (const score of [() => replay(snapshot), () => replayHistory([snapshot, snapshot])]) {
+    assert.throws(score, error => {
+      assert.equal(error.fixedOrderSavingsLowerMs.bootFirst, expected);
+      assert.equal(error.retainedFixedDurationSavingsUpperMs, expected);
+      assert.equal(error.retainedFixedDurationSavingsLowerMs, expected);
+      return true;
+    });
+  }
+});

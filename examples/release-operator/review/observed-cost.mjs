@@ -194,9 +194,9 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   let minimumReportingDelayUpperMs = 0;
   let incompleteReportingDelayLowerMs = 0;
   let incompleteReportingDelayUpperMs = 0;
-  let incompleteFixedDurationSavingsLowerMs = 0;
-  let incompleteFixedDurationSavingsUpperMs = 0;
-  let timedFixedDurationSavingsMs = 0;
+  const incompleteLowerSavings = [];
+  const incompleteUpperSavings = [];
+  const timedSavings = [];
   const lowerDeltas = {archiveFirst: [], bootFirst: []};
   const upperDeltas = {archiveFirst: [], bootFirst: []};
   for (const receipt of receipts) {
@@ -424,13 +424,13 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
         // Input is chronological. Keep the earliest receipt on an equal width.
         if (widthMs > (widestSavingsInterval?.widthMs ?? 0))
           widestSavingsInterval = {id: receipt.id, widthMs};
-        incompleteFixedDurationSavingsLowerMs += lower;
+        incompleteLowerSavings.push(lower);
         timingPriorityIds.push(receipt.id);
-        incompleteFixedDurationSavingsUpperMs += upper;
+        incompleteUpperSavings.push(upper);
       }
       continue;
     }
-    timedFixedDurationSavingsMs += maximumFixedDurationSavingMs(e[first], e[second]);
+    timedSavings.push(maximumFixedDurationSavingMs(e[first], e[second]));
     timedOutcomes[outcome]++;
     timedV1ModeledDelayMs += modeledDelay;
     coverage.complete++;
@@ -463,9 +463,9 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     error.widestSavingsInterval = widestSavingsInterval;
     error.retainedReportingDelayLowerMs = observedDelayMs + incompleteReportingDelayLowerMs;
     error.retainedReportingDelayUpperMs = observedDelayMs + incompleteReportingDelayUpperMs;
-    error.incompleteFixedDurationSavingsUpperMs = incompleteFixedDurationSavingsUpperMs;
-    error.retainedFixedDurationSavingsLowerMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsLowerMs;
-    error.retainedFixedDurationSavingsUpperMs = timedFixedDurationSavingsMs + incompleteFixedDurationSavingsUpperMs;
+    error.incompleteFixedDurationSavingsUpperMs = sumPairedDeltas(incompleteUpperSavings);
+    error.retainedFixedDurationSavingsLowerMs = sumPairedDeltas([...timedSavings, ...incompleteLowerSavings]);
+    error.retainedFixedDurationSavingsUpperMs = sumPairedDeltas([...timedSavings, ...incompleteUpperSavings]);
     // Recorded delay equals oracle savings plus the unavoidable reporting delay.
     // Bounding the latter separately avoids counting a longer saved check against its own gain.
     const savingsLower = error.retainedFixedDurationSavingsLowerMs;
