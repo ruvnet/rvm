@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {receiptWindowCoverage, replay, replayHistory, replayWindow} from "./observed-cost.mjs";
+import {parseReplaySource, receiptWindowCoverage, replay, replayHistory, replayWindow} from "./observed-cost.mjs";
 
 test("a declared audit window exposes absent leading and trailing slots", () => {
   const rows = [1, 3, 5, 8].map(slot => ({...receipt("boot", true, true), id: "audit-" + slot}));
@@ -1705,5 +1705,15 @@ test("missing receipt counts match every possible placement between generation a
           {lower: Math.min(...possible), upper: Math.max(...possible)});
       }
     }
+  }
+});
+
+test("zero cost evidence retains its exact meaning across JSON parsing", () => {
+  for (const field of ["actualMoneyMovedCents", "simulatedNetCents", "simulatedCostCents", "costUsd"]) {
+    const parse = token => parseReplaySource(`{"${field}":${token}}`)[field];
+    for (const token of ["1e-400", "-1e-400"])
+      assert.throws(() => parse(token), /cost underflow/i);
+    for (const token of ["0", "-0.00e+400", "0e-400"])
+      assert.ok(parse(token) === 0);
   }
 });
