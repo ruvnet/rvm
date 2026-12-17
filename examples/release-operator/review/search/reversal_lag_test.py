@@ -564,6 +564,28 @@ class ReversalTests(unittest.TestCase):
         always_boot = next(g for g in result["failure_order_groups"] if "cost2p8" in g["settings"])
         self.assertEqual(always_boot["exclusive_failure_reversals"][1]["observations_before_first_match"], 0)
 
+    def test_unmatched_archive_run_distinguishes_observed_end_from_missing_evidence(self):
+        from reversal_lag import replay_grid_orders
+        for tail, reason in [
+            ([(3, True, True)], "both_passed"),
+            ([(3, False, False)], "both_failed"),
+            ([(3, True, False)], "opposite_failure"),
+            ([(4, True, False)], "missing_slot"),
+            ([], "checkpoint_end"),
+        ]:
+            with self.subTest(reason=reason):
+                observations = [(0, True, False), (1, False, True), (2, False, True)] + tail
+                rows = [{"id": f"audit-{slot}", "mode": "audit",
+                         "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                        for slot, a, b in observations]
+                result = replay_grid_orders({"schema": 1, "generation": len(rows),
+                                             "lastSlot": observations[-1][0], "receipts": rows})
+                group = next(g for g in result["failure_order_groups"] if "cost2p8" in g["settings"])
+                run = group["exclusive_failure_reversals"][0]
+                self.assertEqual(run["observations"], 2)
+                self.assertIsNone(run["observations_before_first_match"])
+                self.assertEqual(run["end_reason"], reason)
+
     def test_reversal_at_first_scored_slot_uses_last_observed_warmup_outcome(self):
         from reversal_lag import replay_grid_orders
         rows = [{"id": f"audit-{100+i}", "mode": "audit",
@@ -577,7 +599,8 @@ class ReversalTests(unittest.TestCase):
             return group["exclusive_failure_reversals"]
 
         self.assertEqual(runs(), [{"start_slot": 132, "failed_check": "archive",
-                                   "observations": 32, "observations_before_first_match": 14}])
+                                   "observations": 32, "observations_before_first_match": 14,
+                                   "end_reason": "checkpoint_end"}])
         rows[31]["evidence"]["archive"]["ok"] = False  # Both failed before scoring.
         self.assertEqual(runs(), [])
         rows[31]["evidence"]["archive"]["ok"] = True
