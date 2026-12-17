@@ -658,6 +658,26 @@ class ReversalTests(unittest.TestCase):
             row["id"] = "audit-" + str(int(row["id"][6:]) - 1)
         self.assertEqual(runs(), [])  # A missing slot interrupts the transition.
 
+    def test_logged_reversal_distinguishes_missing_order_from_a_known_miss(self):
+        from reversal_lag import replay_grid_orders
+        # Archive starts failing after boot. Orders on the next three receipts
+        # are independent of any hypothetical frozen policy.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "archive": {"ok": i == 0}, "boot": {"ok": i != 0}}} for i in range(4)]
+        def bounds(orders):
+            for row, first in zip(rows[1:], orders):
+                e = row["evidence"]
+                e.pop("order", None)
+                if first:
+                    e["order"] = [first, "boot" if first == "archive" else "archive"]
+            report = replay_grid_orders({"schema": 1, "lastSlot": 3, "generation": 4, "receipts": rows})
+            run, = report["recorded_exclusive_failure_reversals"]
+            return run["earliest_possible_match_lag"], run["first_confirmed_match_lag"]
+        self.assertEqual(bounds(["boot", None, "archive"]), (1, 2))
+        self.assertEqual(bounds(["boot", "boot", "archive"]), (2, 2))
+        self.assertEqual(bounds(["boot", None, "boot"]), (1, None))
+        self.assertEqual(bounds(["boot"] * 3), (None, None))
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
