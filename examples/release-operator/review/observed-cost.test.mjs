@@ -22,7 +22,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
-    slotsWithoutCommittedReceipt: [],
+    slotsWithoutCommittedReceipt: [], missingCommittedSlots: [],
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
@@ -39,7 +39,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
-    slotsWithoutCommittedReceipt: [],
+    slotsWithoutCommittedReceipt: [], missingCommittedSlots: [],
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
     timingPairs: {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0}
@@ -1666,4 +1666,22 @@ test("the pooled oracle ceiling covers a realizable fixed order across timing sn
       return true;
     });
   }
+});
+
+test("generation anchors identify committed slots whose receipts need retrieval", () => {
+  const at = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const early = {schema: 1, generation: 1, lastSlot: 10, receipts: [at(10)]};
+  const late = {schema: 1, generation: 68, lastSlot: 77,
+    receipts: Array.from({length: 64}, (_, i) => at(14 + i))};
+  const partial = {schema: 1, receipts: [at(12)]};
+  const snapshots = [late, partial, early];
+  assert.deepEqual(receiptWindowCoverage(snapshots, 10, 15).missingCommittedSlots, [11, 13]);
+  assert.deepEqual(receiptWindowCoverage(snapshots, 13, 15).missingCommittedSlots, [13]);
+  assert.throws(() => replayWindow(snapshots, 10, 15), error => {
+    assert.deepEqual(error.incompleteWindow.missingCommittedSlots, [11, 13]);
+    return true;
+  });
+  // One fewer committed generation leaves either missing slot possible.
+  assert.deepEqual(receiptWindowCoverage([{...late, generation: 67}, partial, early],
+    10, 15).missingCommittedSlots, []);
 });

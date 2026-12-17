@@ -584,6 +584,7 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
 function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row]));
   const slotsWithoutCommittedReceipt = [];
+  const missingCommittedSlots = [];
   let excessMissingSlots = 0;
   // Slot and receipt indices start at zero. The first committed receipt is generation one.
   let previousAnchor = {index: -1, generation: 0, slot: -1};
@@ -594,6 +595,9 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     // Each observed receipt between anchors already consumes one generation,
     // including partial records outside the requested window.
     const unseen = generation - previousAnchor.generation - (index - previousAnchor.index);
+    // At most one audit can commit per slot. Equal anchor distances in
+    // generation and slot therefore prove every intervening slot committed.
+    const fullyCommitted = slot - previousAnchor.slot === generation - previousAnchor.generation;
     const start = Math.max(firstSlot, previousAnchor.slot + 1);
     const end = Math.min(lastSlot, slot - 1);
     let missing = 0;
@@ -601,6 +605,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
       if (bySlot.has(gap)) continue;
       missing++;
       if (unseen === 0) slotsWithoutCommittedReceipt.push(gap);
+      else if (fullyCommitted) missingCommittedSlots.push(gap);
     }
     excessMissingSlots += Math.max(0, missing - unseen);
     previousAnchor = {index, generation, slot};
@@ -686,7 +691,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     lower: beneficialSwapCountBounds.lower,
     upper: beneficialSwapCountBounds.upper - excessMissingSlots
   };
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
 }
 
 // An explicit window can be scored only when every requested slot is observed.
@@ -700,9 +705,9 @@ export function replayWindow(snapshots, firstSlot, lastSlot) {
   });
   const expected = lastSlot - firstSlot + 1;
   if (receipts.length !== expected) {
-    const {missingSlots, slotsWithoutCommittedReceipt, missingTimingSlots} = coverageForReceipts(history, firstSlot, lastSlot, generations);
+    const {missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingTimingSlots} = coverageForReceipts(history, firstSlot, lastSlot, generations);
     const error = Error("Missing audit receipts within the requested scoring window");
-    error.incompleteWindow = {firstSlot, lastSlot, missingSlots, slotsWithoutCommittedReceipt, missingTimingSlots};
+    error.incompleteWindow = {firstSlot, lastSlot, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingTimingSlots};
     throw error;
   }
   return {firstSlot, lastSlot, ...replayReceipts(receipts)};
