@@ -195,6 +195,10 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   const missingTimingIds = {archive: [], boot: []};
   const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
   const timedOutcomes = {...outcomes};
+  const timingCoverageByOutcome = {
+    bothPassed: emptyOrderCoverage(), archiveFailedOnly: emptyOrderCoverage(),
+    bootFailedOnly: emptyOrderCoverage(), bothFailed: emptyOrderCoverage()
+  };
   let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
   let widestReportingDelayInterval = null;
@@ -379,6 +383,11 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       ? (e[second].ok ? "bothPassed" : "onlySecondFailed")
       : (e[second].ok ? "onlyFirstFailed" : "bothFailed");
     outcomes[outcome]++;
+    const diagnosticOutcome = outcome === "onlyFirstFailed" ? first + "FailedOnly"
+      : outcome === "onlySecondFailed" ? second + "FailedOnly" : outcome;
+    const timingCell = timingCoverageByOutcome[diagnosticOutcome][first];
+    timingCell.recorded++;
+    if (complete) timingCell.timed++;
     byFirstCheck[first].recorded++;
     const modeledDelay = v1ReportingDelayMs(e, first);
     v1ModeledDelayMs += modeledDelay;
@@ -471,6 +480,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     error.v1ModeledDelayMs = v1ModeledDelayMs;
     error.outcomes = outcomes;
     error.timedOutcomes = timedOutcomes;
+    error.timingCoverageByOutcome = timingCoverageByOutcome;
     error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
     error.timedObservedDelayMs = coverage.complete ? observedDelayMs : null;
     error.timingPriorityIds = timingPriorityIds;
@@ -771,6 +781,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, ...provenance()}));
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+        timingCoverageByOutcome: error.timingCoverageByOutcome,
         widestSavingsInterval: error.widestSavingsInterval,
         widestReportingDelayInterval: error.widestReportingDelayInterval,
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,

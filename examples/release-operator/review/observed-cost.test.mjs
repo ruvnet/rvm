@@ -1738,3 +1738,29 @@ test("an untimed second check preserves the reporting delay of a failed first ch
     });
   }
 });
+
+test("paired timing coverage identifies the observed order for joint failures", () => {
+  function coverage(timedJointFirst) {
+    const rows = [];
+    for (const first of ["archive", "boot"]) {
+      for (const passed of [true, false]) {
+        const row = receipt(first, passed, passed);
+        row.id = "audit-" + (rows.length + 1);
+        if (passed === (first === timedJointFirst)) delete row.evidence.archive.elapsedMs;
+        rows.push(row);
+      }
+    }
+    try { run(...rows); } catch (error) {
+      assert.equal(error.coverage.complete, 2);
+      return error;
+    }
+    assert.fail("expected incomplete timing coverage");
+  }
+  const archive = coverage("archive"), boot = coverage("boot");
+  assert.deepEqual(archive.byFirstCheck, boot.byFirstCheck);
+  assert.deepEqual(archive.timedOutcomes, boot.timedOutcomes);
+  assert.deepEqual(archive.timingCoverageByOutcome.bothFailed,
+    {archive: {recorded: 1, timed: 1}, boot: {recorded: 1, timed: 0}});
+  assert.deepEqual(boot.timingCoverageByOutcome.bothFailed,
+    {archive: {recorded: 1, timed: 0}, boot: {recorded: 1, timed: 1}});
+});
