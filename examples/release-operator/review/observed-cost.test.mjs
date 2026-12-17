@@ -23,6 +23,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
     slotsWithoutCommittedReceipt: [], missingCommittedSlots: [],
+    missingCommittedCountBounds: {lower: 0, upper: 3},
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
@@ -40,6 +41,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
     slotsWithoutCommittedReceipt: [], missingCommittedSlots: [],
+    missingCommittedCountBounds: {lower: 0, upper: 3},
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
     timingPairs: {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0}
@@ -1684,4 +1686,24 @@ test("generation anchors identify committed slots whose receipts need retrieval"
   // One fewer committed generation leaves either missing slot possible.
   assert.deepEqual(receiptWindowCoverage([{...late, generation: 67}, partial, early],
     10, 15).missingCommittedSlots, []);
+});
+
+test("missing receipt counts match every possible placement between generation anchors", () => {
+  const at = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const early = {schema: 1, generation: 1, lastSlot: 10, receipts: [at(10)]};
+  const retained = Array.from({length: 64}, (_, i) => at(15 + i));
+  const partial = {schema: 1, receipts: [at(12)]};
+  const unknown = [11, 13, 14];
+  for (let count = 0; count <= unknown.length; count++) {
+    const late = {schema: 1, generation: 66 + count, lastSlot: 78, receipts: retained};
+    const placements = Array.from({length: 8}, (_, mask) => unknown.filter((_, i) => mask & (1 << i)))
+      .filter(slots => slots.length === count);
+    for (let first = 11; first <= 14; first++) {
+      for (let last = first; last <= 14; last++) {
+        const possible = placements.map(slots => slots.filter(slot => first <= slot && slot <= last).length);
+        assert.deepEqual(receiptWindowCoverage([late, partial, early], first, last).missingCommittedCountBounds,
+          {lower: Math.min(...possible), upper: Math.max(...possible)});
+      }
+    }
+  }
 });

@@ -586,6 +586,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const slotsWithoutCommittedReceipt = [];
   const missingCommittedSlots = [];
   let excessMissingSlots = 0;
+  let minimumMissingCommits = 0;
   // Slot and receipt indices start at zero. The first committed receipt is generation one.
   let previousAnchor = {index: -1, generation: 0, slot: -1};
   for (const [index, row] of receipts.entries()) {
@@ -597,7 +598,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     const unseen = generation - previousAnchor.generation - (index - previousAnchor.index);
     // At most one audit can commit per slot. Equal anchor distances in
     // generation and slot therefore prove every intervening slot committed.
-    const fullyCommitted = slot - previousAnchor.slot === generation - previousAnchor.generation;
+    const skippedSlots = (slot - generation) - (previousAnchor.slot - previousAnchor.generation);
     const start = Math.max(firstSlot, previousAnchor.slot + 1);
     const end = Math.min(lastSlot, slot - 1);
     let missing = 0;
@@ -605,8 +606,11 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
       if (bySlot.has(gap)) continue;
       missing++;
       if (unseen === 0) slotsWithoutCommittedReceipt.push(gap);
-      else if (fullyCommitted) missingCommittedSlots.push(gap);
+      else if (skippedSlots === 0) missingCommittedSlots.push(gap);
     }
+    // Even if every skip occurred inside the window, its remaining
+    // missing slots must have committed receipts.
+    minimumMissingCommits += Math.max(0, missing - skippedSlots);
     excessMissingSlots += Math.max(0, missing - unseen);
     previousAnchor = {index, generation, slot};
   }
@@ -687,11 +691,15 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   }
   // Unobserved slots may contain beneficial swaps, except where the ledger
   // proves no audit was committed. Neither bound estimates elapsed time.
+  const missingCommittedCountBounds = {
+    lower: minimumMissingCommits,
+    upper: missingSlots.length - excessMissingSlots
+  };
   const committedBeneficialSwapCountBounds = {
     lower: beneficialSwapCountBounds.lower,
     upper: beneficialSwapCountBounds.upper - excessMissingSlots
   };
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
 }
 
 // An explicit window can be scored only when every requested slot is observed.
@@ -705,9 +713,9 @@ export function replayWindow(snapshots, firstSlot, lastSlot) {
   });
   const expected = lastSlot - firstSlot + 1;
   if (receipts.length !== expected) {
-    const {missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingTimingSlots} = coverageForReceipts(history, firstSlot, lastSlot, generations);
+    const {missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots} = coverageForReceipts(history, firstSlot, lastSlot, generations);
     const error = Error("Missing audit receipts within the requested scoring window");
-    error.incompleteWindow = {firstSlot, lastSlot, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingTimingSlots};
+    error.incompleteWindow = {firstSlot, lastSlot, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots};
     throw error;
   }
   return {firstSlot, lastSlot, ...replayReceipts(receipts)};
