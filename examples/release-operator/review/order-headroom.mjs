@@ -15,11 +15,14 @@ export function orderHeadroomHistory(snapshots) {
 function summarize({ receipts, score }) {
   const { observedDelayMs, v1ModeledDelayMs, cases } = score;
   const archiveDurations = [], bootDurations = [], minimumDurations = [];
+  const measuredDurations = [];
   const fixedSavings = {archive: [], boot: []};
   const savings = [];
   let failingCases = 0;
   for (const { evidence } of receipts) {
     const {archive, boot, order: [first, second]} = evidence;
+    // Both diagnostics execute even when the first one reveals a failure.
+    measuredDurations.push(archive.elapsedMs, boot.elapsedMs);
     // Only switching the recorded order contributes a paired difference.
     fixedSavings[second].push(...savingTerms(evidence, second, first));
     savings.push(maximumFixedDurationSavingMs(evidence[first], evidence[second]));
@@ -37,6 +40,7 @@ function summarize({ receipts, score }) {
   }
   return {
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
+    totalDiagnosticElapsedMs: sumPairedDeltas(measuredDurations),
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs: sumPairedDeltas(minimumDurations),
     fixedOrderDelayMs: {archiveFirst: sumPairedDeltas(archiveDurations),
                        bootFirst: sumPairedDeltas(bootDurations)},

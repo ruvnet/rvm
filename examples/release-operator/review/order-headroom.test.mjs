@@ -818,3 +818,15 @@ test("excluding proven training overlap can reverse the frozen order's apparent 
       {cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null});
   }
 });
+
+test("earlier failure detection leaves both measured diagnostic durations in the execution total", () => {
+  for (const first of ["archive", "boot"]) {
+    const snapshot = fixture(first, false, false);
+    const result = orderHeadroomHistory([snapshot, structuredClone(snapshot)]);
+    assert.equal(result.totalDiagnosticElapsedMs, 15);
+    assert.equal(result.observedDelayMs, first === "archive" ? 12 : 3);
+    assert.equal(result.minimumDelayMs, 3);
+    delete snapshot.receipts[0].evidence.boot.elapsedMs;
+    assert.throws(() => orderHeadroom(snapshot), /paired/);
+  }
+});
