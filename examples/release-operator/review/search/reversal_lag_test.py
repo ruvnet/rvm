@@ -576,7 +576,24 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(group["exclusive_failure_reversals"], [])
         self.assertEqual(group["after_joint_failure"], [
             {"start_slot": 132, "failed_check": "archive", "observations": 16,
-             "observations_before_first_match": 14, "end_reason": "both_passed"}])
+             "observations_before_first_match": 14, "end_reason": "both_passed",
+             "prior_joint_observations": 32, "joint_onset_observed": False}])
+
+    def test_joint_exposure_length_requires_contiguous_receipts(self):
+        from reversal_lag import replay_grid_orders
+        healthy, joint, archive = (True, True), (False, False), (False, True)
+        observations = [(10, healthy), (11, joint), (12, archive),
+                        (13, healthy), (14, joint), (15, joint), (16, joint), (17, archive),
+                        (18, joint), (20, joint), (21, archive)]
+        rows = [{"id": f"audit-{slot}", "mode": "audit",
+                 "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                for slot, (a, b) in observations]
+        report = replay_grid_orders({"schema": 1, "generation": len(rows),
+                                     "lastSlot": 21, "receipts": rows})
+        for group in report["failure_order_groups"]:
+            self.assertEqual([(run["start_slot"], run["prior_joint_observations"],
+                               run["joint_onset_observed"]) for run in group["after_joint_failure"]],
+                             [(12, 1, True), (17, 3, True), (21, 1, False)])
 
     def test_recorded_reversal_lag_counts_only_observed_contiguous_streaks(self):
         from reversal_lag import replay_grid_orders

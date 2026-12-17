@@ -301,8 +301,16 @@ def exclusive_failure_runs(archive_only, boot_only, correct_slots, outcomes_by_s
             else:
                 end_reason = "both_passed" if all(outcomes_by_slot[end]) else "both_failed"
             lag = next((slot - start for slot in range(start, end) if slot in correct_slots), None)
-            runs.append({"start_slot": start, "failed_check": check, "observations": end - start,
-                         "observations_before_first_match": lag, "end_reason": end_reason})
+            run = {"start_slot": start, "failed_check": check, "observations": end - start,
+                   "observations_before_first_match": lag, "end_reason": end_reason}
+            if after_joint:
+                first_joint = start - 1
+                while outcomes_by_slot.get(first_joint - 1) == (False, False):
+                    first_joint -= 1
+                # Without an adjacent nonjoint receipt the count is a lower bound.
+                run["prior_joint_observations"] = start - first_joint
+                run["joint_onset_observed"] = first_joint - 1 in outcomes_by_slot
+            runs.append(run)
     return sorted(runs, key=lambda run: run["start_slot"])
 
 
