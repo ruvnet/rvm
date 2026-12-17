@@ -22,6 +22,15 @@ export function parseReplaySource(bytes) {
       if (["actualMoneyMovedCents", "simulatedNetCents", "simulatedCostCents", "costUsd"].includes(key))
         throw Error("Audit cost underflow");
     }
+    // The pinned boot probe records whole milliseconds. Fractional JSON
+    // literals can round to a nonzero integer before the replay validates it.
+    if (key === "bootMs" && value !== 0 && Number.isSafeInteger(value)) {
+      const [mantissa, exponent = "0"] = context.source.toLowerCase().split("e");
+      const fractionDigits = mantissa.split(".")[1]?.length ?? 0;
+      const trailingZeros = mantissa.replace(".", "").match(/0*$/)[0].length;
+      if (Number(exponent) + trailingZeros < fractionDigits)
+        throw Error("Fractional guest startup time");
+    }
     return value;
   });
   // JSON.parse validates the grammar but keeps only the last duplicate member.
