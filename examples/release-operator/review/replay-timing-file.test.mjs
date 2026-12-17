@@ -601,3 +601,19 @@ test("headroom command joins complementary timing evidence and counts each case 
   assert.equal(incomplete.stdout, "");
   assert.deepEqual(JSON.parse(incomplete.stderr).sources, sources.slice(0, 1));
 });
+
+test("timing joins validate the original guest startup token before pooling", () => {
+  const receipt = {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["boot", "archive"], boot: {ok: true, bootMs: 1529}, archive: {ok: false}}};
+  for (const [token, valid] of [["1529.00000000000001", false], ["152899999999999999e-14", false],
+                                ["1529", true], ["152900e-2", true]]) {
+    const bytes = JSON.stringify({schema: 1, receipts: [receipt]}).replace('"bootMs":1529', '"bootMs":' + token);
+    const timing = JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"),
+      rows: [{id: receipt.id, archiveElapsedMs: 10, bootElapsedMs: 1600}]});
+    for (const run of [() => replayTimingFile(bytes, timing), () => replayTimingHistory([[bytes, timing]])]) {
+      if (valid) assert.equal(run().observedDelayMs, 1610);
+      else assert.throws(run, /fractional guest startup/i);
+    }
+  }
+});
