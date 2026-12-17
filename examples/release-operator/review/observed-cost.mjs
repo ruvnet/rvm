@@ -120,6 +120,22 @@ function emptyOrderCoverage() {
   return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
 }
 
+function emptyOutcomeCoverage() {
+  return {
+    bothPassed: emptyOrderCoverage(), archiveFailedOnly: emptyOrderCoverage(),
+    bootFailedOnly: emptyOrderCoverage(), bothFailed: emptyOrderCoverage()
+  };
+}
+
+function recordOutcomeCoverage(coverage, evidence, first, timed) {
+  const outcome = evidence.archive.ok
+    ? (evidence.boot.ok ? "bothPassed" : "bootFailedOnly")
+    : (evidence.boot.ok ? "archiveFailedOnly" : "bothFailed");
+  const cell = coverage[outcome][first];
+  cell.recorded++;
+  if (timed) cell.timed++;
+}
+
 export function validateDeliveryHistory(receipts, singleRetainedHistory = false, generationById) {
   const candidateByDigest = new Map();
   const lastFence = new Map();
@@ -195,10 +211,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   const missingTimingIds = {archive: [], boot: []};
   const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
   const timedOutcomes = {...outcomes};
-  const timingCoverageByOutcome = {
-    bothPassed: emptyOrderCoverage(), archiveFailedOnly: emptyOrderCoverage(),
-    bootFailedOnly: emptyOrderCoverage(), bothFailed: emptyOrderCoverage()
-  };
+  const timingCoverageByOutcome = emptyOutcomeCoverage();
   let timedV1ModeledDelayMs = 0;
   const timingPriorityIds = [];
   let widestReportingDelayInterval = null;
@@ -383,11 +396,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       ? (e[second].ok ? "bothPassed" : "onlySecondFailed")
       : (e[second].ok ? "onlyFirstFailed" : "bothFailed");
     outcomes[outcome]++;
-    const diagnosticOutcome = outcome === "onlyFirstFailed" ? first + "FailedOnly"
-      : outcome === "onlySecondFailed" ? second + "FailedOnly" : outcome;
-    const timingCell = timingCoverageByOutcome[diagnosticOutcome][first];
-    timingCell.recorded++;
-    if (complete) timingCell.timed++;
+    recordOutcomeCoverage(timingCoverageByOutcome, e, first, complete);
     byFirstCheck[first].recorded++;
     const modeledDelay = v1ReportingDelayMs(e, first);
     v1ModeledDelayMs += modeledDelay;
@@ -635,6 +644,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   }
 
   const byFirstCheck = emptyOrderCoverage();
+  const timingCoverageByOutcome = emptyOutcomeCoverage();
   const failingCases = {recorded: 0, timed: 0};
   const jointFailureCases = {recorded: 0, timed: 0};
   const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []};
@@ -682,6 +692,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     group.recorded++;
     const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
     const bootTimed = Object.hasOwn(evidence.boot, "elapsedMs");
+    recordOutcomeCoverage(timingCoverageByOutcome, evidence, first, archiveTimed && bootTimed);
     if (!archiveTimed) missingTimingSlots.archive.push(slot);
     if (!bootTimed) missingTimingSlots.boot.push(slot);
     // A check's duration cancels between the two orders if the other check passes.
@@ -718,7 +729,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     lower: beneficialSwapCountBounds.lower,
     upper: beneficialSwapCountBounds.upper - excessMissingSlots
   };
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingCoverageByOutcome, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
 }
 
 // An explicit window can be scored only when every requested slot is observed.

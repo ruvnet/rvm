@@ -25,6 +25,12 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     slotsWithoutCommittedReceipt: [], missingCommittedSlots: [],
     missingCommittedCountBounds: {lower: 0, upper: 3},
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
+    timingCoverageByOutcome: {
+      bothPassed: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}},
+      archiveFailedOnly: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
+      bootFailedOnly: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
+      bothFailed: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}}
+    },
     firstSlot: 2, lastSlot: 6, expected: 5, recorded: 2, missingSlots: [2, 4, 6],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 2, timed: 1}}
   });
@@ -42,6 +48,12 @@ test("a window without snapshots reports every slot missing and cannot be scored
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
     slotsWithoutCommittedReceipt: [], missingCommittedSlots: [],
     missingCommittedCountBounds: {lower: 0, upper: 3},
+    timingCoverageByOutcome: {
+      bothPassed: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
+      archiveFailedOnly: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
+      bootFailedOnly: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
+      bothFailed: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}}
+    },
     firstSlot: 40, lastSlot: 42, expected: 3, recorded: 0, missingSlots: [40, 41, 42],
     byFirstCheck: {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}},
     timingPairs: {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0}
@@ -1762,5 +1774,22 @@ test("paired timing coverage identifies the observed order for joint failures", 
   assert.deepEqual(archive.timingCoverageByOutcome.bothFailed,
     {archive: {recorded: 1, timed: 1}, boot: {recorded: 1, timed: 0}});
   assert.deepEqual(boot.timingCoverageByOutcome.bothFailed,
+    {archive: {recorded: 1, timed: 0}, boot: {recorded: 1, timed: 1}});
+});
+
+test("a timing window counts distinct outcomes by order after pooling", () => {
+  const rows = [
+    receipt("archive", false, true), receipt("boot", false, true),
+    receipt("archive", true, false), receipt("boot", true, false)
+  ];
+  rows.forEach((row, i) => { row.id = "audit-" + (i + 1); });
+  const snapshots = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const counts = () => receiptWindowCoverage(snapshots, 2, 4).timingCoverageByOutcome;
+  assert.deepEqual(counts().archiveFailedOnly,
+    {archive: {recorded: 0, timed: 0}, boot: {recorded: 1, timed: 1}});
+  assert.deepEqual(counts().bootFailedOnly,
+    {archive: {recorded: 1, timed: 1}, boot: {recorded: 1, timed: 1}});
+  delete rows[2].evidence.archive.elapsedMs;
+  assert.deepEqual(counts().bootFailedOnly,
     {archive: {recorded: 1, timed: 0}, boot: {recorded: 1, timed: 1}});
 });
