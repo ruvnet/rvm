@@ -421,22 +421,27 @@ def replay_grid_orders(checkpoint):
     logged_boot = {s for s, pair in outcomes_by_slot.items() if pair == (True, False)}
     matches = {s for s, first in recorded_first.items()
                if s in (logged_archive if first == "archive" else logged_boot)}
-    logged_runs = exclusive_failure_runs(logged_archive, logged_boot, matches, outcomes_by_slot,
-                                         checkpoint["lastSlot"], after_joint=False)
-    for run in logged_runs:
-        confirmed = run.pop("observations_before_first_match")
-        run_start = run["start_slot"]
-        before = run["observations"] if confirmed is None else confirmed
-        run["first_confirmed_match_lag"] = confirmed
-        run["earliest_possible_match_lag"] = next(
-            (lag for lag in range(before) if run_start + lag not in recorded_first), confirmed)
+
+    def recorded_runs(after_joint):
+        logged_runs = exclusive_failure_runs(logged_archive, logged_boot, matches, outcomes_by_slot,
+                                             checkpoint["lastSlot"], after_joint=after_joint)
+        for run in logged_runs:
+            confirmed = run.pop("observations_before_first_match")
+            run_start = run["start_slot"]
+            before = run["observations"] if confirmed is None else confirmed
+            run["first_confirmed_match_lag"] = confirmed
+            run["earliest_possible_match_lag"] = next(
+                (lag for lag in range(before) if run_start + lag not in recorded_first), confirmed)
+        return logged_runs
+
     traces = []
     for key, names in groups.items():
         different = known.intersection(key) ^ recorded_archive
         traces.append({"archive_first_slots": key, "settings": names,
                        "recorded_order_matches": len(known) - len(different),
                        "recorded_order_mismatches": len(different)})
-    return {"recorded_exclusive_failure_reversals": logged_runs,
+    return {"recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
+            "recorded_after_joint_failure": recorded_runs(after_joint=True),
             "compared_slots": slots[start:], "warmup_receipts": start,
             "failed_slots": sorted(failed),
             "failure_order_groups": ranked_groups,

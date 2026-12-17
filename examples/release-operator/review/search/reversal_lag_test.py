@@ -678,6 +678,23 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(bounds(["boot", None, "boot"]), (1, None))
         self.assertEqual(bounds(["boot"] * 3), (None, None))
 
+    def test_logged_lag_after_joint_failure_requires_adjacent_evidence(self):
+        from reversal_lag import replay_grid_orders
+        pairs = [(True, True), (False, False), (False, False), (True, False), (True, False)]
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "archive": {"ok": a}, "boot": {"ok": b}}} for i, (a, b) in enumerate(pairs)]
+        rows[-1]["evidence"]["order"] = ["boot", "archive"]
+        def report():
+            return replay_grid_orders({"schema": 1, "generation": len(rows),
+                                       "lastSlot": int(rows[-1]["id"][6:]), "receipts": rows})
+        run, = report()["recorded_after_joint_failure"]
+        self.assertEqual(run["prior_joint_observations"], 2)
+        self.assertTrue(run["joint_onset_observed"])
+        self.assertEqual((run["earliest_possible_match_lag"], run["first_confirmed_match_lag"]), (0, 1))
+        self.assertEqual(report()["recorded_exclusive_failure_reversals"], [])
+        rows[-2]["id"], rows[-1]["id"] = "audit-4", "audit-5"
+        self.assertEqual(report()["recorded_after_joint_failure"], [])
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
