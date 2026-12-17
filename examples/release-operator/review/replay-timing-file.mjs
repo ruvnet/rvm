@@ -4,6 +4,7 @@ import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
+import {orderHeadroomHistory} from "./order-headroom.mjs";
 import {parseReplaySource, parseWindowSlots, receiptWindowCoverage, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 function digest(bytes) {
@@ -171,9 +172,10 @@ export function replayTimingHistory(pairs) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const headroom = process.argv[2] === "--headroom";
   const scoreWindow = process.argv[2] === "--score-window";
   const slots = (scoreWindow || process.argv[2] === "--window") ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
-  const paths = process.argv.slice(slots ? 5 : 2);
+  const paths = process.argv.slice(slots ? 5 : headroom ? 3 : 2);
   if (!paths.length || paths.length % 2) throw Error("Expected pairs of CHECKPOINT.json TIMINGS.json");
   function* readPairs() {
     for (let i = 0; i < paths.length; i += 2) {
@@ -189,6 +191,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const {checkpoints, sources} = collectTimingHistory(pairs);
       const evaluate = scoreWindow ? replayWindow : receiptWindowCoverage;
       result = {...scoreWithSources(evaluate, checkpoints, sources, ...slots), sources};
+    } else if (headroom) {
+      const {checkpoints, sources} = collectTimingHistory(pairs);
+      result = {...scoreWithSources(orderHeadroomHistory, checkpoints, sources), sources};
     } else {
       result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     }

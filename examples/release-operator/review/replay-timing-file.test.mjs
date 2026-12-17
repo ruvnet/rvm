@@ -564,3 +564,40 @@ test("a nonzero full duration cannot underflow to a measured zero", () => {
   const zero = timings.replace('"archiveElapsedMs":123', '"archiveElapsedMs":0.000e-400');
   assert.equal(replayTimingFile(bytes, zero).observedDelayMs, 0);
 });
+
+test("headroom command joins complementary timing evidence and counts each case once", t => {
+  const dir = mkdtempSync(join(tmpdir(), "sidecar-headroom-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const id = "audit-1";
+  const checkpoint = join(dir, "checkpoint.json");
+  const bytes = JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: false}}}]});
+  writeFileSync(checkpoint, bytes);
+  const sources = [];
+  const paths = [12, 3].map((ms, index) => {
+    const key = index === 0 ? "archiveElapsedMs" : "bootElapsedMs";
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: hash(bytes),
+      rows: [{id, [key]: ms}]});
+    const path = join(dir, hash(timings));
+    writeFileSync(path, timings);
+    sources.push({checkpointSha256: hash(bytes), timingsSha256: hash(timings)});
+    return path;
+  });
+  const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+  const run = (...files) => spawnSync(process.execPath, [cli, "--headroom",
+    ...files.flatMap(file => [checkpoint, file])], {encoding: "utf8"});
+  const result = run(paths[0], paths[1], paths[0]);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.sources, sources);
+  assert.equal(report.cases, 1);
+  assert.equal(report.totalDiagnosticElapsedMs, 15);
+  assert.equal(report.observedDelayMs, 12);
+  assert.equal(report.v1ModeledDelayMs, 24);
+  assert.equal(report.maximumGainFraction, 0.75);
+  const incomplete = run(paths[0]);
+  assert.equal(incomplete.status, 1);
+  assert.equal(incomplete.stdout, "");
+  assert.deepEqual(JSON.parse(incomplete.stderr).sources, sources.slice(0, 1));
+});
