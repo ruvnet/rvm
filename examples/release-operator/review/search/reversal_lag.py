@@ -344,18 +344,30 @@ def replay_grid_orders(checkpoint):
     for key in failure_groups:
         archive = set(key)
         profiles[key] = (archive & joint, (archive & archive_only) | (boot_only - archive))
-    ranked_groups = []
-    for key, (joint_choices, wins) in profiles.items():
-        dominated = [name for peer, (peer_joint, peer_wins) in profiles.items()
-                     if joint_choices == peer_joint and wins > peer_wins
-                     for name in failure_groups[peer]]
-        ranked_groups.append({"archive_first_failed_slots": key, "settings": failure_groups[key],
-                              "weakly_dominates_settings": sorted(dominated)})
     # Agreement describes the logged action only. An unobserved order has
     # no measured latency on that receipt, even when both checks passed.
     compared = set(slots[start:])
     known = compared.intersection(recorded_first)
     recorded_archive = {slot for slot in known if recorded_first[slot] == "archive"}
+    known_failures = failed & known
+    ranked_groups = []
+    for key, (joint_choices, wins) in profiles.items():
+        dominated = [name for peer, (peer_joint, peer_wins) in profiles.items()
+                     if joint_choices == peer_joint and wins > peer_wins
+                     for name in failure_groups[peer]]
+        reordered = known_failures & (set(key) ^ recorded_archive)
+        # A single failure changes delay by the duration of the passing check.
+        # For joint failures, the sign depends on both check durations.
+        comparison = {
+            "passing_check_avoided_slots": sorted(reordered & wins),
+            "passing_check_added_slots": sorted(reordered - joint - wins),
+            "joint_failure_reordered_slots": sorted(reordered & joint),
+            "unknown_order_slots": sorted(failed - known),
+            "same_order_slots": sorted(known_failures - reordered),
+        }
+        ranked_groups.append({"versus_recorded_failure_order": comparison,
+                              "archive_first_failed_slots": key, "settings": failure_groups[key],
+                              "weakly_dominates_settings": sorted(dominated)})
     traces = []
     for key, names in groups.items():
         different = known.intersection(key) ^ recorded_archive

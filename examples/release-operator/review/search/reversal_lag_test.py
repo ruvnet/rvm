@@ -527,6 +527,24 @@ class ReversalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replay_grid_orders(checkpoint)
 
+    def test_failure_comparison_against_recorded_order(self):
+        from reversal_lag import replay_grid_orders
+        # cost2p8 always chooses boot. Passing runs have no order effect.
+        pairs = [(True, True), (True, False), (False, True), (False, False),
+                 (True, False), (False, False)]
+        rows = [{"id": f"audit-{i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": a}, "boot": {"ok": b},
+                              "order": ["archive", "boot"]}}
+                for i, (a, b) in enumerate(pairs)]
+        del rows[4]["evidence"]["order"]
+        rows[5]["evidence"]["order"] = ["boot", "archive"]
+        report = replay_grid_orders({"schema": 1, "generation": 6, "lastSlot": 5, "receipts": rows})
+        group = next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
+        self.assertEqual(group["versus_recorded_failure_order"], {
+            "passing_check_avoided_slots": [1], "passing_check_added_slots": [2],
+            "joint_failure_reordered_slots": [3], "unknown_order_slots": [4],
+            "same_order_slots": [5]})
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
