@@ -564,6 +564,27 @@ class ReversalTests(unittest.TestCase):
         always_boot = next(g for g in result["failure_order_groups"] if "cost2p8" in g["settings"])
         self.assertEqual(always_boot["exclusive_failure_reversals"][1]["observations_before_first_match"], 0)
 
+    def test_reversal_at_first_scored_slot_uses_last_observed_warmup_outcome(self):
+        from reversal_lag import replay_grid_orders
+        rows = [{"id": f"audit-{100+i}", "mode": "audit",
+                 "evidence": {"archive": {"ok": i < 32}, "boot": {"ok": i >= 32}}}
+                for i in range(64)]
+        snapshot = {"schema": 1, "generation": 65, "lastSlot": 163, "receipts": rows}
+        def runs():
+            report = replay_grid_orders(snapshot)
+            self.assertEqual(report["compared_slots"][0], 132)
+            group = next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+            return group["exclusive_failure_reversals"]
+
+        self.assertEqual(runs(), [{"start_slot": 132, "failed_check": "archive",
+                                   "observations": 32, "observations_before_first_match": 14}])
+        rows[31]["evidence"]["archive"]["ok"] = False  # Both failed before scoring.
+        self.assertEqual(runs(), [])
+        rows[31]["evidence"]["archive"]["ok"] = True
+        for row in rows[:32]:
+            row["id"] = "audit-" + str(int(row["id"][6:]) - 1)
+        self.assertEqual(runs(), [])  # A missing slot interrupts the transition.
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))

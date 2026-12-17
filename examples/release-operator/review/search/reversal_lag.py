@@ -359,6 +359,16 @@ def replay_grid_orders(checkpoint):
     boot_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
                  if pair == (True, False)}
     joint = failed - archive_only - boot_only
+    # A reversal needs a preceding outcome, not a preceding scored decision.
+    # With just one extra slot it can only be a predecessor, never a run onset.
+    reversal_archive = archive_only.copy()
+    reversal_boot = boot_only.copy()
+    if start:
+        previous = outcomes[start - 1]
+        if previous == (False, True):
+            reversal_archive.add(slots[start - 1])
+        elif previous == (True, False):
+            reversal_boot.add(slots[start - 1])
     profiles = {}
     for key in failure_groups:
         archive = set(key)
@@ -384,7 +394,7 @@ def replay_grid_orders(checkpoint):
             "unknown_order_slots": sorted(failed - known),
             "same_order_slots": sorted(known_failures - reordered),
         }
-        ranked_groups.append({"exclusive_failure_reversals": exclusive_failure_reversals(archive_only, boot_only, wins),
+        ranked_groups.append({"exclusive_failure_reversals": exclusive_failure_reversals(reversal_archive, reversal_boot, wins),
                               "versus_recorded_failure_order": comparison,
                               "archive_first_failed_slots": key, "settings": failure_groups[key],
                               "weakly_dominates_settings": sorted(dominated)})
