@@ -545,6 +545,25 @@ class ReversalTests(unittest.TestCase):
             "joint_failure_reordered_slots": [3], "unknown_order_slots": [4],
             "same_order_slots": [5]})
 
+    def test_recorded_reversal_lag_counts_only_observed_contiguous_streaks(self):
+        from reversal_lag import replay_grid_orders
+        boot, archive = (True, False), (False, True)
+        pairs = [boot]*16 + [archive]*16 + [boot]*16 + [archive]*4
+        # A missing slot, a joint failure and a healthy receipt each interrupt a run.
+        pairs.extend([boot, (False, False), archive, (True, True), boot])
+        rows = [{"id": f"audit-{i + int(i >= 52)}", "mode": "audit",
+                 "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                for i, (a, b) in enumerate(pairs)]
+        result = replay_grid_orders({"schema": 1, "generation": len(rows),
+                                     "lastSlot": len(rows), "receipts": rows})
+        group = next(g for g in result["failure_order_groups"] if "cost16p1" in g["settings"])
+        runs = group["exclusive_failure_reversals"]
+        self.assertEqual([(r["start_slot"], r["failed_check"], r["observations"],
+                           r["observations_before_first_match"]) for r in runs],
+                         [(16, "archive", 16, 14), (32, "boot", 16, 3), (48, "archive", 4, None)])
+        always_boot = next(g for g in result["failure_order_groups"] if "cost2p8" in g["settings"])
+        self.assertEqual(always_boot["exclusive_failure_reversals"][1]["observations_before_first_match"], 0)
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))

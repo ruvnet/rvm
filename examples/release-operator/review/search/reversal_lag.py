@@ -279,6 +279,25 @@ def limits(width, prior):
     }
 
 
+def exclusive_failure_reversals(archive_only, boot_only, correct_slots):
+    """Measure first correct choice after an observed switch in the failing check."""
+    runs = []
+    for check, current, opposite in (("archive", archive_only, boot_only),
+                                     ("boot", boot_only, archive_only)):
+        for start in current:
+            if start - 1 not in opposite:
+                continue
+            end = start + 1
+            while end in current:
+                end += 1
+            # Decisions precede the current outcome. A match at onset has lag zero.
+            # None means the streak ended or the evidence ran out before a match.
+            lag = next((slot - start for slot in range(start, end) if slot in correct_slots), None)
+            runs.append({"start_slot": start, "failed_check": check, "observations": end - start,
+                         "observations_before_first_match": lag})
+    return sorted(runs, key=lambda run: run["start_slot"])
+
+
 def replay_grid_orders(checkpoint):
     """Group frozen settings by their hypothetical first checks on recorded outcomes."""
     rows = checkpoint["receipts"]
@@ -365,7 +384,8 @@ def replay_grid_orders(checkpoint):
             "unknown_order_slots": sorted(failed - known),
             "same_order_slots": sorted(known_failures - reordered),
         }
-        ranked_groups.append({"versus_recorded_failure_order": comparison,
+        ranked_groups.append({"exclusive_failure_reversals": exclusive_failure_reversals(archive_only, boot_only, wins),
+                              "versus_recorded_failure_order": comparison,
                               "archive_first_failed_slots": key, "settings": failure_groups[key],
                               "weakly_dominates_settings": sorted(dominated)})
     traces = []
