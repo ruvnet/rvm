@@ -201,8 +201,8 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   let widestSavingsInterval = null;
   let minimumReportingDelayLowerMs = 0;
   let minimumReportingDelayUpperMs = 0;
-  let incompleteReportingDelayLowerMs = 0;
-  let incompleteReportingDelayUpperMs = 0;
+  const incompleteReportingLowerTerms = [];
+  const incompleteReportingUpperTerms = [];
   const incompleteLowerSavings = [];
   const incompleteUpperSavings = [];
   const timedSavings = [];
@@ -416,8 +416,14 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       // only if the first check took time. An unknown duration may be positive.
       const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
       const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
-      incompleteReportingDelayLowerMs += reportingLower;
-      incompleteReportingDelayUpperMs += reportingUpper;
+      incompleteReportingLowerTerms.push(firstLower);
+      if (e[first].ok) incompleteReportingLowerTerms.push(nextLower);
+      if (reportingUpper === intervalUpper) {
+        incompleteReportingUpperTerms.push(intervalUpper);
+      } else {
+        incompleteReportingUpperTerms.push(firstUpper);
+        if (e[first].ok) incompleteReportingUpperTerms.push(nextUpper);
+      }
       const reportingWidth = reportingUpper - reportingLower;
       if (reportingWidth > (widestReportingDelayInterval?.widthMs ?? 0))
         widestReportingDelayInterval = {id: receipt.id, widthMs: reportingWidth};
@@ -470,8 +476,8 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     error.timingPriorityIds = timingPriorityIds;
     error.widestReportingDelayInterval = widestReportingDelayInterval;
     error.widestSavingsInterval = widestSavingsInterval;
-    error.retainedReportingDelayLowerMs = observedDelayMs + incompleteReportingDelayLowerMs;
-    error.retainedReportingDelayUpperMs = observedDelayMs + incompleteReportingDelayUpperMs;
+    error.retainedReportingDelayLowerMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingLowerTerms]);
+    error.retainedReportingDelayUpperMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingUpperTerms]);
     error.incompleteFixedDurationSavingsUpperMs = sumPairedDeltas(incompleteUpperSavings);
     error.retainedFixedDurationSavingsLowerMs = sumPairedDeltas([...timedSavings, ...incompleteLowerSavings]);
     error.retainedFixedDurationSavingsUpperMs = sumPairedDeltas([...timedSavings, ...incompleteUpperSavings]);

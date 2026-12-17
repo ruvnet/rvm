@@ -1717,3 +1717,24 @@ test("zero cost evidence retains its exact meaning across JSON parsing", () => {
       assert.ok(parse(token) === 0);
   }
 });
+
+test("an untimed second check preserves the reporting delay of a failed first check", () => {
+  const durations = [86400000, 4e-9, 4e-9, 4e-9];
+  const rows = durations.map((duration, index) => {
+    const row = receipt("archive", false, true);
+    row.id = "audit-" + (index + 1);
+    row.evidence.archive.elapsedMs = duration;
+    return row;
+  });
+  const completeDelay = run(...rows).observedDelayMs;
+  for (const row of rows) delete row.evidence.boot.elapsedMs;
+  for (const sequence of [durations, durations.toReversed()]) {
+    rows.forEach((row, i) => { row.evidence.archive.elapsedMs = sequence[i]; });
+    assert.throws(() => run(...rows), error => {
+      assert.equal(error.coverage.complete, 0);
+      assert.equal(error.retainedReportingDelayLowerMs, completeDelay);
+      assert.equal(error.retainedReportingDelayUpperMs, completeDelay);
+      return true;
+    });
+  }
+});
