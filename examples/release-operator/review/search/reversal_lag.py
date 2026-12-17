@@ -305,6 +305,13 @@ def exclusive_failure_reversals(archive_only, boot_only, correct_slots, outcomes
     return sorted(runs, key=lambda run: run["start_slot"])
 
 
+def unique_checkpoint_members(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate checkpoint member")
+    return result
+
+
 def replay_grid_orders(checkpoint):
     """Group frozen settings by their hypothetical first checks on recorded outcomes."""
     rows = checkpoint["receipts"]
@@ -425,7 +432,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.checkpoint:
         with open(args.checkpoint, encoding="utf-8") as source:
-            report = replay_grid_orders(json.load(source))
+            report = replay_grid_orders(json.load(source, object_pairs_hook=unique_checkpoint_members))
     else:
         report = [limits(w, p) for p in PRIORS for w in WIDTHS]
     print(json.dumps(report, indent=2))

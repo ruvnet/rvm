@@ -407,6 +407,23 @@ class ReversalTests(unittest.TestCase):
                 distinct += 1
         self.assertEqual((equivalent, distinct), (45, 145))
 
+    def test_checkpoint_cli_rejects_conflicting_outcomes(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            path.write_text(r'{"schema":1,"generation":1,"lastSlot":1,"receipts":['
+                            r'{"id":"audit-1","mode":"audit","evidence":{'
+                            r'"archive":{"ok":true,"o\u006b":false},"boot":{"ok":true}}}]}')
+            run = subprocess.run([sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                                  "--checkpoint", str(path)], capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertEqual(run.stdout, "")
+            self.assertIn("Duplicate checkpoint member", run.stderr)
+
     def test_recorded_orders_use_only_known_prior_outcomes(self):
         from reversal_lag import replay_grid_orders
         rows = [{"id": f"audit-{100 + 2*i}", "mode": "audit",
