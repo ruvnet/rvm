@@ -16,6 +16,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
   const history = [rows.slice(0, 3), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
   assert.deepEqual(receiptWindowCoverage(history, 2, 6), {
     missingTimingSlots: {archive: [3], boot: []},
+    missingReportingDelayTimingSlots: {archive: [3], boot: []},
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     jointFailureCases: {recorded: 0, timed: 0},
@@ -40,6 +41,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
 test("a window without snapshots reports every slot missing and cannot be scored", () => {
   assert.deepEqual(receiptWindowCoverage([], 40, 42), {
     missingTimingSlots: {archive: [], boot: []},
+    missingReportingDelayTimingSlots: {archive: [], boot: []},
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     jointFailureCases: {recorded: 0, timed: 0},
@@ -1792,4 +1794,29 @@ test("a timing window counts distinct outcomes by order after pooling", () => {
   delete rows[2].evidence.archive.elapsedMs;
   assert.deepEqual(counts().bootFailedOnly,
     {archive: {recorded: 1, timed: 0}, boot: {recorded: 1, timed: 1}});
+});
+
+test("missing timings for recorded reporting delay stop at the first failure", () => {
+  const rows = [];
+  const expected = {archive: [], boot: []};
+  for (const first of ["archive", "boot"]) {
+    for (const archiveOK of [false, true]) {
+      for (const bootOK of [false, true]) {
+        const row = receipt(first, archiveOK, bootOK);
+        const slot = rows.length + 1;
+        row.id = "audit-" + slot;
+        delete row.evidence.archive.elapsedMs;
+        delete row.evidence.boot.elapsedMs;
+        expected[first].push(slot);
+        if (row.evidence[first].ok) expected[first === "boot" ? "archive" : "boot"].push(slot);
+        rows.push(row);
+      }
+    }
+  }
+  rows[0].evidence.archive.elapsedMs = 0;
+  expected.archive.shift();
+  const window = receiptWindowCoverage([{schema: 1, receipts: rows}], 1, 8);
+  assert.deepEqual(window.missingReportingDelayTimingSlots, expected);
+  assert.equal(window.timingPairs.both, 0);
+  assert.throws(() => run(...rows), /paired/i);
 });

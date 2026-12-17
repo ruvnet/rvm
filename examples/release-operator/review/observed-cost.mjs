@@ -653,6 +653,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
   const missingTimingSlots = {archive: [], boot: []};
+  const missingReportingDelayTimingSlots = {archive: [], boot: []};
   const missingOrderDifferenceTimingSlots = {archive: [], boot: []};
   for (let offset = 0; offset < expected; offset++) {
     const slot = firstSlot + offset;
@@ -695,6 +696,10 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     recordOutcomeCoverage(timingCoverageByOutcome, evidence, first, archiveTimed && bootTimed);
     if (!archiveTimed) missingTimingSlots.archive.push(slot);
     if (!bootTimed) missingTimingSlots.boot.push(slot);
+    // Both probes run, but a first failure ends the recorded reporting delay.
+    if (!Object.hasOwn(evidence[first], "elapsedMs")) missingReportingDelayTimingSlots[first].push(slot);
+    if (evidence[first].ok && !Object.hasOwn(evidence[second], "elapsedMs"))
+      missingReportingDelayTimingSlots[second].push(slot);
     // A check's duration cancels between the two orders if the other check passes.
     if (!archiveTimed && !evidence.boot.ok) missingOrderDifferenceTimingSlots.archive.push(slot);
     if (!bootTimed && !evidence.archive.ok) missingOrderDifferenceTimingSlots.boot.push(slot);
@@ -729,7 +734,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     lower: beneficialSwapCountBounds.lower,
     upper: beneficialSwapCountBounds.upper - excessMissingSlots
   };
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingCoverageByOutcome, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingReportingDelayTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingCoverageByOutcome, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
 }
 
 // An explicit window can be scored only when every requested slot is observed.
