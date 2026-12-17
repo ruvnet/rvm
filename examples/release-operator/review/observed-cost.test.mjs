@@ -529,6 +529,33 @@ test("paired timing coverage identifies which v1 costs the timed receipts repres
   }
 });
 
+test("a first failure with a measured duration can be compared to v1 in the recorded order", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const rows = Array.from({length: 5}, (_, i) => ({
+      ...receipt(first, false, false), id: "audit-" + i
+    }));
+    // Fully paired, zero first failure, positive first failure, untimed first failure,
+    // then a passing first check followed by an untimed second check.
+    for (const i of [1, 2, 4]) delete rows[i].evidence[second].elapsedMs;
+    delete rows[3].evidence[first].elapsedMs;
+    rows[1].evidence[first].elapsedMs = 0;
+    rows[4].evidence[first].ok = true;
+    const firstMs = rows[0].evidence[first].elapsedMs;
+    const modelMs = first === "archive" ? 24 : 5;
+    const check = (subset, cases, observedMs, v1ModeledMs) => {
+      assert.throws(() => run(...subset), error => {
+        assert.deepEqual(error.unpairedFirstFailureDelay, {cases, observedMs, v1ModeledMs});
+        assert.equal(error.observedDelayMs, undefined);
+        return true;
+      });
+    };
+    check(rows, 2, firstMs, 2 * modelMs);
+    check([rows[1]], 1, 0, modelMs);
+    check(rows.slice(3), 0, null, null);
+  }
+});
+
 test("rounded guest startup bounds which missing boot timings could change failure order", () => {
   const rows = [9, 9.5, 9.75, 1].map((archiveMs, i) => {
     const row = receipt("archive", i === 3, false);

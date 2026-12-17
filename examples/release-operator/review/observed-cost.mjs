@@ -205,6 +205,8 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
 function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = false, generationById) {
   const byFirstCheck = emptyOrderCoverage();
   const reportingDurations = [];
+  const unpairedFirstFailureDurations = [];
+  let unpairedFirstFailureModeledMs = 0;
   let v1ModeledDelayMs = 0, previous = previousSlot;
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
   const missingSlotRanges = [];
@@ -430,6 +432,12 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       nextUpper + (e[second].ok ? firstUpper : 0)
     );
     if (!complete) {
+      // A measured first failure fixes the reporting delay for the recorded order.
+      // The missing second duration still prevents a paired comparison.
+      if (!e[first].ok && Object.hasOwn(e[first], "elapsedMs")) {
+        unpairedFirstFailureDurations.push(e[first].elapsedMs);
+        unpairedFirstFailureModeledMs += modeledDelay;
+      }
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
       const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
@@ -492,6 +500,11 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     error.timingCoverageByOutcome = timingCoverageByOutcome;
     error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
     error.timedObservedDelayMs = coverage.complete ? observedDelayMs : null;
+    error.unpairedFirstFailureDelay = {
+      cases: unpairedFirstFailureDurations.length,
+      observedMs: unpairedFirstFailureDurations.length ? sumPairedDeltas(unpairedFirstFailureDurations) : null,
+      v1ModeledMs: unpairedFirstFailureDurations.length ? unpairedFirstFailureModeledMs : null
+    };
     error.timingPriorityIds = timingPriorityIds;
     error.widestReportingDelayInterval = widestReportingDelayInterval;
     error.widestSavingsInterval = widestSavingsInterval;
@@ -810,6 +823,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
         timedObservedDelayMs: error.timedObservedDelayMs,
+        unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,
         v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
     } else {
       throw error;
