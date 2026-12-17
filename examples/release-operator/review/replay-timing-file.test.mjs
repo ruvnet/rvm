@@ -547,3 +547,19 @@ test("string inputs must represent exact UTF-8 bytes before binding timings", ()
     assert.throws(() => replayTimingHistory([[source, timing]]), /unpaired surrogate/i);
   }
 });
+
+test("a nonzero full duration cannot underflow to a measured zero", () => {
+  const bytes = JSON.stringify({schema: 1, receipts: [{id: "audit-1", mode: "audit",
+    actualMoneyMovedCents: 0, evidence: {order: ["archive", "boot"],
+      archive: {ok: false}, boot: {ok: true}}}]});
+  const timings = JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(bytes).digest("hex"),
+    rows: [{id: "audit-1", archiveElapsedMs: 123, bootElapsedMs: 10}]});
+  for (const token of ["1e-400", "-1e-400"]) {
+    const input = timings.replace('"archiveElapsedMs":123', '"archiveElapsedMs":' + token);
+    assert.throws(() => replayTimingFile(bytes, input), /duration underflow/i);
+    assert.throws(() => replayTimingHistory([[bytes, input]]), /duration underflow/i);
+  }
+  const zero = timings.replace('"archiveElapsedMs":123', '"archiveElapsedMs":0.000e-400');
+  assert.equal(replayTimingFile(bytes, zero).observedDelayMs, 0);
+});

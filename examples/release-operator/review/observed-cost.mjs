@@ -12,7 +12,13 @@ const utf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
 
 export function parseReplaySource(bytes) {
   const source = typeof bytes === "string" ? bytes : utf8.decode(bytes);
-  const parsed = JSON.parse(source);
+  const parsed = JSON.parse(source, (key, value, context) => {
+    // JSON numbers below the binary64 range round to zero before scoring.
+    if (value === 0 && (key === "elapsedMs" || key === "archiveElapsedMs" || key === "bootElapsedMs")
+        && /^[^eE]*[1-9]/.test(context.source))
+      throw Error("Full check duration underflow");
+    return value;
+  });
   // JSON.parse validates the grammar but keeps only the last duplicate member.
   // Scan the original valid tokens, so escaped names compare by decoded value.
   const objects = [];
