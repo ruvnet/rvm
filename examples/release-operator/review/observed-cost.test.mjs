@@ -1395,6 +1395,10 @@ test("disjoint holdout histories must fit the elapsed slots across the training 
   const frozen = freezeFixedOrder(training);
   for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
     assert.doesNotThrow(() => score(training, [snapshot(164, 128)], frozen));
+    // Shifting both ledger anchors preserves relative order but changes the frozen history.
+    assert.throws(() => score([snapshot(100, 65)], [snapshot(164, 129)], frozen), /expected freeze/);
+    const unanchored = {schema: 1, receipts: training[0].receipts};
+    assert.throws(() => score([unanchored], [snapshot(164, 129)], frozen), /expected freeze/);
     assert.throws(() => score(training, [snapshot(164, 129)], frozen), /generation/);
     assert.throws(() => score(training, [snapshot(164, 127)], frozen), /generation/);
   }

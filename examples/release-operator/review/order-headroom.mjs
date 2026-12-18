@@ -52,7 +52,7 @@ function summarize({ receipts, score }) {
 }
 
 // Bind the inputs used for scoring in canonical slot order after deduplication.
-function inputsSha256(receipts, bindReviewTime = false) {
+function inputsSha256(receipts, bindReviewTime = false, frozenGenerations) {
   const hasReviewTime = bindReviewTime && receipts.some(({evidence: {review}}) =>
     review?.version === 1 && review.steps.some(step => step.latencyMs > 0));
   const hasCompletionTimes = receipts.some(row => Object.hasOwn(row, "verifiedAt"));
@@ -67,7 +67,11 @@ function inputsSha256(receipts, bindReviewTime = false) {
     return fields;
   });
   const version = hasReviewTime ? "fixed-order-inputs-v4" : hasCompletionTimes ? "fixed-order-inputs-v2" : "fixed-order-inputs-v1";
-  return createHash("sha256").update(JSON.stringify([version, rows])).digest("hex");
+  const inputs = [version, rows];
+  // Bind the ledger claims available at freeze time in deduplicated receipt order.
+  if (frozenGenerations?.size) inputs.push(["training-generations-v1",
+    receipts.map(row => frozenGenerations.get(row.id) ?? null)]);
+  return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
 }
 
 // This descriptor can be recorded before any holdout receipts exist.
@@ -91,7 +95,7 @@ function freezeTraining(training) {
   return Object.freeze({
     model: "fixed-order-freeze-v1", selected,
     trainingEnd: training.receipts.at(-1).id, trainingCases: training.receipts.length,
-    trainingInputsSha256: inputsSha256(training.receipts, true)
+    trainingInputsSha256: inputsSha256(training.receipts, true, training.generationById)
   });
 }
 
