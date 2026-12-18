@@ -14,12 +14,23 @@ function digest(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+function parseBoundSource(bytes, input, source) {
+  try {
+    return parseReplaySource(bytes);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const invalid = new SyntaxError("Invalid JSON in replay input");
+    invalid.invalidJson = {input, ...source};
+    throw invalid;
+  }
+}
+
 function readTimingPair(checkpointBytes, timingBytes) {
-  const timings = parseReplaySource(timingBytes);
   const checkpointSha256 = digest(checkpointBytes);
+  const source = {checkpointSha256, timingsSha256: digest(timingBytes)};
+  const timings = parseBoundSource(timingBytes, "timings", source);
   if (timings?.model !== "full-check-elapsed-ms-v1")
     throw Error("Timing source or checkpoint digest mismatch");
-  const source = {checkpointSha256, timingsSha256: digest(timingBytes)};
   const claim = timings.checkpointSha256;
   if (claim !== checkpointSha256) {
     const error = Error("Timing source or checkpoint digest mismatch");
@@ -107,7 +118,7 @@ function scoreWithSources(score, input, sources, ...args) {
 
 export function joinTimingFile(checkpointBytes, timingBytes) {
   const pair = readTimingPair(checkpointBytes, timingBytes);
-  const joined = attachTimings(parseReplaySource(checkpointBytes), pair);
+  const joined = attachTimings(parseBoundSource(checkpointBytes, "checkpoint", pair.source), pair);
   return {...joined, score: scoreWithSources(replay, joined.checkpoint, [joined.source])};
 }
 
@@ -126,7 +137,7 @@ function collectTimingHistory(pairs) {
     const sha = pair.source.checkpointSha256;
     let checkpoint = checkpoints.get(sha);
     if (!checkpoint) {
-      checkpoint = parseReplaySource(bytes);
+      checkpoint = parseBoundSource(bytes, "checkpoint", pair.source);
       if (!Array.isArray(checkpoint.receipts) || checkpoint.receipts.length > 64)
         throw Error("Expected at most 64 receipts");
       // Share timing evidence only between identical original receipt records.
@@ -199,7 +210,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.incompleteWindow) {
+    if (error.invalidJson) {
+      console.error(JSON.stringify({error: "invalid-json", ...error.invalidJson}));
+    } else if (error.incompleteWindow) {
       console.error(JSON.stringify({error: "missing-audit-slots", ...error.incompleteWindow, sources: error.sources}));
     } else if (error.bindingMismatch) {
       console.error(JSON.stringify({error: "checkpoint-digest-mismatch", ...error.bindingMismatch}));
