@@ -74,6 +74,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   const compare = () => fixedOrderHoldout([early, early], [late]);
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
+    afterTrainingSavings: {cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
     slotsOpenedAfterTraining: [], reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
     oppositeTimingPredictions: [], worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
@@ -908,5 +909,28 @@ test("holdout slots prove separation only after every recorded training completi
     assert.deepEqual(assess(), []);
     second.verifiedAt = early.verifiedAt;
     early.verifiedAt = new Date(boundary).toISOString();
+  }
+});
+
+test("uncertain holdout timing cannot mask a loss on slots opened after training", () => {
+  const training = fixture("boot", false, false);
+  const train = training.receipts[0];
+  train.evidence.archive.elapsedMs = 1;
+  train.evidence.boot.elapsedMs = 20;
+  train.verifiedAt = new Date(2 * 21600000).toISOString();
+  const uncertain = {...structuredClone(train), id: "audit-2",
+    verifiedAt: new Date(2 * 21600000 + 100).toISOString()};
+  const later = {...fixture("boot", false, false).receipts[0], id: "audit-3"};
+  const holdout = {schema: 1, receipts: [uncertain, later]};
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const assess = () => score([training], [holdout, holdout], freezeFixedOrder([training]));
+    const report = assess();
+    assert.equal(report.v1TrainingComparator.savedByMeasuredOrderMs, 10);
+    assert.deepEqual(report.afterTrainingSavings,
+      {cases: 1, savedVsRecordedMs: -9, savedVsV1OrderMs: -9});
+    delete train.verifiedAt;
+    assert.deepEqual(assess().afterTrainingSavings,
+      {cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null});
+    train.verifiedAt = new Date(2 * 21600000).toISOString();
   }
 });

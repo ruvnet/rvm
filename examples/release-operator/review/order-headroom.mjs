@@ -310,18 +310,16 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     savedByMeasuredOrderMs: sumPairedDeltas(v1Savings.flat()),
     worstLeaveOneOut: leaveOneOutSavings(holdout.receipts, v1Savings)
   };
+  function savingsFor(indices) {
+    const total = terms => indices.length ? sumPairedDeltas(indices.flatMap(i => terms[i])) : null;
+    return {cases: indices.length, savedVsRecordedMs: total(savings), savedVsV1OrderMs: total(v1Savings)};
+  }
+  const indices = Array.from(holdout.receipts.keys());
+  const afterTraining = indices.filter(i => Number(holdout.receipts[i].id.slice(6)) > finalCompletionSlot);
   let excludingProvenOverlap;
   if (startedBeforeTrainingCompletion.length) {
-    // Keep the order frozen. Unflagged cases may still have uncertain start times.
     const excluded = new Set(startedBeforeTrainingCompletion);
-    const retained = Array.from(holdout.receipts.keys()).filter(i => !excluded.has(holdout.receipts[i].id));
-    const retainedSavings = terms => retained.length
-      ? sumPairedDeltas(retained.flatMap(i => terms[i])) : null;
-    excludingProvenOverlap = {
-      cases: retained.length,
-      savedVsRecordedMs: retainedSavings(savings),
-      savedVsV1OrderMs: retainedSavings(v1Savings)
-    };
+    excludingProvenOverlap = savingsFor(indices.filter(i => !excluded.has(holdout.receipts[i].id)));
   }
   const worstLeaveOneOut = leaveOneOutSavings(holdout.receipts, savings);
   // Signed uniform change to reporting delay per reordered case that makes the
@@ -330,8 +328,8 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     ? sumPairedDeltas(savings.flat()) / reorderedCases : null;
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
-    slotsOpenedAfterTraining: holdout.receipts.filter(row => Number(row.id.slice(6)) > finalCompletionSlot)
-      .map(row => row.id),
+    slotsOpenedAfterTraining: afterTraining.map(i => holdout.receipts[i].id),
+    afterTrainingSavings: savingsFor(afterTraining),
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts, true),
