@@ -74,7 +74,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   const compare = () => fixedOrderHoldout([early, early], [late]);
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
-    afterTrainingSavings: {cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
+    afterTrainingSavings: {recordedDelayMs: null, cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
     slotsOpenedAfterTraining: [], reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
     oppositeTimingPredictions: [], worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
@@ -927,10 +927,34 @@ test("uncertain holdout timing cannot mask a loss on slots opened after training
     const report = assess();
     assert.equal(report.v1TrainingComparator.savedByMeasuredOrderMs, 10);
     assert.deepEqual(report.afterTrainingSavings,
-      {cases: 1, savedVsRecordedMs: -9, savedVsV1OrderMs: -9});
+      {recordedDelayMs: 3, cases: 1, savedVsRecordedMs: -9, savedVsV1OrderMs: -9});
     delete train.verifiedAt;
     assert.deepEqual(assess().afterTrainingSavings,
-      {cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null});
+      {recordedDelayMs: null, cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null});
     train.verifiedAt = new Date(2 * 21600000).toISOString();
+  }
+});
+
+test("post-training savings use only the recorded reporting delay of the same cases", () => {
+  const training = fixture("archive", false, true);
+  training.receipts[0].verifiedAt = new Date(2 * 21600000).toISOString();
+  const uncertain = {...fixture("boot", true, true).receipts[0], id: "audit-2",
+    verifiedAt: new Date(2 * 21600000 + 100).toISOString()};
+  const firstFailure = {...fixture("boot", false, false).receipts[0], id: "audit-3"};
+  const bothPass = {...fixture("archive", true, true).receipts[0], id: "audit-4"};
+  const data = {schema: 1, receipts: [uncertain, firstFailure, bothPass]};
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const assess = () => score([training], [data, data], freezeFixedOrder([training]));
+    const result = assess();
+    assert.equal(result.recordedDelayMs, 33);
+    assert.equal(result.afterTrainingSavings.recordedDelayMs, 18);
+    assert.equal(result.afterTrainingSavings.savedVsRecordedMs, -9);
+    for (const row of [firstFailure, bothPass])
+      for (const check of row.evidence.order) row.evidence[check].elapsedMs = 0;
+    assert.equal(assess().afterTrainingSavings.recordedDelayMs, 0);
+    for (const row of [firstFailure, bothPass]) {
+      row.evidence.archive.elapsedMs = 12;
+      row.evidence.boot.elapsedMs = 3;
+    }
   }
 });

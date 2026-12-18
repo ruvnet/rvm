@@ -316,6 +316,13 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   }
   const indices = Array.from(holdout.receipts.keys());
   const afterTraining = indices.filter(i => Number(holdout.receipts[i].id.slice(6)) > finalCompletionSlot);
+  const recordedReportingTerms = afterTraining.flatMap(i => {
+    const evidence = holdout.receipts[i].evidence;
+    const [first, second] = evidence.order;
+    return evidence[first].ok
+      ? [evidence[first].elapsedMs, evidence[second].elapsedMs]
+      : [evidence[first].elapsedMs];
+  });
   let excludingProvenOverlap;
   if (startedBeforeTrainingCompletion.length) {
     const excluded = new Set(startedBeforeTrainingCompletion);
@@ -329,7 +336,8 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
     slotsOpenedAfterTraining: afterTraining.map(i => holdout.receipts[i].id),
-    afterTrainingSavings: savingsFor(afterTraining),
+    afterTrainingSavings: {...savingsFor(afterTraining),
+      recordedDelayMs: afterTraining.length ? sumPairedDeltas(recordedReportingTerms) : null},
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts, true),
