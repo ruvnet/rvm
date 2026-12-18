@@ -189,7 +189,9 @@ test("rolling holdout excludes verified training copies and scores only new slot
   const frozen = freezeFixedOrder([train]);
   const rolling = {schema: 1, generation: 2, lastSlot: 3, receipts: [...structuredClone(train.receipts), ...later.receipts]};
   const compare = () => rollingFixedOrderHoldout([train], [rolling, rolling], frozen);
-  assert.deepEqual(compare(), fixedOrderHoldout([train], [later], frozen));
+  const {holdoutLedgerSha256, ...rollingScore} = compare();
+  assert.match(holdoutLedgerSha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(rollingScore, fixedOrderHoldout([train], [later], frozen));
   function* snapshots(...rows) { yield* rows; }
   assert.deepEqual(rollingFixedOrderHoldout(snapshots(train), snapshots(rolling, rolling), frozen), compare());
   for (const [metadata, error] of [[{generation: 3}, /generation/], [{lastSlot: 4}, /last slot/]]) {
@@ -979,4 +981,19 @@ test("post-training joint failure losses remain visible when both pooled compari
     assert.deepEqual(report.afterTrainingJointFailureSavings,
       {cases: 1, savedVsRecordedMs: -9, savedVsV1OrderMs: -9});
   }
+});
+
+test("holdout digest binds the ledger generations of scored receipts", () => {
+  const training = fixture("archive", false, true);
+  const freeze = freezeFixedOrder([training]);
+  const receipts = Array.from({length: 64}, (_, i) => ({
+    ...fixture("boot", true, false).receipts[0], id: "audit-" + (100 + i)
+  }));
+  const holdout = {schema: 1, lastSlot: 163, receipts};
+  const digest = (score, snapshot) => score([training], [snapshot, snapshot], freeze).holdoutLedgerSha256;
+  const digests = score => [65, 66].map(generation => digest(score, {...holdout, generation}));
+  const fixed = digests(fixedOrderHoldout);
+  assert.notEqual(fixed[0], fixed[1]);
+  assert.deepEqual(digests(rollingFixedOrderHoldout), fixed);
+  assert.equal(digest(fixedOrderHoldout, holdout), undefined);
 });

@@ -337,6 +337,14 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   // pooled replay tie the recorded order. An unchanged case has no such penalty.
   const breakEvenDeltaMsPerReorderedCase = reorderedCases
     ? sumPairedDeltas(savings.flat()) / reorderedCases : null;
+  const holdoutInputsSha256 = inputsSha256(holdout.receipts, true);
+  const generations = holdout.receipts.map(row => holdout.generationById.get(row.id) ?? null);
+  // Keep the timing digest comparable across exports with different ledger metadata.
+  const ledger = generations.some(generation => generation !== null)
+    ? {holdoutLedgerSha256: createHash("sha256").update(JSON.stringify([
+        "holdout-ledger-v1", holdoutInputsSha256, generations
+      ])).digest("hex")}
+    : {};
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
     slotsOpenedAfterTraining: afterTraining.map(i => holdout.receipts[i].id),
@@ -345,7 +353,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
       recordedDelayMs: afterTraining.length ? sumPairedDeltas(recordedReportingTerms) : null},
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
     trainingInputsSha256,
-    holdoutInputsSha256: inputsSha256(holdout.receipts, true),
+    holdoutInputsSha256, ...ledger,
     trainingCases, trainingOrderEvidence, worstTrainingOmission, holdoutCases: comparison.cases,
     ...(excludingProvenOverlap ? {startedBeforeTrainingCompletion, excludingProvenOverlap} : {}),
     ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),
