@@ -574,7 +574,7 @@ test("rounded guest startup bounds which missing boot timings could change failu
   });
 });
 
-function fixtureReview(row, bootCapability, bootAllowed = true, costUsd = 0, model = "deterministic") {
+function fixtureReview(row, bootCapability, bootAllowed = true, costUsd = 0, model = "deterministic", latencies = {}) {
   const log = new ReceiptLog();
   for (const step of row.evidence.order) {
     const input = {capability: step === "boot" ? bootCapability : "release.archive",
@@ -582,7 +582,7 @@ function fixtureReview(row, bootCapability, bootAllowed = true, costUsd = 0, mod
       requestedMicros: 0, budgetMicros: 0, confidence: 1, minConfidence: 1, stopped: false};
     const allowed = step !== "boot" || bootAllowed;
     log.append({runId: row.id, step, agent: "rGi", model, costUsd,
-      latencyMs: 1, input, output: {allowed, reason: allowed ? "allowed" : "capability_denied"}, verdict: "pass"});
+      latencyMs: latencies[step] ?? 1, input, output: {allowed, reason: allowed ? "allowed" : "capability_denied"}, verdict: "pass"});
   }
   return {version: 1, policyDigest: "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
     planHash: createHash("sha256").update(JSON.stringify(row.evidence.order)).digest("hex"),
@@ -1869,4 +1869,20 @@ test("archive byte counts must agree with the fixture before numeric rounding", 
     assert.throws(() => score(token), /Fractional archive byte count/);
   for (const token of ["4459466", "4459466.00", "4.459466e6", "445946600e-2"])
     assert.deepEqual(score(token), replay({schema: 1, receipts: [row]}));
+});
+
+test("a rounded review total cannot substitute for the frozen timing inputs", () => {
+  const train = receipt("archive", true, true);
+  const training = [{schema: 1, receipts: [train]}];
+  const later = [{schema: 1, receipts: [{...receipt("archive", true, true), id: "audit-2"}]}];
+  const reviewed = (archive, boot) =>
+    fixtureReview(train, "release.boot", true, 0, "deterministic", {archive, boot});
+  train.evidence.review = reviewed(0.1, 0.2);
+  const original = freezeFixedOrder(training);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout])
+    assert.equal(score(training, later, original).holdoutCases, 1);
+
+  train.evidence.review = reviewed(0.1 + 0.2, 0);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout])
+    assert.throws(() => score(training, later, original), /expected freeze/);
 });
