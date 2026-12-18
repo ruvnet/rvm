@@ -807,7 +807,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     for (const path of paths) {
       const bytes = readFileSync(path);
       hashes.push(createHash("sha256").update(bytes).digest("hex"));
-      yield parseReplaySource(bytes);
+      let snapshot;
+      try {
+        snapshot = parseReplaySource(bytes);
+      } catch (cause) {
+        const invalidUtf8 = cause.code === "ERR_ENCODING_INVALID_ENCODED_DATA";
+        if (!invalidUtf8 && !(cause instanceof SyntaxError)) throw cause;
+        const error = Error("Unreadable replay checkpoint");
+        error.invalidInput = {error: invalidUtf8 ? "invalid-utf8" : "invalid-json",
+          inputIndex: hashes.length - 1, inputSha256: hashes.at(-1)};
+        throw error;
+      }
+      yield snapshot;
     }
   }
   const provenance = () => paths.length === 1 ? {inputSha256: hashes[0]} : {inputSha256s: hashes};
@@ -821,7 +832,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       result = paths.length === 1 ? replay(snapshots().next().value) : replayHistory(snapshots());
     console.log(JSON.stringify({...result, ...provenance()}));
   } catch (error) {
-    if (error.incompleteWindow) {
+    if (error.invalidInput) {
+      console.error(JSON.stringify(error.invalidInput));
+    } else if (error.incompleteWindow) {
       console.error(JSON.stringify({error: "missing-audit-slots", ...error.incompleteWindow, ...provenance()}));
     } else if (error.timingInterval) {
       console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, ...provenance()}));

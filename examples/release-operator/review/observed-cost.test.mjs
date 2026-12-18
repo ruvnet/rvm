@@ -1020,11 +1020,18 @@ test("embedded timing replay checks the encoding of every checkpoint before scor
   const control = invoke(valid);
   assert.equal(control.status, 0);
   assert.equal(JSON.parse(control.stdout).observedDelayMs, 13.25);
-  for (const inputs of [[invalid], [valid, invalid]]) {
-    const result = invoke(...inputs);
-    assert.equal(result.status, 1);
-    assert.equal(result.stdout, "");
-    assert.match(result.stderr, /ERR_ENCODING_INVALID_ENCODED_DATA/);
+  const malformed = join(dir, "malformed.json");
+  const fragment = Buffer.from("private fixture fragment\n");
+  writeFileSync(malformed, fragment);
+  for (const [path, raw, error] of [[invalid, bytes, "invalid-utf8"], [malformed, fragment, "invalid-json"]]) {
+    for (const inputs of [[path], [valid, path, join(dir, "unread")]]) {
+      const result = invoke(...inputs);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      assert.deepEqual(JSON.parse(result.stderr), {
+        error, inputIndex: inputs.indexOf(path), inputSha256: createHash("sha256").update(raw).digest("hex")
+      });
+    }
   }
 });
 
