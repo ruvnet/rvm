@@ -166,6 +166,11 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   // discard the fractional milliseconds in measured durations.
   const trainingEndSlot = Number(frozen.trainingEnd.slice(6));
   const originMs = trainingEndSlot * 21600000;
+  // A slot opening after every recorded completion proves temporal separation.
+  // A missing completion has no upper bound; order alone cannot prove it.
+  const finalCompletionSlot = trainingReceipts.every(row => row.verifiedAt)
+    ? Math.max(...trainingReceipts.map(row => Math.floor(Date.parse(row.verifiedAt) / 21600000)))
+    : Infinity;
   const trainingTimestamps = trainingReceipts.filter(row => row.verifiedAt)
     .map(row => Date.parse(row.verifiedAt) - originMs);
   const lastRecordedTrainingMs = Math.max(...trainingTimestamps);
@@ -325,6 +330,8 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     ? sumPairedDeltas(savings.flat()) / reorderedCases : null;
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
+    slotsOpenedAfterTraining: holdout.receipts.filter(row => Number(row.id.slice(6)) > finalCompletionSlot)
+      .map(row => row.id),
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
     trainingInputsSha256,
     holdoutInputsSha256: inputsSha256(holdout.receipts, true),

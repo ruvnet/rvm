@@ -74,7 +74,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   const compare = () => fixedOrderHoldout([early, early], [late]);
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
-    reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
+    slotsOpenedAfterTraining: [], reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
     oppositeTimingPredictions: [], worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
     bothFailed: { cases: 0, savedVsV1OrderMs: null, netExtraMs: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [], regressionsVsV1Order: [] },
@@ -883,5 +883,30 @@ test("joint failure timing totals agree with the full holdout when every case is
     assert.equal(report.bothFailed.selectedDelayMs, report.selectedDelayMs);
     assert.equal(report.bothFailed.recordedDelayMs, 22);
     assert.equal(report.bothFailed.recordedDelayMs, report.recordedDelayMs);
+  }
+});
+
+test("holdout slots prove separation only after every recorded training completion", () => {
+  const training = fixture("archive", true, false);
+  const early = training.receipts[0];
+  const second = {...structuredClone(early), id: "audit-2"};
+  training.receipts.push(second);
+  const boundary = 3 * 21600000;
+  early.verifiedAt = new Date(boundary).toISOString();
+  second.verifiedAt = new Date(boundary - 1).toISOString();
+  const later = fixture("boot", false, true);
+  later.receipts[0].id = "audit-3";
+  later.receipts[0].verifiedAt = new Date(boundary + 100).toISOString();
+  later.receipts.push({...structuredClone(later.receipts[0]), id: "audit-4",
+    verifiedAt: new Date(4 * 21600000 + 100).toISOString()});
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const assess = () => score([training], [later], freezeFixedOrder([training])).slotsOpenedAfterTraining;
+    assert.deepEqual(assess(), ["audit-4"]);
+    early.verifiedAt = new Date(boundary - 1).toISOString();
+    assert.deepEqual(assess(), ["audit-3", "audit-4"]);
+    delete second.verifiedAt;
+    assert.deepEqual(assess(), []);
+    second.verifiedAt = early.verifiedAt;
+    early.verifiedAt = new Date(boundary).toISOString();
   }
 });
