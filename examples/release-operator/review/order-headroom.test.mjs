@@ -75,6 +75,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
     afterTrainingSavings: {recordedDelayMs: null, cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
+    afterTrainingJointFailureSavings: {cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
     slotsOpenedAfterTraining: [], reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
     oppositeTimingPredictions: [], worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
@@ -956,5 +957,26 @@ test("post-training savings use only the recorded reporting delay of the same ca
       row.evidence.archive.elapsedMs = 12;
       row.evidence.boot.elapsedMs = 3;
     }
+  }
+});
+
+test("post-training joint failure losses remain visible when both pooled comparisons improve", () => {
+  const training = fixture("boot", false, false);
+  const train = training.receipts[0];
+  train.evidence.archive.elapsedMs = 1;
+  train.evidence.boot.elapsedMs = 20;
+  train.verifiedAt = new Date(2 * 21600000).toISOString();
+  const uncertain = {...structuredClone(train), id: "audit-2",
+    verifiedAt: new Date(2 * 21600000 + 100).toISOString()};
+  const joint = {...fixture("boot", false, false).receipts[0], id: "audit-3"};
+  const single = {...fixture("boot", false, true).receipts[0], id: "audit-4"};
+  single.evidence.boot.elapsedMs = 20;
+  const holdout = {schema: 1, receipts: [uncertain, joint, single]};
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = score([training], [holdout, holdout], freezeFixedOrder([training]));
+    assert.equal(report.afterTrainingSavings.savedVsRecordedMs, 11);
+    assert.equal(report.bothFailed.savedVsV1OrderMs, 10);
+    assert.deepEqual(report.afterTrainingJointFailureSavings,
+      {cases: 1, savedVsRecordedMs: -9, savedVsV1OrderMs: -9});
   }
 });
