@@ -514,6 +514,14 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    const startupMs = receipts.map(row => row.evidence.boot)
+      .filter(boot => boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
+      .map(boot => boot.bootMs).sort((a, b) => a - b);
+    const count = startupMs.length;
+    error.guestStartupWithoutFullBoot = {
+      cases: count,
+      medianMs: count ? (startupMs[Math.floor((count - 1) / 2)] + startupMs[Math.floor(count / 2)]) / 2 : null
+    };
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
       bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
@@ -865,6 +873,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationGainLowerFraction: error.retainedFixedDurationGainLowerFraction,
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
+        guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,
         v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));

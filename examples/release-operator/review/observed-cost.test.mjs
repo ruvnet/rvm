@@ -1964,3 +1964,27 @@ test("field replay preserves the integer identity of the submitted candidate", (
   assert.throws(() => score("1.00000000000000001"), /Fractional field candidate/);
   assert.throws(() => score("1e-400"), /Fractional field candidate/);
 });
+
+test("guest startup observations remain descriptive when full boot timing is missing", () => {
+  const rows = [4, 0, 8, 2].map((bootMs, index) => {
+    const row = {...receipt("archive", true, true), id: "audit-" + (index + 1)};
+    delete row.evidence.boot.elapsedMs;
+    row.evidence.boot.bootMs = bootMs;
+    return row;
+  });
+  const assess = expected => {
+    const snapshot = {schema: 1, receipts: rows};
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.coverage.complete, 0);
+      assert.equal(error.timedObservedDelayMs, null);
+      assert.deepEqual(error.guestStartupWithoutFullBoot, expected);
+      return true;
+    });
+  };
+  assess({cases: 4, medianMs: 3});
+  rows[0].evidence.boot.elapsedMs = 5;
+  delete rows[0].evidence.archive.elapsedMs;
+  assess({cases: 3, medianMs: 2});
+  for (const row of rows) delete row.evidence.boot.bootMs;
+  assess({cases: 0, medianMs: null});
+});
