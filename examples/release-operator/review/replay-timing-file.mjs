@@ -22,6 +22,10 @@ function parseBoundSource(bytes, input, source) {
       error.invalidUtf8 = {input, ...source};
       throw error;
     }
+    if (error.code === "ERR_REPLAY_DUPLICATE_MEMBER") {
+      error.duplicateMember = {input, ...source};
+      throw error;
+    }
     if (!(error instanceof SyntaxError)) throw error;
     const invalid = new SyntaxError("Invalid JSON in replay input");
     invalid.invalidJson = {input, ...source};
@@ -216,6 +220,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (error.invalidUtf8) {
       console.error(JSON.stringify({error: "invalid-utf8", ...error.invalidUtf8}));
+    } else if (error.duplicateMember) {
+      console.error(JSON.stringify({error: "duplicate-json-member", ...error.duplicateMember}));
     } else if (error.invalidJson) {
       console.error(JSON.stringify({error: "invalid-json", ...error.invalidJson}));
     } else if (error.incompleteWindow) {

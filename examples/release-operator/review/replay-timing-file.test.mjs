@@ -618,7 +618,7 @@ test("timing joins validate the original guest startup token before pooling", ()
   }
 });
 
-test("malformed JSON or UTF-8 identifies the offending source without printing its bytes", t => {
+test("malformed JSON, duplicate members and invalid UTF-8 identify the source without printing its bytes", t => {
   const dir = mkdtempSync(join(tmpdir(), "replay-json-"));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const prior = join(dir, "checkpoint.json"), sidecar = join(dir, "timings.json");
@@ -626,6 +626,7 @@ test("malformed JSON or UTF-8 identifies the offending source without printing i
   const sha = bytes => createHash("sha256").update(bytes).digest("hex");
   const failures = [
     {category: "invalid-json", bytes: Buffer.from("untrusted source fragment\n")},
+    {category: "duplicate-json-member", bytes: Buffer.from('{"elapsedMs":3,"elapsedMs":9}')},
     {category: "invalid-utf8", bytes: Buffer.from([0x22, 0xff, 0x22])}
   ];
   for (const {category, bytes} of failures) {

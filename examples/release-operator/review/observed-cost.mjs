@@ -58,7 +58,11 @@ export function parseReplaySource(bytes) {
     else if (colon) {
       const name = JSON.parse(quoted);
       const members = objects.at(-1);
-      if (members.has(name)) throw Error("Duplicate JSON member in replay source");
+      if (members.has(name)) {
+        const error = new SyntaxError("Duplicate JSON member in replay source");
+        error.code = "ERR_REPLAY_DUPLICATE_MEMBER";
+        throw error;
+      }
       members.add(name);
     }
   }
