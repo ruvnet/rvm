@@ -1953,3 +1953,14 @@ test("sparse ledger generations place intervening outcomes inside a candidate wi
   tail.generation = 70;
   assert.equal(evaluate().cases, 1);
 });
+
+test("field replay preserves the integer identity of the submitted candidate", () => {
+  const row = receipt("archive", true, true);
+  row.evidence.delivery = {status: "canary", digest: "ab".repeat(32), candidate: 1};
+  row.evidence.review = fixtureReview(row, "release.boot");
+  const bytes = JSON.stringify({schema: 1, receipts: [row]});
+  const score = literal => replay(parseReplaySource(bytes.replace('"candidate":1', '"candidate":' + literal)));
+  assert.equal(score("10e-1").cases, 1);
+  assert.throws(() => score("1.00000000000000001"), /Fractional field candidate/);
+  assert.throws(() => score("1e-400"), /Fractional field candidate/);
+});

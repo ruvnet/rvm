@@ -12,6 +12,7 @@ const utf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
 
 const integerEvidence = new Map([
   ["generation", "checkpoint generation"], ["lastSlot", "checkpoint slot"],
+  ["candidate", "field candidate"],
   ["bytes", "archive byte count"], ["bootMs", "guest startup time"]
 ]);
 
@@ -30,7 +31,7 @@ export function parseReplaySource(bytes) {
     if (value === 0 && /^[^eE]*[1-9]/.test(context.source)) {
       if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key))
         throw Error("Full check duration underflow");
-      if (key === "generation" || key === "lastSlot")
+      if (key === "generation" || key === "lastSlot" || key === "candidate")
         throw Error("Fractional " + integerEvidence.get(key));
       if (key === "bootMs" || key === "latencyMs")
         throw Error("Diagnostic evidence timing underflow");
