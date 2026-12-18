@@ -10,6 +10,11 @@ import { isDeepStrictEqual } from "node:util";
 
 const utf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
 
+const integerEvidence = new Map([
+  ["generation", "checkpoint generation"], ["lastSlot", "checkpoint slot"],
+  ["bytes", "archive byte count"], ["bootMs", "guest startup time"]
+]);
+
 export function parseReplaySource(bytes) {
   const source = typeof bytes === "string" ? bytes : utf8.decode(bytes);
   const parsed = JSON.parse(source, (key, value, context) => {
@@ -17,19 +22,20 @@ export function parseReplaySource(bytes) {
     if (value === 0 && /^[^eE]*[1-9]/.test(context.source)) {
       if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key))
         throw Error("Full check duration underflow");
+      if (key === "generation" || key === "lastSlot")
+        throw Error("Fractional " + integerEvidence.get(key));
       if (key === "bootMs" || key === "latencyMs")
         throw Error("Diagnostic evidence timing underflow");
       if (["actualMoneyMovedCents", "simulatedNetCents", "simulatedCostCents", "costUsd"].includes(key))
         throw Error("Audit cost underflow");
     }
-    // Archive byte counts and guest startup milliseconds are integers. Fractional JSON
-    // literals can round to a nonzero integer before the replay validates it.
-    if ((key === "bootMs" || key === "bytes") && value !== 0 && Number.isSafeInteger(value)) {
+    // Fractional source literals can round to a valid integer in binary64.
+    if (integerEvidence.has(key) && value !== 0 && Number.isSafeInteger(value)) {
       const [mantissa, exponent = "0"] = context.source.toLowerCase().split("e");
       const fractionDigits = mantissa.split(".")[1]?.length ?? 0;
       const trailingZeros = mantissa.replace(".", "").match(/0*$/)[0].length;
       if (Number(exponent) + trailingZeros < fractionDigits)
-        throw Error(key === "bytes" ? "Fractional archive byte count" : "Fractional guest startup time");
+        throw Error("Fractional " + integerEvidence.get(key));
     }
     return value;
   });

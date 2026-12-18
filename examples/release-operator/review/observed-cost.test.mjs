@@ -1886,3 +1886,17 @@ test("a rounded review total cannot substitute for the frozen timing inputs", ()
   for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout])
     assert.throws(() => score(training, later, original), /expected freeze/);
 });
+
+test("replay preserves exact checkpoint generation and slot claims", () => {
+  const checkpoint = JSON.stringify({schema: 1, generation: 1, lastSlot: 1,
+    receipts: [receipt("archive", true, true)]});
+  for (const field of ["generation", "lastSlot"]) {
+    const score = token => replay(parseReplaySource(checkpoint.replace(
+      '"' + field + '":1', '"' + field + '":' + token)));
+    for (const token of ["1.0000000000000001", "99999999999999999e-17"])
+      assert.throws(() => score(token), /Fractional checkpoint/);
+    for (const token of ["1", "1.00", "100e-2"])
+      assert.deepEqual(score(token), score("1"));
+    assert.throws(() => parseReplaySource('{"' + field + '":1e-400}'), /Fractional checkpoint/);
+  }
+});
