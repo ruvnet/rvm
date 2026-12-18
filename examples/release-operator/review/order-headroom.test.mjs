@@ -77,7 +77,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
     reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
     oppositeTimingPredictions: [], worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
-    bothFailed: { cases: 0, savedVsV1OrderMs: null, netExtraMs: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] },
+    bothFailed: { cases: 0, savedVsV1OrderMs: null, netExtraMs: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [], regressionsVsV1Order: [] },
     trainingEnd: "audit-1", holdoutStart: "audit-10", trainingCases: 1, holdoutCases: 1,
     trainingOrderEvidence: {archiveFaster: 1, bootFaster: 0, tied: 0}, worstTrainingOmission: null,
     missingHoldoutSlotRanges: [{first: 2, last: 9}],
@@ -159,7 +159,7 @@ test("an overall improvement can conceal slower reporting when both checks fail"
     assert.ok(single.recordedDelayMs - single.selectedDelayMs >= score.worstLeaveOneOut.remainingSavedMs);
   }
   assert.equal(score.selectedDelayMs, 24);
-  assert.deepEqual(score.bothFailed, {cases: 1, savedVsV1OrderMs: 0, netExtraMs: 9, selectedDelayMs: 12, recordedDelayMs: 3, regressedReceiptIds: ["audit-2"]});
+  assert.deepEqual(score.bothFailed, {cases: 1, savedVsV1OrderMs: 0, netExtraMs: 9, selectedDelayMs: 12, recordedDelayMs: 3, regressedReceiptIds: ["audit-2"], regressionsVsV1Order: []});
   assert.deepEqual(score.regressions, {cases: 1, totalExtraMs: 9, worstExtraMs: 9, worstReceipt: "audit-2"});
 });
 
@@ -847,5 +847,22 @@ test("a holdout first result at the exact training boundary cannot be scored", (
     assert.throws(() => score([training], [later], frozen), /first diagnostic/);
     row.evidence.archive.elapsedMs = 2 - 2 * residual;
     assert.equal(score([training], [later], frozen).holdoutCases, 1);
+  }
+});
+
+test("a net gain across joint failures preserves individual losses against the v1 order", () => {
+  const training = fixture("archive", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 2;
+  const loss = fixture("archive", false, false).receipts[0];
+  loss.id = "audit-2";
+  const gain = fixture("archive", false, false).receipts[0];
+  gain.id = "audit-3";
+  gain.evidence.boot.elapsedMs = 30;
+  const holdout = {schema: 1, receipts: [loss, gain]};
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = score([training], [holdout, holdout], freezeFixedOrder([training]));
+    assert.equal(report.bothFailed.savedVsV1OrderMs, 9);
+    assert.deepEqual(report.bothFailed.regressedReceiptIds, []);
+    assert.deepEqual(report.bothFailed.regressionsVsV1Order, [{id: "audit-2", extraMs: 9}]);
   }
 });

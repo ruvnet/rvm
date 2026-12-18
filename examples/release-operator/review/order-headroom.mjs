@@ -230,7 +230,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   // When both checks fail, the first completed check determines reporting delay.
   const jointFailureDeltas = [];
   const jointFailureV1Savings = [];
-  const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [] };
+  const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [], regressionsVsV1Order: [] };
   let reorderedCases = 0;
   let selectedV1ModeledDelayMs = 0;
   const savings = [];
@@ -280,6 +280,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     }
     if (evidence.archive.ok || evidence.boot.ok) continue;
     jointFailureV1Savings.push(...terms);
+    if (savedMs < 0) bothFailed.regressionsVsV1Order.push({id, extraMs: -savedMs});
     jointFailureDeltas.push(-paired[0], -paired[1]);
     if (extra > 0) bothFailed.regressedReceiptIds.push(id);
     bothFailed.cases++;
