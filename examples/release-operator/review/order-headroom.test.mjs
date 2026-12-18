@@ -866,3 +866,22 @@ test("a net gain across joint failures preserves individual losses against the v
     assert.deepEqual(report.bothFailed.regressionsVsV1Order, [{id: "audit-2", extraMs: 9}]);
   }
 });
+
+test("joint failure timing totals agree with the full holdout when every case is a joint failure", () => {
+  const training = fixture("archive", false, true);
+  const holdout = {schema: 1, receipts: Array.from({length: 10}, (_, index) => {
+    const row = fixture("boot", false, false).receipts[0];
+    row.id = "audit-" + (index + 2);
+    row.evidence.archive.elapsedMs = 1.1;
+    row.evidence.boot.elapsedMs = 2.2;
+    return row;
+  })};
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = score([training], [holdout, holdout], freezeFixedOrder([training]));
+    assert.equal(report.bothFailed.cases, 10);
+    assert.equal(report.bothFailed.selectedDelayMs, 11);
+    assert.equal(report.bothFailed.selectedDelayMs, report.selectedDelayMs);
+    assert.equal(report.bothFailed.recordedDelayMs, 22);
+    assert.equal(report.bothFailed.recordedDelayMs, report.recordedDelayMs);
+  }
+});

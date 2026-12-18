@@ -228,6 +228,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   const missingHoldoutSlotRanges = holdout.score.missingSlotRanges ?? [];
   const comparison = summarize(holdout);
   // When both checks fail, the first completed check determines reporting delay.
+  const jointFailureSelectedDurations = [], jointFailureRecordedDurations = [];
   const jointFailureDeltas = [];
   const jointFailureV1Savings = [];
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [], regressionsVsV1Order: [] };
@@ -284,9 +285,11 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     jointFailureDeltas.push(-paired[0], -paired[1]);
     if (extra > 0) bothFailed.regressedReceiptIds.push(id);
     bothFailed.cases++;
-    bothFailed.selectedDelayMs += evidence[first].elapsedMs;
-    bothFailed.recordedDelayMs += evidence[evidence.order[0]].elapsedMs;
+    jointFailureSelectedDurations.push(evidence[first].elapsedMs);
+    jointFailureRecordedDurations.push(evidence[recordedFirst].elapsedMs);
   }
+  bothFailed.selectedDelayMs = sumPairedDeltas(jointFailureSelectedDurations);
+  bothFailed.recordedDelayMs = sumPairedDeltas(jointFailureRecordedDurations);
   bothFailed.savedVsV1OrderMs = bothFailed.cases ? sumPairedDeltas(jointFailureV1Savings) : null;
   regressions.totalExtraMs = sumPairedDeltas(regressionDeltas);
   bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
