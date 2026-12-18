@@ -164,15 +164,24 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   // discard the fractional milliseconds in measured durations.
   const trainingEndSlot = Number(frozen.trainingEnd.slice(6));
   const originMs = trainingEndSlot * 21600000;
-  const completionTimes = trainingReceipts.map(row => {
-    // Both probes run after slot opening. Their elapsed times can place completion
-    // later than the millisecond recorded in verifiedAt.
-    const slotStart = (Number(row.id.slice(6)) - trainingEndSlot) * 21600000;
-    const {archive, boot} = row.evidence;
-    const earliestFinish = slotStart + reviewDurationMs(row.evidence) + archive.elapsedMs + boot.elapsedMs;
-    return row.verifiedAt ? Math.max(earliestFinish, Date.parse(row.verifiedAt) - originMs) : earliestFinish;
-  });
-  const latestTrainingCompletion = Math.max(...completionTimes);
+  const trainingTimestamps = trainingReceipts.filter(row => row.verifiedAt)
+    .map(row => Date.parse(row.verifiedAt) - originMs);
+  const lastRecordedTrainingMs = Math.max(...trainingTimestamps);
+  const latestInterval = trainingReceipts.map(({id, evidence}) => ({
+    slotStart: (Number(id.slice(6)) - trainingEndSlot) * 21600000,
+    durations: [evidence.archive.elapsedMs, evidence.boot.elapsedMs,
+      ...(evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [])]
+  })).reduce((latest, row) =>
+    sumPairedDeltas([row.slotStart - latest.slotStart, ...row.durations,
+      ...latest.durations.map(ms => -ms)]) > 0 ? row : latest);
+  const trainingTerms = latestInterval.durations.map(ms => -ms);
+  // Compare signed terms before rounding so the exclusive millisecond boundary
+  // is identical for admission and for reporting overlap.
+  function atOrBeforeTraining(end, terms) {
+    return (Number.isFinite(lastRecordedTrainingMs) &&
+      sumPairedDeltas([end - lastRecordedTrainingMs, ...terms]) <= 0) ||
+      sumPairedDeltas([end - latestInterval.slotStart, ...terms, ...trainingTerms]) <= 0;
+  }
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
   const first = selected === "archiveFirst" ? "archive" : "boot";
   const alternate = first === "archive" ? "boot" : "archive";
@@ -206,14 +215,14 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
       ? Date.parse(row.verifiedAt) - originMs
       : (Number(row.id.slice(6)) - trainingEndSlot) * 21600000;
     for (const row of receipts) {
-      const gapMs = earliestCompletion(row) - latestTrainingCompletion;
-      if (gapMs <= 0)
+      const end = earliestCompletion(row);
+      if (atOrBeforeTraining(end, []))
         throw Error("Holdout completion must follow all recorded training completions");
       // Sequential checks: the first result existed before the second check ran.
       // Allow the full 1 ms omitted by the holdout's ISO timestamp.
       const secondLower = row.evidence.order[1] === "boot"
         ? bootDurationLowerMs(row.evidence.boot) : (row.evidence.archive.elapsedMs ?? 0);
-      if (row.verifiedAt && secondLower >= gapMs + 1)
+      if (row.verifiedAt && atOrBeforeTraining(end, [1, -secondLower]))
         throw Error("Holdout first diagnostic completed before the training cutoff");
     }
   }, trainingCases, trainingEndSlot, generationById);
@@ -234,31 +243,14 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   const regressionDeltas = [];
   let worstRegressionTerms = [0, 0];
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
-  const trainingTimestamps = trainingReceipts.filter(row => row.verifiedAt)
-    .map(row => Date.parse(row.verifiedAt));
-  const lastRecordedTrainingMs = Math.max(...trainingTimestamps);
-  const latestInterval = trainingReceipts.map(({id, evidence}) => ({
-    slotStart: Number(id.slice(6)) * 21600000,
-    durations: [evidence.archive.elapsedMs, evidence.boot.elapsedMs,
-      ...(evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [])]
-  })).reduce((latest, row) =>
-    sumPairedDeltas([row.slotStart - latest.slotStart, ...row.durations,
-      ...latest.durations.map(ms => -ms)]) > 0 ? row : latest);
-  const trainingTerms = latestInterval.durations.map(ms => -ms);
   const startedBeforeTrainingCompletion = [];
   for (const { id, evidence, verifiedAt } of holdout.receipts) {
     // The first result may arrive after training even though its check began
     // earlier. Only report overlap proved by the two full sequential timings
     // and the exclusive upper edge of the receipt's completion millisecond.
     if (verifiedAt) {
-      const end = Date.parse(verifiedAt);
-      const holdoutTerms = [1, -evidence.archive.elapsedMs, -evidence.boot.elapsedMs];
-      const beforeTimestamp = Number.isFinite(lastRecordedTrainingMs) &&
-        sumPairedDeltas([end - lastRecordedTrainingMs, ...holdoutTerms]) <= 0;
-      // Even without a timestamp, training could not finish before its slot
-      // opened and its sequential review and diagnostic durations had elapsed.
-      if (beforeTimestamp ||
-          sumPairedDeltas([end - latestInterval.slotStart, ...holdoutTerms, ...trainingTerms]) <= 0)
+      const end = Date.parse(verifiedAt) - originMs;
+      if (atOrBeforeTraining(end, [1, -evidence.archive.elapsedMs, -evidence.boot.elapsedMs]))
         startedBeforeTrainingCompletion.push(id);
     }
     const selectedV1 = v1ReportingDelayMs(evidence, first);
