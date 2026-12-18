@@ -243,12 +243,12 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
   const startedBeforeTrainingCompletion = [];
   for (const { id, evidence, verifiedAt } of holdout.receipts) {
-    // The first result may arrive after training even though its check began
-    // earlier. Only report overlap proved by the two full sequential timings
-    // and the exclusive upper edge of the receipt's completion millisecond.
+    // Plan review precedes both probes. Bound the start of the whole audit
+    // using its sequential timings and the exclusive completion boundary.
     if (verifiedAt) {
       const end = Date.parse(verifiedAt) - originMs;
-      if (atOrBeforeTraining(end, [1, -evidence.archive.elapsedMs, -evidence.boot.elapsedMs]))
+      const reviewTerms = evidence.review?.version === 1 ? evidence.review.steps.map(step => -step.latencyMs) : [];
+      if (atOrBeforeTraining(end, [1, -evidence.archive.elapsedMs, -evidence.boot.elapsedMs, ...reviewTerms]))
         startedBeforeTrainingCompletion.push(id);
     }
     const selectedV1 = v1ReportingDelayMs(evidence, first);
@@ -320,7 +320,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
     trainingInputsSha256,
-    holdoutInputsSha256: inputsSha256(holdout.receipts),
+    holdoutInputsSha256: inputsSha256(holdout.receipts, true),
     trainingCases, trainingOrderEvidence, worstTrainingOmission, holdoutCases: comparison.cases,
     ...(excludingProvenOverlap ? {startedBeforeTrainingCompletion, excludingProvenOverlap} : {}),
     ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),

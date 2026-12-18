@@ -1907,3 +1907,25 @@ test("replay preserves exact checkpoint generation and slot claims", () => {
     assert.throws(() => parseReplaySource('{"' + field + '":1e-400}'), /Fractional checkpoint/);
   }
 });
+
+test("holdout sensitivity includes sequential plan review before the first probe", () => {
+  const train = receipt("archive", true, true);
+  const cutoff = 2 * 21600000 + 1000;
+  train.verifiedAt = new Date(cutoff).toISOString();
+  const training = [{schema: 1, receipts: [train]}];
+  const frozen = freezeFixedOrder(training);
+  const row = {...receipt("archive", true, true), id: "audit-2"};
+  row.verifiedAt = new Date(cutoff + 5).toISOString();
+  row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 1;
+  const holdout = [{schema: 1, receipts: [row]}];
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    row.evidence.review = fixtureReview(row, "release.boot", true, 0, "deterministic", {archive: 2, boot: 2});
+    const overlap = score(training, holdout, frozen);
+    assert.deepEqual(overlap.startedBeforeTrainingCompletion, [row.id]);
+    assert.equal(overlap.excludingProvenOverlap.cases, 0);
+    row.evidence.review = fixtureReview(row, "release.boot", true, 0, "deterministic", {archive: 2, boot: 1.75});
+    const uncertain = score(training, holdout, frozen);
+    assert.equal(uncertain.startedBeforeTrainingCompletion, undefined);
+    assert.notEqual(uncertain.holdoutInputsSha256, overlap.holdoutInputsSha256);
+  }
+});
