@@ -195,8 +195,12 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
       const previousCount = generation === undefined ? width : Math.min(width, generation - 1);
       // One commit per slot bounds the age of sparse observations even across a gap.
       const start = Math.max(0, index - previousCount);
-      const known = receipts.slice(start, index).filter((row, offset) =>
-        index - (start + offset) < consecutive || slot - Number(row.id.slice(6)) <= width);
+      const recent = receipts.slice(start, index);
+      // If an older observation is in the window, every intervening receipt is too.
+      const firstKnown = recent.findIndex((row, offset) =>
+        index - (start + offset) < consecutive || slot - Number(row.id.slice(6)) <= width ||
+        generation - generationById?.get(row.id) <= width);
+      const known = firstKnown < 0 ? [] : recent.slice(firstKnown);
       const unknown = previousCount - known.length;
       const prior = fieldPriors[Math.floor(candidate / 5)];
       let archive = prior + Math.min(23, width - previousCount);

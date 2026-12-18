@@ -1933,3 +1933,23 @@ test("holdout sensitivity includes sequential plan review before the first probe
     assert.notEqual(uncertain.holdoutInputsSha256, overlap.holdoutInputsSha256);
   }
 });
+
+test("sparse ledger generations place intervening outcomes inside a candidate window", () => {
+  const row = (slot, archiveOK) => ({...receipt("archive", archiveOK, true), id: "audit-" + slot});
+  const early = {schema: 1, generation: 1, lastSlot: 10, receipts: [row(10, false)]};
+  const middle = {schema: 1, receipts: [row(50, true)]};
+  const tail = {schema: 1, generation: 68, lastSlot: 163,
+    receipts: Array.from({length: 64}, (_, i) => row(100 + i, true))};
+  const field = tail.receipts[0];
+  field.evidence.delivery = {status: "canary", candidate: 1, digest: "ab".repeat(32)};
+  field.evidence.review = fixtureReview(field, "release.boot");
+  const evaluate = () => replayWindow([tail, middle, early], 100, 100);
+  // The field receipt is generation 5. The intervening archive pass rules out four failures.
+  assert.throws(evaluate, /order contradicts.*history/);
+  middle.receipts[0].evidence.archive.ok = false;
+  assert.equal(evaluate().cases, 1);
+  // At generation 7 both known observations could precede the four unseen failures.
+  middle.receipts[0].evidence.archive.ok = true;
+  tail.generation = 70;
+  assert.equal(evaluate().cases, 1);
+});
