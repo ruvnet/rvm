@@ -38,7 +38,19 @@ function summarize({ receipts, score }) {
                                         boot.ok ? Infinity : boot.elapsedMs));
     if (!archive.ok || !boot.ok) failingCases++;
   }
+  // Descriptive only: the cases observed in each order can differ.
+  const measuredByFirstCheck = {};
+  for (const first of ["archive", "boot"]) {
+    const group = receipts.filter(({evidence}) => evidence.order[0] === first);
+    const cases = group.length;
+    measuredByFirstCheck[first] = {
+      cases,
+      archiveMeanMs: cases ? sumPairedDeltas(group.map(row => row.evidence.archive.elapsedMs)) / cases : null,
+      bootMeanMs: cases ? sumPairedDeltas(group.map(row => row.evidence.boot.elapsedMs)) / cases : null
+    };
+  }
   return {
+    measuredByFirstCheck,
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
     totalDiagnosticElapsedMs: sumPairedDeltas(measuredDurations),
     elapsedMsByDiagnostic: {

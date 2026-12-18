@@ -1012,3 +1012,19 @@ test("equal total durations can hide opposite measured costs for archive and boo
     assert.deepEqual(result.elapsedMsByDiagnostic, {archive, boot});
   }
 });
+
+test("pooled timings can conceal differences between recorded orders", () => {
+  const first = fixture("archive", true, true);
+  const second = fixture("boot", true, true);
+  second.receipts[0].id = "audit-2";
+  second.receipts[0].evidence.archive.elapsedMs = 3;
+  second.receipts[0].evidence.boot.elapsedMs = 12;
+  const pooled = orderHeadroomHistory([first, second, first]);
+  assert.deepEqual(pooled.elapsedMsByDiagnostic, {archive: 15, boot: 15});
+  assert.deepEqual(pooled.measuredByFirstCheck, {
+    archive: {cases: 1, archiveMeanMs: 12, bootMeanMs: 3},
+    boot: {cases: 1, archiveMeanMs: 3, bootMeanMs: 12}
+  });
+  assert.deepEqual(orderHeadroom(first).measuredByFirstCheck.boot,
+    {cases: 0, archiveMeanMs: null, bootMeanMs: null});
+});
