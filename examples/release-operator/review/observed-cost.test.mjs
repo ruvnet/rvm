@@ -1858,3 +1858,15 @@ test("guest startup and review timings preserve the distinction between zero and
     assert.equal(parse("2068")[key], 2068);
   }
 });
+
+test("archive byte counts must agree with the fixture before numeric rounding", () => {
+  const row = receipt("archive", true, true);
+  Object.assign(row.evidence.archive, {bytes: 4459466, runtime: "rust-wasmi-wasip1",
+    sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"});
+  const checkpoint = JSON.stringify({schema: 1, receipts: [row]});
+  const score = token => replay(parseReplaySource(checkpoint.replace('"bytes":4459466', '"bytes":' + token)));
+  for (const token of ["4459466.0000000001", "44594659999999999e-10"])
+    assert.throws(() => score(token), /Fractional archive byte count/);
+  for (const token of ["4459466", "4459466.00", "4.459466e6", "445946600e-2"])
+    assert.deepEqual(score(token), replay({schema: 1, receipts: [row]}));
+});
