@@ -51,24 +51,22 @@ function summarize({ receipts, score }) {
   };
 }
 
-// Replay has already validated the versioned, sequential review steps.
-function reviewDurationMs({review}) {
-  if (review?.version !== 1) return 0;
-  return review.steps.reduce((total, step) => total + step.latencyMs, 0);
-}
-
 // Bind the inputs used for scoring in canonical slot order after deduplication.
 function inputsSha256(receipts, bindReviewTime = false) {
-  const hasReviewTime = bindReviewTime && receipts.some(row => reviewDurationMs(row.evidence) > 0);
+  const hasReviewTime = bindReviewTime && receipts.some(({evidence: {review}}) =>
+    review?.version === 1 && review.steps.some(step => step.latencyMs > 0));
   const hasCompletionTimes = receipts.some(row => Object.hasOwn(row, "verifiedAt"));
   const rows = receipts.map(({id, verifiedAt, evidence}) => {
     const {order, archive, boot} = evidence;
     const fields = [id, order[0], archive.ok, archive.elapsedMs, boot.ok, boot.elapsedMs];
     if (hasCompletionTimes || hasReviewTime) fields.push(verifiedAt ?? null);
-    if (hasReviewTime) fields.push(reviewDurationMs(evidence));
+    // Holdout admission uses the individual terms. A rounded total can bind
+    // two distinct training cutoffs to the same freeze.
+    if (hasReviewTime) fields.push(evidence.review?.version === 1
+      ? evidence.review.steps.map(step => step.latencyMs) : []);
     return fields;
   });
-  const version = hasReviewTime ? "fixed-order-inputs-v3" : hasCompletionTimes ? "fixed-order-inputs-v2" : "fixed-order-inputs-v1";
+  const version = hasReviewTime ? "fixed-order-inputs-v4" : hasCompletionTimes ? "fixed-order-inputs-v2" : "fixed-order-inputs-v1";
   return createHash("sha256").update(JSON.stringify([version, rows])).digest("hex");
 }
 
