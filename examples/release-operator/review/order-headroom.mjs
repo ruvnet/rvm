@@ -41,6 +41,10 @@ function summarize({ receipts, score }) {
   return {
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
     totalDiagnosticElapsedMs: sumPairedDeltas(measuredDurations),
+    elapsedMsByDiagnostic: {
+      archive: sumPairedDeltas(receipts.map(row => row.evidence.archive.elapsedMs)),
+      boot: sumPairedDeltas(receipts.map(row => row.evidence.boot.elapsedMs))
+    },
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs: sumPairedDeltas(minimumDurations),
     fixedOrderDelayMs: {archiveFirst: sumPairedDeltas(archiveDurations),
                        bootFirst: sumPairedDeltas(bootDurations)},

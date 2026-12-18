@@ -997,3 +997,18 @@ test("holdout digest binds the ledger generations of scored receipts", () => {
   assert.deepEqual(digests(rollingFixedOrderHoldout), fixed);
   assert.equal(digest(fixedOrderHoldout, holdout), undefined);
 });
+
+test("equal total durations can hide opposite measured costs for archive and boot", () => {
+  for (const [archive, boot] of [[12, 3], [3, 12]]) {
+    const snapshot = fixture("archive", true, true);
+    const {evidence} = snapshot.receipts[0];
+    evidence.archive.elapsedMs = archive;
+    evidence.boot.elapsedMs = boot;
+    const result = orderHeadroomHistory([snapshot, snapshot]);
+    assert.equal(result.cases, 1);
+    assert.equal(result.totalDiagnosticElapsedMs, 15);
+    assert.equal(result.observedDelayMs, 15);
+    assert.equal(result.v1ModeledDelayMs, 29);
+    assert.deepEqual(result.elapsedMsByDiagnostic, {archive, boot});
+  }
+});
