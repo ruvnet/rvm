@@ -645,3 +645,19 @@ test("malformed JSON or UTF-8 identifies the offending source without printing i
     }
   }
 });
+
+test("full diagnostic duration limit applies to the original decimal measurement", () => {
+  const receipt = {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true}}};
+  const checkpoint = JSON.stringify({schema: 1, receipts: [receipt]});
+  const checkpointSha256 = createHash("sha256").update(checkpoint).digest("hex");
+  function replayDecimal(literal) {
+    const source = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256,
+      rows: [{id: receipt.id, archiveElapsedMs: "decimal", bootElapsedMs: 1}]});
+    return replayTimingFile(checkpoint, source.replace('"decimal"', literal));
+  }
+  for (const literal of ["86400000.000000001", "0.86400000000000001e8"])
+    assert.throws(() => replayDecimal(literal), /Invalid full check duration/);
+  for (const literal of ["86399999.999999999", "0.8640000000e8"])
+    assert.equal(replayDecimal(literal).cases, 1);
+});

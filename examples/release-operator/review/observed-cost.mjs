@@ -18,6 +18,14 @@ const integerEvidence = new Map([
 export function parseReplaySource(bytes) {
   const source = typeof bytes === "string" ? bytes : utf8.decode(bytes);
   const parsed = JSON.parse(source, (key, value, context) => {
+    // Values rounding to the cap have the same decimal order of magnitude.
+    // Compare their significant digits to distinguish either side of the limit.
+    if (value === maxDurationMs && ["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key)) {
+      const mantissa = context.source.split(/[eE]/, 1)[0];
+      const digits = mantissa.replace(".", "").replace(/^0+|0+$/g, "");
+      if (digits > String(maxDurationMs).replace(/0+$/, ""))
+        throw Error("Invalid full check duration");
+    }
     // JSON numbers below the binary64 range round to zero before scoring.
     if (value === 0 && /^[^eE]*[1-9]/.test(context.source)) {
       if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key))
