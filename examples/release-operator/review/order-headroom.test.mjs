@@ -830,3 +830,22 @@ test("earlier failure detection leaves both measured diagnostic durations in the
     assert.throws(() => orderHeadroom(snapshot), /paired/);
   }
 });
+
+test("a holdout first result at the exact training boundary cannot be scored", () => {
+  const training = fixture("archive", true, true);
+  const residual = 2 ** -31;
+  training.receipts[0].evidence.archive.elapsedMs = 21600000;
+  training.receipts[0].evidence.boot.elapsedMs = residual;
+  const later = fixture("boot", true, false);
+  const row = later.receipts[0];
+  row.id = "audit-2";
+  row.verifiedAt = new Date(43200001).toISOString();
+  row.evidence.boot.elapsedMs = 0;
+  const frozen = freezeFixedOrder([training]);
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    row.evidence.archive.elapsedMs = 2 - residual;
+    assert.throws(() => score([training], [later], frozen), /first diagnostic/);
+    row.evidence.archive.elapsedMs = 2 - 2 * residual;
+    assert.equal(score([training], [later], frozen).holdoutCases, 1);
+  }
+});
