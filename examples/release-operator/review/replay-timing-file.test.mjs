@@ -84,6 +84,10 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
   laterTimings.rows[0].archiveElapsedMs++;
   assert.throws(pooled, /Conflicting/);
   assert.throws(() => run(rows, bytes + "\n"), /digest/);
+  const file = JSON.stringify(timings);
+  assert.deepEqual(replayTimingHistory([[bytes, file], [bytes, file]]), replayTimingHistory([[bytes, file]]));
+  assert.throws(() => replayTimingHistory([[bytes, file], [bytes + "\n", file]]),
+    error => error.bindingMismatch?.claimedCheckpointSha256 === timings.checkpointSha256);
   assert.throws(() => run([rows[0], rows[0]]), /pair/);
   assert.throws(() => run([rows[0]]), /pair/);
   assert.throws(() => run([rows[0], pair("audit-1", 8)]), /conflicts/);

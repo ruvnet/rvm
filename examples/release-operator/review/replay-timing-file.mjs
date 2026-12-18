@@ -33,9 +33,12 @@ function parseBoundSource(bytes, input, source) {
   }
 }
 
-function readTimingPair(checkpointBytes, timingBytes) {
-  const checkpointSha256 = digest(checkpointBytes);
-  const source = {checkpointSha256, timingsSha256: digest(timingBytes)};
+function timingSource(checkpointBytes, timingBytes) {
+  return {checkpointSha256: digest(checkpointBytes), timingsSha256: digest(timingBytes)};
+}
+
+function readTimingPair(timingBytes, source) {
+  const {checkpointSha256} = source;
   const timings = parseBoundSource(timingBytes, "timings", source);
   if (timings?.model !== "full-check-elapsed-ms-v1")
     throw Error("Timing source or checkpoint digest mismatch");
@@ -125,7 +128,7 @@ function scoreWithSources(score, input, sources, ...args) {
 }
 
 export function joinTimingFile(checkpointBytes, timingBytes) {
-  const pair = readTimingPair(checkpointBytes, timingBytes);
+  const pair = readTimingPair(timingBytes, timingSource(checkpointBytes, timingBytes));
   const joined = attachTimings(parseBoundSource(checkpointBytes, "checkpoint", pair.source), pair);
   return {...joined, score: scoreWithSources(replay, joined.checkpoint, [joined.source])};
 }
@@ -141,8 +144,11 @@ function collectTimingHistory(pairs) {
   const timingOrigins = new WeakMap();
   const sourcesByTimingDigest = new Map();
   for (const [bytes, timings] of pairs) {
-    const pair = readTimingPair(bytes, timings);
-    const sha = pair.source.checkpointSha256;
+    const source = timingSource(bytes, timings);
+    const sha = source.checkpointSha256;
+    // A repeated timing file paired with different checkpoint bytes must still fail binding.
+    if (sourcesByTimingDigest.get(source.timingsSha256)?.checkpointSha256 === sha) continue;
+    const pair = readTimingPair(timings, source);
     let checkpoint = checkpoints.get(sha);
     if (!checkpoint) {
       checkpoint = parseBoundSource(bytes, "checkpoint", pair.source);
@@ -166,13 +172,13 @@ function collectTimingHistory(pairs) {
     }
     const joined = attachTimings(checkpoint, pair, timingOrigins);
     // Each verified timing file binds exactly one checkpoint digest.
-    sourcesByTimingDigest.set(joined.source.timingsSha256, joined.source);
     try {
       validateSnapshotForPooling(joined.checkpoint);
     } catch (error) {
-      if (error.timingInterval) error.sources = [...sourcesByTimingDigest.values()];
+      if (error.timingInterval) error.sources = [...sourcesByTimingDigest.values(), source];
       throw error;
     }
+    sourcesByTimingDigest.set(source.timingsSha256, source);
     checkpoints.set(sha, checkpoint);
   }
   const snapshots = [...checkpoints.values()];
