@@ -618,25 +618,30 @@ test("timing joins validate the original guest startup token before pooling", ()
   }
 });
 
-test("malformed JSON identifies the offending source without printing its bytes", t => {
+test("malformed JSON or UTF-8 identifies the offending source without printing its bytes", t => {
   const dir = mkdtempSync(join(tmpdir(), "replay-json-"));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const prior = join(dir, "checkpoint.json"), sidecar = join(dir, "timings.json");
   const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
   const sha = bytes => createHash("sha256").update(bytes).digest("hex");
-  const malformed = "untrusted source fragment\n";
-  for (const input of ["checkpoint", "timings"]) {
-    const checkpoint = input === "checkpoint" ? malformed : "{}";
-    const timings = input === "timings" ? malformed : JSON.stringify({
-      model: "full-check-elapsed-ms-v1", checkpointSha256: sha(checkpoint), rows: []});
-    writeFileSync(prior, checkpoint);
-    writeFileSync(sidecar, timings);
-    for (const args of [[prior, sidecar], [prior, sidecar, prior, sidecar]]) {
-      const result = spawnSync(process.execPath, [cli, ...args], {encoding: "utf8"});
-      assert.equal(result.status, 1);
-      assert.equal(result.stdout, "");
-      assert.deepEqual(JSON.parse(result.stderr), {error: "invalid-json", input,
-        checkpointSha256: sha(checkpoint), timingsSha256: sha(timings)});
+  const failures = [
+    {category: "invalid-json", bytes: Buffer.from("untrusted source fragment\n")},
+    {category: "invalid-utf8", bytes: Buffer.from([0x22, 0xff, 0x22])}
+  ];
+  for (const {category, bytes} of failures) {
+    for (const input of ["checkpoint", "timings"]) {
+      const checkpoint = input === "checkpoint" ? bytes : "{}";
+      const timings = input === "timings" ? bytes : JSON.stringify({
+        model: "full-check-elapsed-ms-v1", checkpointSha256: sha(checkpoint), rows: []});
+      writeFileSync(prior, checkpoint);
+      writeFileSync(sidecar, timings);
+      for (const args of [[prior, sidecar], [prior, sidecar, prior, sidecar]]) {
+        const result = spawnSync(process.execPath, [cli, ...args], {encoding: "utf8"});
+        assert.equal(result.status, 1);
+        assert.equal(result.stdout, "");
+        assert.deepEqual(JSON.parse(result.stderr), {error: category, input,
+          checkpointSha256: sha(checkpoint), timingsSha256: sha(timings)});
+      }
     }
   }
 });
