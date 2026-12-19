@@ -1,0 +1,914 @@
+// Offline replay of recorded diagnostic order. The only accepted duration is
+// full per-check elapsedMs, measured from invocation through completion.
+// Guest bootMs, review latency, and total job wall time have different scopes.
+import { ReceiptLog, hash } from "@metaharness/harness";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+
+const utf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
+
+const integerEvidence = new Map([
+  ["generation", "checkpoint generation"], ["lastSlot", "checkpoint slot"],
+  ["candidate", "field candidate"],
+  ["bytes", "archive byte count"], ["bootMs", "guest startup time"]
+]);
+
+export function parseReplaySource(bytes) {
+  const source = typeof bytes === "string" ? bytes : utf8.decode(bytes);
+  const roundedSchemas = new WeakSet();
+  const roundedVersions = new WeakSet();
+  const parsed = JSON.parse(source, function (key, value, context) {
+    if ((key === "schema" || key === "version") && value === 1 && context.source !== "1") {
+      // Among numbers that decode to one, exact decimal one has only a
+      // single significant digit after removing leading and trailing zeros.
+      const mantissa = context.source.split(/[eE]/, 1)[0];
+      if (mantissa.replace(".", "").replace(/^0+|0+$/g, "") !== "1")
+        (key === "schema" ? roundedSchemas : roundedVersions).add(this);
+    }
+    // Values rounding to the cap have the same decimal order of magnitude.
+    // Compare their significant digits to distinguish either side of the limit.
+    if (value === maxDurationMs && ["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key)) {
+      const mantissa = context.source.split(/[eE]/, 1)[0];
+      const digits = mantissa.replace(".", "").replace(/^0+|0+$/g, "");
+      if (digits > String(maxDurationMs).replace(/0+$/, ""))
+        throw Error("Invalid full check duration");
+    }
+    // JSON numbers below the binary64 range round to zero before scoring.
+    if (value === 0 && /^[^eE]*[1-9]/.test(context.source)) {
+      if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key))
+        throw Error("Full check duration underflow");
+      if (key === "generation" || key === "lastSlot" || key === "candidate")
+        throw Error("Fractional " + integerEvidence.get(key));
+      if (key === "bootMs" || key === "latencyMs")
+        throw Error("Diagnostic evidence timing underflow");
+      if (["actualMoneyMovedCents", "simulatedNetCents", "simulatedCostCents", "costUsd"].includes(key))
+        throw Error("Audit cost underflow");
+    }
+    // Fractional source literals can round to a valid integer in binary64.
+    if (integerEvidence.has(key) && value !== 0 && Number.isSafeInteger(value)) {
+      const [mantissa, exponent = "0"] = context.source.toLowerCase().split("e");
+      const fractionDigits = mantissa.split(".")[1]?.length ?? 0;
+      const trailingZeros = mantissa.replace(".", "").match(/0*$/)[0].length;
+      if (Number(exponent) + trailingZeros < fractionDigits)
+        throw Error("Fractional " + integerEvidence.get(key));
+    }
+    return value;
+  });
+  // JSON.parse validates the grammar but keeps only the last duplicate member.
+  // Scan the original valid tokens, so escaped names compare by decoded value.
+  const objects = [];
+  const tokens = /[{}]|("(?:[^"\\]|\\.)*")([ \t\r\n]*:)?/g;
+  for (const [token, quoted, colon] of source.matchAll(tokens)) {
+    if (token === "{") objects.push(new Set());
+    else if (token === "}") objects.pop();
+    else if (colon) {
+      const name = JSON.parse(quoted);
+      const members = objects.at(-1);
+      if (members.has(name)) {
+        const error = new SyntaxError("Duplicate JSON member in replay source");
+        error.code = "ERR_REPLAY_DUPLICATE_MEMBER";
+        throw error;
+      }
+      members.add(name);
+    }
+  }
+  if (Array.isArray(parsed?.receipts)) {
+    if (roundedSchemas.has(parsed)) throw Error("Fractional checkpoint schema");
+    for (const receipt of parsed.receipts) {
+      if (roundedVersions.has(receipt)) throw Error("Unsupported audit receipt version");
+      if (roundedVersions.has(receipt?.evidence?.review)) throw Error("Unsupported diagnostic review version");
+    }
+  }
+  return parsed;
+}
+
+// SHA256 of the rGi policy used by the pinned release operator.
+const reviewedPolicyDigest = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5";
+// Canonical hashes of the two fixed rGi decision inputs in the pinned QA reviewer.
+const reviewInputDigest = {
+  archive: "43f021c2063178af9bd6156b005cd906715cc4c48cf7510a6bdaa792996fb012",
+  boot: "1a84bc693836cc61244d08938d05dce2390d80299eb9814f6d0b8636bc5e9277"
+};
+const admittedReorderDigest = hash({admissible: true});
+const allowedDecisionDigest = hash({allowed: true, reason: "allowed"});
+// Exact SHA256 of the commissioned ADR 162 baseline manifest.
+const baselineManifestDigest = "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e";
+// Digest of PURPOSE.md at the trusted QA operator revision.
+const auditPurposeDigest = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec";
+const failureCategory = {archive: "Archive verification failed", boot: "Guest boot verification failed"};
+// Archive identity recorded by probe.mjs at the commissioned operator pin.
+const archiveFixture = {
+  sha256: "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382",
+  bytes: 4459466,
+  runtime: "rust-wasmi-wasip1"
+};
+// probe.mjs returns these fields only after a successful diagnostic.
+const successFields = {archive: Object.keys(archiveFixture), boot: ["debianVersion", "bootMs"]};
+const maxDurationMs = 86400000;
+const v1Costs = {archive: 24, boot: 5};
+
+export function v1ReportingDelayMs(evidence, first) {
+  const second = first === "archive" ? "boot" : "archive";
+  return v1Costs[first] + (evidence[first].ok ? v1Costs[second] : 0);
+}
+
+export function replay(checkpoint) {
+  if (checkpoint?.schema !== 1 || !Array.isArray(checkpoint.receipts) ||
+      !checkpoint.receipts.length || checkpoint.receipts.length > 64)
+    throw Error("Expected 1 to 64 retained audit receipts");
+  if (Object.hasOwn(checkpoint, "paused") && typeof checkpoint.paused !== "boolean")
+    throw Error("Invalid checkpoint pause flag");
+  const {receipts, generation, lastSlot} = checkpoint;
+  if (Object.hasOwn(checkpoint, "generation") &&
+      (!Number.isSafeInteger(generation) || receipts.length !== Math.min(generation, 64)))
+    throw Error("Declared generation differs from retained checkpoint history");
+  if (Object.hasOwn(checkpoint, "lastSlot") &&
+      (!Number.isSafeInteger(lastSlot) || receipts.at(-1)?.id !== "audit-" + lastSlot))
+    throw Error("Declared last slot differs from retained checkpoint history");
+  const generationById = generation === undefined ? undefined : new Map(
+    receipts.map((row, index) => [row?.id, generation - receipts.length + index + 1])
+  );
+  return replayReceipts(receipts, -1, generation !== undefined && lastSlot !== undefined, generationById);
+}
+
+// With fixed durations, a failing second check can report sooner if moved first.
+export function maximumFixedDurationSavingMs(first, second) {
+  if (second.ok) return 0;
+  return Math.max(0, first.elapsedMs - (first.ok ? 0 : second.elapsedMs));
+}
+
+// The measured guest startup is nested within the full check and rounded to milliseconds.
+export function bootDurationLowerMs(boot) {
+  return boot.elapsedMs ?? Math.max(0, (boot.bootMs ?? 0) - 0.5);
+}
+
+// Neumaier compensation preserves small residuals when paired gains and losses cancel.
+export function sumPairedDeltas(deltas) {
+  let sum = 0;
+  let correction = 0;
+  for (const delta of deltas) {
+    const next = sum + delta;
+    correction += Math.abs(sum) >= Math.abs(delta)
+      ? (sum - next) + delta
+      : (delta - next) + sum;
+    sum = next;
+  }
+  return sum + correction;
+}
+
+const fieldWindows = [2, 4, 8, 16, 32];
+const fieldPriors = [1, 2, 4, 8];
+
+function emptyOrderCoverage() {
+  return {archive: {recorded: 0, timed: 0}, boot: {recorded: 0, timed: 0}};
+}
+
+function emptyOutcomeCoverage() {
+  return {
+    bothPassed: emptyOrderCoverage(), archiveFailedOnly: emptyOrderCoverage(),
+    bootFailedOnly: emptyOrderCoverage(), bothFailed: emptyOrderCoverage()
+  };
+}
+
+function recordOutcomeCoverage(coverage, evidence, first, timed) {
+  const outcome = evidence.archive.ok
+    ? (evidence.boot.ok ? "bothPassed" : "bootFailedOnly")
+    : (evidence.boot.ok ? "archiveFailedOnly" : "bothFailed");
+  const cell = coverage[outcome][first];
+  cell.recorded++;
+  if (timed) cell.timed++;
+}
+
+export function validateDeliveryHistory(receipts, singleRetainedHistory = false, generationById) {
+  const candidateByDigest = new Map();
+  const lastFence = new Map();
+  const lastFieldReceipt = new Map();
+  let previousGeneration;
+  let previousSlot;
+  let consecutive = 0;
+  for (const [index, receipt] of receipts.entries()) {
+    const generation = generationById?.get(receipt.id);
+    const slot = Number(receipt.id.slice(6));
+    // The ledger commits at most once per slot. Either clock can prove adjacency.
+    const adjacent = slot === previousSlot + 1 ||
+      (generation !== undefined && generation === previousGeneration + 1);
+    consecutive = adjacent ? consecutive + 1 : 1;
+    previousSlot = slot;
+    previousGeneration = generation;
+    const e = receipt.evidence;
+    if (!e.delivery) continue;
+    const {status, digest, candidate} = e.delivery;
+    const fence = lastFence.get(digest);
+    const admitted = status === "canary" || status === "active";
+    const retained = entry => entry && (singleRetainedHistory || slot - entry.slot <= 64 ||
+      (generation !== undefined && entry.generation !== undefined && generation - entry.generation <= 64));
+    if (admitted) {
+      if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
+        throw Error("Conflicting candidates for one recorded field manifest");
+      // Missed audit slots do not evict a receipt. A later admission still sees
+      // a failure in any of the previous 64 generations.
+      if (retained(fence))
+        throw Error("Field admission contradicts a retained failure or rollback");
+      if (status === "canary" && retained(lastFieldReceipt.get(digest)))
+        throw Error("Repeated canary contradicts a retained field receipt");
+      // The operator calls a digest active only if it appeared in its prior 64 receipts.
+      // A partial snapshot can establish absence only with a complete predecessor window.
+      const needed = generation === undefined ? 64 : Math.min(64, generation - 1);
+      if (status === "active" && consecutive - 1 >= needed &&
+          !receipts.slice(index - needed, index).some(row => row.evidence.delivery?.digest === digest))
+        throw Error("Recorded active manifest has no prior receipt in the operator history");
+      const width = fieldWindows[candidate % 5];
+      const previousCount = generation === undefined ? width : Math.min(width, generation - 1);
+      // One commit per slot bounds the age of sparse observations even across a gap.
+      const start = Math.max(0, index - previousCount);
+      const recent = receipts.slice(start, index);
+      // If an older observation is in the window, every intervening receipt is too.
+      const firstKnown = recent.findIndex((row, offset) =>
+        index - (start + offset) < consecutive || slot - Number(row.id.slice(6)) <= width ||
+        generation - generationById?.get(row.id) <= width);
+      const known = firstKnown < 0 ? [] : recent.slice(firstKnown);
+      const unknown = previousCount - known.length;
+      const prior = fieldPriors[Math.floor(candidate / 5)];
+      let archive = prior + Math.min(23, width - previousCount);
+      let boot = prior;
+      for (const row of known) {
+        if (!row.evidence.archive.ok) archive++;
+        if (!row.evidence.boot.ok) boot++;
+      }
+      // Give each possible order its most favorable assignment of missing outcomes.
+      const possible = e.order[0] === "archive"
+        ? 5 * (archive + unknown) >= 24 * boot
+        : 5 * archive < 24 * (boot + unknown);
+      if (!possible) throw Error("Recorded field order contradicts the candidate history");
+      candidateByDigest.set(digest, candidate);
+    }
+    if (admitted || status === "rollback")
+      lastFieldReceipt.set(digest, {slot, generation: generation ?? lastFieldReceipt.get(digest)?.generation});
+    if (status === "rollback" || (admitted && (e.archive?.ok === false || e.boot?.ok === false)))
+      lastFence.set(digest, {slot, generation: generation ?? fence?.generation});
+  }
+}
+
+function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = false, generationById) {
+  const byFirstCheck = emptyOrderCoverage();
+  const reportingDurations = [];
+  const unpairedFirstFailureDurations = [];
+  let unpairedFirstFailureModeledMs = 0;
+  let v1ModeledDelayMs = 0, previous = previousSlot;
+  const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
+  const missingSlotRanges = [];
+  const missingTimingIds = {archive: [], boot: []};
+  const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
+  const timedOutcomes = {...outcomes};
+  const timingCoverageByOutcome = emptyOutcomeCoverage();
+  let timedV1ModeledDelayMs = 0;
+  const timingPriorityIds = [];
+  let widestReportingDelayInterval = null;
+  let widestSavingsInterval = null;
+  let minimumReportingDelayLowerMs = 0;
+  let minimumReportingDelayUpperMs = 0;
+  const incompleteReportingLowerTerms = [];
+  const incompleteReportingUpperTerms = [];
+  const incompleteLowerSavings = [];
+  const incompleteUpperSavings = [];
+  const timedSavings = [];
+  const lowerDeltas = {archiveFirst: [], bootFirst: []};
+  const upperDeltas = {archiveFirst: [], bootFirst: []};
+  for (const receipt of receipts) {
+    if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
+    if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
+      throw Error("Unsupported audit receipt version");
+    if (Object.hasOwn(receipt, "provider") && receipt.provider !== "internal")
+      throw Error("Unexpected audit provider for the pinned diagnostic workload");
+    if (Object.hasOwn(receipt, "purposeSha256") && receipt.purposeSha256 !== auditPurposeDigest)
+      throw Error("Recorded audit charter differs from pinned purpose");
+    const slot = Number(/^audit-(0|[1-9][0-9]*)$/.exec(receipt.id)?.[1]);
+    if (!Number.isSafeInteger(slot) || slot <= previous || receipt.mode !== "audit" ||
+        receipt.actualMoneyMovedCents !== 0) throw Error("Invalid audit sequence");
+    // The audit ledger reserves the internal provider at zero cost and zero net.
+    // Partial timing fixtures may omit these fields; declared amounts must agree.
+    if (["simulatedNetCents", "simulatedCostCents"].some(field =>
+      Object.hasOwn(receipt, field) && receipt[field] !== 0))
+      throw Error("Expected zero simulated audit amounts");
+    const generation = generationById?.get(receipt.id);
+    if (generation !== undefined && generation - 1 > slot)
+      throw Error("Checkpoint generation exceeds the available audit slots");
+    // A check may finish in a later slot, including across a UTC day boundary.
+    let slotElapsedMs;
+    if (Object.hasOwn(receipt, "verifiedAt")) {
+      const completed = typeof receipt.verifiedAt === "string" ? Date.parse(receipt.verifiedAt) : NaN;
+      if (!Number.isFinite(completed) || new Date(completed).toISOString() !== receipt.verifiedAt ||
+          Math.floor(completed / 21600000) < slot)
+        throw Error("Invalid completion time for the recorded audit slot");
+      slotElapsedMs = completed - slot * 21600000;
+    }
+    // A training cutoff also bounds the leading gap in a holdout. Missing slots have no observed outcome.
+    if (previous >= 0 && slot - previous > 1)
+      missingSlotRanges.push({first: previous + 1, last: slot - 1});
+    previous = slot;
+    const e = receipt.evidence;
+    const order = JSON.stringify(e?.order);
+    if (!['["archive","boot"]','["boot","archive"]'].includes(order))
+      throw Error("Invalid diagnostic order");
+    if (Object.hasOwn(e, "delivery") && e.review?.version !== 1)
+      throw Error("Recorded diagnostic delivery requires version 1 review");
+    if (Object.hasOwn(e, "delivery")) {
+      const status = e.delivery?.status;
+      if (!["baseline", "rejected", "canary", "active", "rollback"].includes(status))
+        throw Error("Unknown recorded delivery status");
+      // The pinned channel reader returns only the status when verification fails.
+      if (status === "rejected" && (Object.hasOwn(e.delivery, "digest") || Object.hasOwn(e.delivery, "candidate")))
+        throw Error("Rejected delivery cannot carry a policy identity");
+      if ((status === "baseline" || status === "rollback") && Object.hasOwn(e.delivery, "candidate"))
+        throw Error("Incumbent delivery cannot carry a candidate");
+      if ((status === "baseline") !== (e.delivery.digest === baselineManifestDigest))
+        throw Error("Delivery status and digest disagree on the commissioned baseline");
+      if (["canary", "active", "rollback"].includes(status)) {
+        const {candidate, digest} = e.delivery;
+        if (typeof digest !== "string" || digest.length !== 64 || /[^a-f0-9]/.test(digest))
+          throw Error("Incomplete or invalid field policy identity");
+        if (status !== "rollback" && (!Number.isInteger(candidate) || candidate < 0 || candidate >= 20))
+          throw Error("Incomplete or invalid field policy identity");
+        if (status !== "rollback" && e.order[0] === "archive") {
+          const width = fieldWindows[candidate % 5];
+          const prior = fieldPriors[Math.floor(candidate / 5)];
+          // Even a full window of archive failures and zero boot failures
+          // cannot exceed these odds in the pinned delivery rule.
+          if (5 * (prior + width) < 24 * prior)
+            throw Error("Recorded field candidate cannot select archive first");
+        }
+      }
+    }
+    let reviewElapsedMs = 0;
+    if (Object.hasOwn(e, "review")) {
+      const versioned = e.review?.version === 1;
+      if (e.review && Object.hasOwn(e.review, "version") && !versioned)
+        throw Error("Unsupported diagnostic review version");
+      if (e.review && (versioned || Object.hasOwn(e.review, "policyDigest")) && e.review.policyDigest !== reviewedPolicyDigest)
+        throw Error("Recorded policy digest differs from pinned review policy");
+      if (e.review && (versioned || Object.hasOwn(e.review, "planHash")) &&
+          e.review.planHash !== createHash("sha256").update(order).digest("hex"))
+        throw Error("Recorded plan digest differs from diagnostic order");
+      const steps = e.review?.steps;
+      const bootFirst = e.order[0] === "boot";
+      const expectedSteps = bootFirst ? [...e.order, "admit-reorder"] : e.order;
+      if (!Array.isArray(steps) || steps.length !== expectedSteps.length ||
+          steps.some((step, i) => step?.runId !== receipt.id || step.step !== expectedSteps[i]))
+        throw Error("Diagnostic review run or step differs from receipt");
+      if (steps.slice(0, e.order.length).some(step => step.agent !== "rGi"))
+        throw Error("Unexpected diagnostic review agent");
+      if (bootFirst && steps.at(-1).agent !== "autogenous-wasm")
+        throw Error("Unexpected reorder review agent");
+      if (steps.some(step => step.verdict !== "pass"))
+        throw Error("Expected a passing review verdict for each diagnostic");
+      if (versioned || steps.some(step => Object.hasOwn(step, "prevHash") || Object.hasOwn(step, "thisHash")))
+        ReceiptLog.fromJSON({receipts: steps});
+      // The pinned reviewer completes its sequential decisions before verify(order).
+      if (versioned) {
+        for (const step of steps) {
+          if (!Number.isFinite(step.latencyMs) || step.latencyMs < 0)
+            throw Error("Invalid recorded review latency");
+          reviewElapsedMs += step.latencyMs;
+        }
+      }
+      if (steps.some(step => (versioned || Object.hasOwn(step, "model")) && step.model !== "deterministic"))
+        throw Error("Recorded review model differs from the pinned deterministic reviewer");
+      if (steps.some(step => (versioned || Object.hasOwn(step, "costUsd")) && step.costUsd !== 0))
+        throw Error("Recorded review cost differs from the pinned zero-cost reviewer");
+      if (bootFirst && (versioned || Object.hasOwn(steps.at(-1), "outputHash")) &&
+          steps.at(-1).outputHash !== admittedReorderDigest)
+        throw Error("Recorded reorder admission output differs from pinned approval");
+      for (const step of steps.slice(0, e.order.length)) {
+        if ((versioned || Object.hasOwn(step, "inputHash")) && step.inputHash !== reviewInputDigest[step.step])
+          throw Error("Recorded diagnostic review input differs from pinned capability request");
+        if ((versioned || Object.hasOwn(step, "outputHash")) && step.outputHash !== allowedDecisionDigest)
+          throw Error("Recorded diagnostic review output differs from pinned policy approval");
+      }
+    }
+    const internalV1 = receipt.version === 1 && receipt.provider === "internal";
+    let complete = true;
+    for (const check of e.order) {
+      const result = e[check];
+      if (typeof result?.ok !== "boolean") throw Error("Invalid diagnostic outcome");
+      if ((Object.hasOwn(result, "error") || (internalV1 && !result.ok)) &&
+          (result.ok || result.error !== failureCategory[check]))
+        throw Error("Diagnostic failure category disagrees with recorded outcome or check");
+      if (internalV1 && !result.ok && successFields[check].some(field => Object.hasOwn(result, field)))
+        throw Error("Internal diagnostic failure contains success evidence");
+      if (check === "archive" && result.ok &&
+          (internalV1 ||
+           Object.keys(archiveFixture).some(key => Object.hasOwn(result, key))) &&
+          Object.entries(archiveFixture).some(([key, expected]) => result[key] !== expected))
+        throw Error("Recorded archive fixture differs from pinned QA probe");
+      if (check === "boot" && result.ok && (internalV1 || Object.hasOwn(result, "debianVersion")) &&
+          (typeof result.debianVersion !== "string" || !/^13(?:\.\d+)*$/.test(result.debianVersion)))
+        throw Error("Recorded Debian version differs from pinned boot probe");
+      if (Object.hasOwn(result, "elapsedMs") && (!Number.isFinite(result.elapsedMs) ||
+          result.elapsedMs < 0 || result.elapsedMs > maxDurationMs))
+        throw Error("Full paired check durations and outcomes required");
+      // The workbench rounds the nested guest startup interval to the nearest ms.
+      if (check === "boot" && internalV1 && result.ok && !Object.hasOwn(result, "bootMs"))
+        throw Error("Successful internal boot is missing its recorded guest startup time");
+      if (check === "boot" && Object.hasOwn(result, "bootMs") &&
+          (!Number.isSafeInteger(result.bootMs) || result.bootMs < 0 ||
+           (result.elapsedMs ?? maxDurationMs) < result.bootMs - 0.5))
+        throw Error("Full boot duration is inconsistent with recorded guest startup");
+      if (!Object.hasOwn(result, "elapsedMs")) {
+        if (check === "archive") coverage.missingArchive++;
+        else coverage.missingBoot++;
+        missingTimingIds[check].push(receipt.id);
+        complete = false;
+        continue;
+      }
+    }
+    // A rounded guest startup bounds full boot time even when the full timing is missing.
+    const bootLower = bootDurationLowerMs(e.boot);
+    const archiveLower = e.archive.elapsedMs ?? 0;
+    // Both probes run sequentially, including after a failure. Allow the
+    // receipt timestamp its millisecond resolution when checking fractional timings.
+    // The next ISO millisecond is excluded. Compare the signed terms before
+    // rounding their sum so a duration just below that boundary still fits.
+    const reviewTerms = e.review?.version === 1 ? e.review.steps.map(step => step.latencyMs) : [];
+    let intervalUpper = Infinity;
+    if (slotElapsedMs !== undefined) {
+      // Subtract each review step before rounding the remaining diagnostic budget.
+      intervalUpper = Number.isFinite(reviewElapsedMs)
+        ? sumPairedDeltas([slotElapsedMs + 1, ...reviewTerms.map(ms => -ms)])
+        : -Infinity;
+    }
+    if (slotElapsedMs !== undefined && (intervalUpper <= 0 ||
+        sumPairedDeltas([archiveLower, bootLower, ...reviewTerms, -(slotElapsedMs + 1)]) >= 0)) {
+      const error = Error("Recorded diagnostic elapsed time exceeds the audit slot interval");
+      error.timingInterval = {receiptId: receipt.id, archiveLowerMs: archiveLower,
+        bootLowerMs: bootLower, availableUpperMs: intervalUpper};
+      throw error;
+    }
+    if ((internalV1 || Object.hasOwn(e, "passed")) && e.passed !== (e.archive.ok && e.boot.ok))
+      throw Error("Recorded verdict disagrees with diagnostic outcomes");
+    const [first, second] = e.order;
+    // Count actual outcomes even when the elapsed time for a check is missing.
+    const outcome = e[first].ok
+      ? (e[second].ok ? "bothPassed" : "onlySecondFailed")
+      : (e[second].ok ? "onlyFirstFailed" : "bothFailed");
+    outcomes[outcome]++;
+    recordOutcomeCoverage(timingCoverageByOutcome, e, first, complete);
+    byFirstCheck[first].recorded++;
+    const modeledDelay = v1ReportingDelayMs(e, first);
+    v1ModeledDelayMs += modeledDelay;
+    const firstLower = first === "boot" ? bootLower : archiveLower;
+    const nextLower = second === "boot" ? bootLower : archiveLower;
+    const firstUpper = e[first].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - nextLower);
+    const nextUpper = e[second].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - firstLower);
+    // Only a fixed order starting with the second diagnostic reorders this case.
+    // Bound the time saved on a second failure, and charge time lost on a first failure.
+    // Accumulate each term separately so subtraction cannot erase a small residual.
+    const orderKey = second + "First";
+    if (!e[second].ok) {
+      lowerDeltas[orderKey].push(firstLower);
+      upperDeltas[orderKey].push(firstUpper);
+    }
+    if (!e[first].ok) {
+      lowerDeltas[orderKey].push(-nextUpper);
+      upperDeltas[orderKey].push(-nextLower);
+    }
+    // Even perfect ordering must incur the cheaper of the two reporting delays.
+    minimumReportingDelayLowerMs += Math.min(
+      firstLower + (e[first].ok ? nextLower : 0),
+      nextLower + (e[second].ok ? firstLower : 0)
+    );
+    // With two failures either order stops reporting at its first failure.
+    // The quicker probe takes at most half of their shared elapsed time budget.
+    const oracleIntervalUpper = outcome === "bothFailed" ? intervalUpper / 2 : intervalUpper;
+    minimumReportingDelayUpperMs += Math.min(
+      oracleIntervalUpper,
+      firstUpper + (e[first].ok ? nextUpper : 0),
+      nextUpper + (e[second].ok ? firstUpper : 0)
+    );
+    if (!complete) {
+      // A measured first failure fixes the reporting delay for the recorded order.
+      // The missing second duration still prevents a paired comparison.
+      if (!e[first].ok && Object.hasOwn(e[first], "elapsedMs")) {
+        unpairedFirstFailureDurations.push(e[first].elapsedMs);
+        unpairedFirstFailureModeledMs += modeledDelay;
+      }
+      // With fixed durations, moving a failing second check forward can save time
+      // only if the first check took time. An unknown duration may be positive.
+      const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
+      const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
+      incompleteReportingLowerTerms.push(firstLower);
+      if (e[first].ok) incompleteReportingLowerTerms.push(nextLower);
+      if (reportingUpper === intervalUpper) {
+        incompleteReportingUpperTerms.push(intervalUpper);
+      } else {
+        incompleteReportingUpperTerms.push(firstUpper);
+        if (e[first].ok) incompleteReportingUpperTerms.push(nextUpper);
+      }
+      const reportingWidth = reportingUpper - reportingLower;
+      if (reportingWidth > (widestReportingDelayInterval?.widthMs ?? 0))
+        widestReportingDelayInterval = {id: receipt.id, widthMs: reportingWidth};
+      const secondLower = e[first].ok ? 0 : nextLower;
+      if (!e[second].ok && firstUpper > secondLower) {
+        // If the first check passed, the failing second check reports earlier by
+        // the full first duration. For joint failures subtract the largest
+        // possible second duration to obtain the smallest possible saving.
+        const secondUpper = e[first].ok ? 0 : nextUpper;
+        const lower = Math.max(0, firstLower - secondUpper);
+        const upper = firstUpper - secondLower;
+        const widthMs = upper - lower;
+        // Input is chronological. Keep the earliest receipt on an equal width.
+        if (widthMs > (widestSavingsInterval?.widthMs ?? 0))
+          widestSavingsInterval = {id: receipt.id, widthMs};
+        incompleteLowerSavings.push(lower);
+        timingPriorityIds.push(receipt.id);
+        incompleteUpperSavings.push(upper);
+      }
+      continue;
+    }
+    timedSavings.push(maximumFixedDurationSavingMs(e[first], e[second]));
+    timedOutcomes[outcome]++;
+    timedV1ModeledDelayMs += modeledDelay;
+    coverage.complete++;
+    byFirstCheck[first].timed++;
+    reportingDurations.push(e[first].elapsedMs);
+    if (e[first].ok) reportingDurations.push(e[second].elapsedMs);
+  }
+  const observedDelayMs = sumPairedDeltas(reportingDurations);
+  validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
+  if (coverage.complete !== coverage.total) {
+    const error = new Error("Full paired check durations required");
+    error.coverage = coverage;
+    const startupMs = receipts.map(row => row.evidence.boot)
+      .filter(boot => boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
+      .map(boot => boot.bootMs).sort((a, b) => a - b);
+    const count = startupMs.length;
+    error.guestStartupWithoutFullBoot = {
+      cases: count,
+      medianMs: count ? (startupMs[Math.floor((count - 1) / 2)] + startupMs[Math.floor(count / 2)]) / 2 : null
+    };
+    error.fixedOrderSavingsLowerMs = {
+      archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
+      bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
+    };
+    error.fixedOrderSavingsUpperMs = {
+      archiveFirst: sumPairedDeltas(upperDeltas.archiveFirst),
+      bootFirst: sumPairedDeltas(upperDeltas.bootFirst)
+    };
+    error.byFirstCheck = byFirstCheck;
+    error.missingTimingIds = missingTimingIds;
+    error.v1ModeledDelayMs = v1ModeledDelayMs;
+    error.outcomes = outcomes;
+    error.timedOutcomes = timedOutcomes;
+    error.timingCoverageByOutcome = timingCoverageByOutcome;
+    error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
+    error.timedObservedDelayMs = coverage.complete ? observedDelayMs : null;
+    error.unpairedFirstFailureDelay = {
+      cases: unpairedFirstFailureDurations.length,
+      observedMs: unpairedFirstFailureDurations.length ? sumPairedDeltas(unpairedFirstFailureDurations) : null,
+      v1ModeledMs: unpairedFirstFailureDurations.length ? unpairedFirstFailureModeledMs : null
+    };
+    error.timingPriorityIds = timingPriorityIds;
+    error.widestReportingDelayInterval = widestReportingDelayInterval;
+    error.widestSavingsInterval = widestSavingsInterval;
+    error.retainedReportingDelayLowerMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingLowerTerms]);
+    error.retainedReportingDelayUpperMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingUpperTerms]);
+    error.incompleteFixedDurationSavingsUpperMs = sumPairedDeltas(incompleteUpperSavings);
+    error.retainedFixedDurationSavingsLowerMs = sumPairedDeltas([...timedSavings, ...incompleteLowerSavings]);
+    error.retainedFixedDurationSavingsUpperMs = sumPairedDeltas([...timedSavings, ...incompleteUpperSavings]);
+    // Recorded delay equals oracle savings plus the unavoidable reporting delay.
+    // Bounding the latter separately avoids counting a longer saved check against its own gain.
+    const savingsLower = error.retainedFixedDurationSavingsLowerMs;
+    error.retainedFixedDurationGainLowerFraction = null;
+    if (error.retainedReportingDelayLowerMs > 0) {
+      error.retainedFixedDurationGainLowerFraction = savingsLower === 0 ? 0 : Math.max(
+        savingsLower / error.retainedReportingDelayUpperMs,
+        savingsLower / (savingsLower + minimumReportingDelayUpperMs)
+      );
+    }
+    // Gain = saving / (saving + unavoidable delay). Bound each term in
+    // the direction that maximizes gain, withholding ratios for possible zero totals.
+    const savingsUpper = error.retainedFixedDurationSavingsUpperMs;
+    error.retainedFixedDurationGainUpperFraction = null;
+    if (error.retainedReportingDelayLowerMs > 0) {
+      error.retainedFixedDurationGainUpperFraction = savingsUpper === 0 ? 0 : Math.min(
+        savingsUpper / error.retainedReportingDelayLowerMs,
+        savingsUpper / (savingsUpper + minimumReportingDelayLowerMs)
+      );
+    }
+    if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;
+    throw error;
+  }
+  return {model:"observed-cost-replay-v1", cases:receipts.length,
+    observedDelayMs, v1ModeledDelayMs, ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
+}
+// Each snapshot must pass the single-checkpoint sequence and outcome checks.
+// Defer only timing coverage so that overlapping snapshots report unique cases.
+export function validateSnapshotForPooling(snapshot) {
+  try {
+    replay(snapshot);
+  } catch (error) {
+    if (!error.coverage) throw error;
+  }
+}
+
+export function recordSnapshotGenerations(snapshot, generationById) {
+  if (snapshot.generation === undefined) return;
+  for (const [index, receipt] of snapshot.receipts.entries()) {
+    const generation = snapshot.generation - snapshot.receipts.length + index + 1;
+    if (generationById.has(receipt.id) && generationById.get(receipt.id) !== generation)
+      throw Error("Conflicting generation for " + receipt.id);
+    generationById.set(receipt.id, generation);
+  }
+}
+
+function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map()) {
+  if (!Number.isSafeInteger(trainingCases) || trainingCases < 0 || trainingCases > 360)
+    throw Error("Invalid training case count");
+  if (typeof snapshots === "string") throw Error("Expected a collection of audit snapshots");
+  const byId = new Map();
+  for (const snapshot of snapshots) {
+    validateSnapshotForPooling(snapshot);
+    recordSnapshotGenerations(snapshot, generationById);
+    for (const receipt of snapshot.receipts) {
+      if (byId.has(receipt.id) && !isDeepStrictEqual(byId.get(receipt.id), receipt))
+        throw Error("Conflicting copies of receipt " + receipt.id);
+      byId.set(receipt.id, receipt);
+      // Four six-hour audit slots per day across the 90-day continuity trial.
+      if (trainingCases + byId.size > 360) throw Error("Expected at most 360 unique receipts");
+    }
+  }
+  const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
+  validatePooledHistory(receipts, generationById);
+  return receipts;
+}
+
+export function validatePooledHistory(receipts, generationById) {
+  // Every unique receipt consumes one generation, including receipts from partial snapshots.
+  let minimumGeneration = 1;
+  let previousSlotOffset;
+  for (const receipt of receipts) {
+    const declared = generationById.get(receipt.id);
+    if (declared !== undefined) {
+      // With at most one audit per slot, slot minus generation cannot decrease.
+      const slotOffset = Number(receipt.id.slice(6)) - declared;
+      if (previousSlotOffset !== undefined && slotOffset < previousSlotOffset)
+        throw Error("Checkpoint generation advanced faster than elapsed audit slots");
+      previousSlotOffset = slotOffset;
+    }
+    const generation = declared ?? minimumGeneration;
+    if (generation < minimumGeneration) throw Error("Conflicting checkpoint generation order");
+    minimumGeneration = generation + 1;
+  }
+  validateDeliveryHistory(receipts, false, generationById);
+}
+
+function validateWindow(firstSlot, lastSlot) {
+  if (!Number.isSafeInteger(firstSlot) || !Number.isSafeInteger(lastSlot) ||
+      firstSlot < 0 || lastSlot < firstSlot || lastSlot - firstSlot >= 360)
+    throw Error("Expected a window of 1 to 360 audit slots");
+}
+
+export function parseWindowSlots(first, last) {
+  if (![first, last].every(slot => /^(0|[1-9][0-9]*)$/.test(slot)))
+    throw Error("Expected decimal audit slot numbers");
+  const slots = [Number(first), Number(last)];
+  validateWindow(...slots);
+  return slots;
+}
+
+// Count only the order actually executed. Missing slots have no observed order.
+export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
+  validateWindow(firstSlot, lastSlot);
+  const generations = new Map();
+  const receipts = uniqueReceipts(snapshots, 0, generations);
+  return coverageForReceipts(receipts, firstSlot, lastSlot, generations);
+}
+
+function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
+  const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row]));
+  const slotsWithoutCommittedReceipt = [];
+  const missingCommittedSlots = [];
+  let excessMissingSlots = 0;
+  let minimumMissingCommits = 0;
+  // Slot and receipt indices start at zero. The first committed receipt is generation one.
+  let previousAnchor = {index: -1, generation: 0, slot: -1};
+  for (const [index, row] of receipts.entries()) {
+    const generation = generations.get(row.id);
+    if (generation === undefined) continue;
+    const slot = Number(row.id.slice(6));
+    // Each observed receipt between anchors already consumes one generation,
+    // including partial records outside the requested window.
+    const unseen = generation - previousAnchor.generation - (index - previousAnchor.index);
+    // At most one audit can commit per slot. Equal anchor distances in
+    // generation and slot therefore prove every intervening slot committed.
+    const skippedSlots = (slot - generation) - (previousAnchor.slot - previousAnchor.generation);
+    const start = Math.max(firstSlot, previousAnchor.slot + 1);
+    const end = Math.min(lastSlot, slot - 1);
+    let missing = 0;
+    for (let gap = start; gap <= end; gap++) {
+      if (bySlot.has(gap)) continue;
+      missing++;
+      if (unseen === 0) slotsWithoutCommittedReceipt.push(gap);
+      else if (skippedSlots === 0) missingCommittedSlots.push(gap);
+    }
+    // Even if every skip occurred inside the window, its remaining
+    // missing slots must have committed receipts.
+    minimumMissingCommits += Math.max(0, missing - skippedSlots);
+    excessMissingSlots += Math.max(0, missing - unseen);
+    previousAnchor = {index, generation, slot};
+  }
+
+  const byFirstCheck = emptyOrderCoverage();
+  const timingCoverageByOutcome = emptyOutcomeCoverage();
+  const failingCases = {recorded: 0, timed: 0};
+  const jointFailureCases = {recorded: 0, timed: 0};
+  const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []};
+  const beneficialSwapCountBounds = {lower: 0, upper: 0};
+  const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
+  const expected = lastSlot - firstSlot + 1;
+  const missingSlots = [];
+  const missingTimingSlots = {archive: [], boot: []};
+  const missingReportingDelayTimingSlots = {archive: [], boot: []};
+  const missingOrderDifferenceTimingSlots = {archive: [], boot: []};
+  for (let offset = 0; offset < expected; offset++) {
+    const slot = firstSlot + offset;
+    const row = bySlot.get(slot);
+    if (!row) {
+      missingSlots.push(slot);
+      beneficialSwapCountBounds.upper++;
+      continue;
+    }
+    const evidence = row.evidence;
+    const [first, second] = evidence.order;
+    // With fixed durations a swap saves time only when the second check failed.
+    // For joint failures the first duration must strictly exceed the second.
+    if (!evidence[second].ok) {
+      const firstLower = first === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
+      const firstUpper = evidence[first].elapsedMs ?? maxDurationMs;
+      const secondLower = second === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
+      const secondUpper = evidence[second].elapsedMs ?? maxDurationMs;
+      let guaranteed = firstLower > (evidence[first].ok ? 0 : secondUpper);
+      let possible = firstUpper > (evidence[first].ok ? 0 : secondLower);
+      if (!evidence[first].ok && row.verifiedAt !== undefined) {
+        // A tie at either lower bound requires both sequential checks to fit
+        // before the exclusive end of the recorded completion millisecond.
+        const end = Date.parse(row.verifiedAt) - slot * 21600000 + 1;
+        const review = evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [];
+        const tieFits = duration => sumPairedDeltas([duration, duration, ...review, -end]) < 0;
+        guaranteed ||= !tieFits(firstLower);
+        possible &&= tieFits(secondLower);
+      }
+      if (guaranteed) beneficialSwapCountBounds.lower++;
+      if (possible) beneficialSwapCountBounds.upper++;
+      // With both timings present the bounds agree. Only these observed slots
+      // need more timing evidence to decide the direction of a swap.
+      if (possible && !guaranteed) swapBenefitSlots.unresolvedWithMissingTiming.push(slot);
+    }
+    const group = byFirstCheck[first];
+    group.recorded++;
+    const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
+    const bootTimed = Object.hasOwn(evidence.boot, "elapsedMs");
+    recordOutcomeCoverage(timingCoverageByOutcome, evidence, first, archiveTimed && bootTimed);
+    if (!archiveTimed) missingTimingSlots.archive.push(slot);
+    if (!bootTimed) missingTimingSlots.boot.push(slot);
+    // Both probes run, but a first failure ends the recorded reporting delay.
+    if (!Object.hasOwn(evidence[first], "elapsedMs")) missingReportingDelayTimingSlots[first].push(slot);
+    if (evidence[first].ok && !Object.hasOwn(evidence[second], "elapsedMs"))
+      missingReportingDelayTimingSlots[second].push(slot);
+    // A check's duration cancels between the two orders if the other check passes.
+    if (!archiveTimed && !evidence.boot.ok) missingOrderDifferenceTimingSlots.archive.push(slot);
+    if (!bootTimed && !evidence.archive.ok) missingOrderDifferenceTimingSlots.boot.push(slot);
+    if (!evidence.archive.ok && !evidence.boot.ok) {
+      jointFailureCases.recorded++;
+      if (archiveTimed && bootTimed) jointFailureCases.timed++;
+    }
+    if (!evidence.archive.ok || !evidence.boot.ok) {
+      failingCases.recorded++;
+      if (archiveTimed && bootTimed) {
+        failingCases.timed++;
+        if (maximumFixedDurationSavingMs(evidence[first], evidence[second]) > 0)
+          swapBenefitSlots.positiveAtRecordedDurations.push(slot);
+      } else if (!evidence[second].ok) {
+        swapBenefitSlots.secondFailureMissingTiming.push(slot);
+      }
+    }
+    if (archiveTimed && bootTimed) {
+      timingPairs.both++;
+      group.timed++;
+    } else if (archiveTimed) timingPairs.archiveOnly++;
+    else if (bootTimed) timingPairs.bootOnly++;
+    else timingPairs.neither++;
+  }
+  // Unobserved slots may contain beneficial swaps, except where the ledger
+  // proves no audit was committed. Neither bound estimates elapsed time.
+  const missingCommittedCountBounds = {
+    lower: minimumMissingCommits,
+    upper: missingSlots.length - excessMissingSlots
+  };
+  const committedBeneficialSwapCountBounds = {
+    lower: beneficialSwapCountBounds.lower,
+    upper: beneficialSwapCountBounds.upper - excessMissingSlots
+  };
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingReportingDelayTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingCoverageByOutcome, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
+}
+
+// An explicit window can be scored only when every requested slot is observed.
+export function replayWindow(snapshots, firstSlot, lastSlot) {
+  validateWindow(firstSlot, lastSlot);
+  const generations = new Map();
+  const history = uniqueReceipts(snapshots, 0, generations);
+  const receipts = history.filter(receipt => {
+    const slot = Number(receipt.id.slice(6));
+    return slot >= firstSlot && slot <= lastSlot;
+  });
+  const expected = lastSlot - firstSlot + 1;
+  if (receipts.length !== expected) {
+    const {missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots} = coverageForReceipts(history, firstSlot, lastSlot, generations);
+    const error = Error("Missing audit receipts within the requested scoring window");
+    error.incompleteWindow = {firstSlot, lastSlot, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots};
+    throw error;
+  }
+  return {firstSlot, lastSlot, ...replayReceipts(receipts)};
+}
+
+export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases, previousSlot, generationById = new Map()) {
+  const receipts = uniqueReceipts(snapshots, trainingCases, generationById);
+  if (!receipts.length) throw Error("Expected at least one retained audit receipt");
+  validateSample?.(receipts);
+  return {receipts, generationById, score: replayReceipts(receipts, previousSlot)};
+}
+
+export function replayHistory(snapshots) {
+  return replayHistoryWithReceipts(snapshots).score;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const scoreWindow = process.argv[2] === "--score-window";
+  const slots = (scoreWindow || process.argv[2] === "--window") ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
+  const paths = process.argv.slice(slots ? 5 : 2);
+  if (!paths.length) throw Error("Usage: node observed-cost.mjs [(--window | --score-window) FIRST_SLOT LAST_SLOT] CHECKPOINT.json [CHECKPOINT.json ...]");
+  const hashes = [];
+  function* snapshots() {
+    for (const path of paths) {
+      const bytes = readFileSync(path);
+      hashes.push(createHash("sha256").update(bytes).digest("hex"));
+      let snapshot;
+      try {
+        snapshot = parseReplaySource(bytes);
+      } catch (cause) {
+        const invalidUtf8 = cause.code === "ERR_ENCODING_INVALID_ENCODED_DATA";
+        if (!invalidUtf8 && !(cause instanceof SyntaxError)) throw cause;
+        const error = Error("Unreadable replay checkpoint");
+        let category = "invalid-json";
+        if (invalidUtf8) category = "invalid-utf8";
+        else if (cause.code === "ERR_REPLAY_DUPLICATE_MEMBER") category = "duplicate-json-member";
+        error.invalidInput = {error: category,
+          inputIndex: hashes.length - 1, inputSha256: hashes.at(-1)};
+        throw error;
+      }
+      yield snapshot;
+    }
+  }
+  const provenance = () => paths.length === 1 ? {inputSha256: hashes[0]} : {inputSha256s: hashes};
+  try {
+    let result;
+    if (scoreWindow)
+      result = replayWindow(snapshots(), ...slots);
+    else if (slots)
+      result = receiptWindowCoverage(snapshots(), ...slots);
+    else
+      result = paths.length === 1 ? replay(snapshots().next().value) : replayHistory(snapshots());
+    console.log(JSON.stringify({...result, ...provenance()}));
+  } catch (error) {
+    if (error.invalidInput) {
+      console.error(JSON.stringify(error.invalidInput));
+    } else if (error.incompleteWindow) {
+      console.error(JSON.stringify({error: "missing-audit-slots", ...error.incompleteWindow, ...provenance()}));
+    } else if (error.timingInterval) {
+      console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, ...provenance()}));
+    } else if (error.coverage) {
+      console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+        timingCoverageByOutcome: error.timingCoverageByOutcome,
+        widestSavingsInterval: error.widestSavingsInterval,
+        widestReportingDelayInterval: error.widestReportingDelayInterval,
+        retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
+        retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
+        retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
+        fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
+        fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
+        retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
+        retainedFixedDurationGainLowerFraction: error.retainedFixedDurationGainLowerFraction,
+        retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
+        incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
+        guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
+        timedObservedDelayMs: error.timedObservedDelayMs,
+        unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,
+        v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
+    } else {
+      throw error;
+    }
+    process.exitCode = 1;
+  }
+}

@@ -1,0 +1,303 @@
+// Offline only. Each observation covers one check from invocation to completion.
+import {isDeepStrictEqual} from "node:util";
+import {createHash} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {resolve} from "node:path";
+import {pathToFileURL} from "node:url";
+import {orderHeadroomHistory} from "./order-headroom.mjs";
+import {parseReplaySource, parseWindowSlots, receiptWindowCoverage, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
+
+function digest(bytes) {
+  // Node replaces unpaired surrogates with U+FFFD when hashing a string.
+  if (typeof bytes === "string" && !bytes.isWellFormed())
+    throw Error("Unpaired surrogate in replay source");
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function parseBoundSource(bytes, input, source) {
+  try {
+    return parseReplaySource(bytes);
+  } catch (error) {
+    if (error.code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
+      error.invalidUtf8 = {input, ...source};
+      throw error;
+    }
+    if (error.code === "ERR_REPLAY_DUPLICATE_MEMBER") {
+      error.duplicateMember = {input, ...source};
+      throw error;
+    }
+    if (!(error instanceof SyntaxError)) throw error;
+    const invalid = new SyntaxError("Invalid JSON in replay input");
+    invalid.invalidJson = {input, ...source};
+    throw invalid;
+  }
+}
+
+function timingSource(checkpointBytes, timingBytes) {
+  return {checkpointSha256: digest(checkpointBytes), timingsSha256: digest(timingBytes)};
+}
+
+function validateRows(rows, input, minimum, source) {
+  const count = Array.isArray(rows) ? rows.length : null;
+  if (count !== null && count >= minimum && count <= 64) return;
+  const error = Error("Invalid replay row collection");
+  error.invalidRowCollection = {input, count, minimum, maximum: 64, ...source};
+  throw error;
+}
+
+function readTimingPair(timingBytes, source) {
+  const {checkpointSha256} = source;
+  const timings = parseBoundSource(timingBytes, "timings", source);
+  const expectedModel = "full-check-elapsed-ms-v1";
+  if (timings?.model !== expectedModel) {
+    const error = Error("Unsupported timing model");
+    error.unsupportedTimingModel = {expectedModel, ...source};
+    throw error;
+  }
+  const claim = timings.checkpointSha256;
+  if (claim !== checkpointSha256) {
+    const error = Error("Timing source or checkpoint digest mismatch");
+    error.bindingMismatch = {...source, claimedCheckpointSha256:
+      typeof claim === "string" && claim.length === 64 && !/[^a-f0-9]/.test(claim) ? claim : null};
+    throw error;
+  }
+  validateRows(timings.rows, "timings", 0, source);
+  return {rows: timings.rows, source};
+}
+
+function parseCheckpoint(bytes, source) {
+  const checkpoint = parseBoundSource(bytes, "checkpoint", source);
+  validateRows(checkpoint?.receipts, "checkpoint", 1, source);
+
+  for (const [receiptIndex, receipt] of checkpoint.receipts.entries()) {
+    if (typeof receipt?.id !== "string") {
+      const error = Error("Expected a checkpoint row with a receipt ID");
+      error.invalidReceiptRow = {...source, receiptIndex};
+      throw error;
+    }
+  }
+  return checkpoint;
+}
+
+function attachTimings(checkpoint, {rows, source}, timingOrigins) {
+  const byId = new Map();
+  for (const [rowIndex, row] of rows.entries()) {
+    if (typeof row?.id !== "string") {
+      const error = Error("Expected a timing row with a receipt ID");
+      error.invalidTimingRow = {...source, rowIndex};
+      throw error;
+    }
+    if (byId.has(row.id)) {
+      const error = Error("Duplicate timing pair");
+      error.duplicateTiming = {...source, firstRowIndex: byId.get(row.id), rowIndex};
+      throw error;
+    }
+    byId.set(row.id, rowIndex);
+  }
+  for (const receipt of checkpoint.receipts) {
+    const rowIndex = byId.get(receipt.id);
+    if (rowIndex === undefined) continue; // Replay validates the receipt's embedded timings.
+    const row = rows[rowIndex];
+    byId.delete(receipt.id);
+    if (!Object.hasOwn(row, "archiveElapsedMs") && !Object.hasOwn(row, "bootElapsedMs")) {
+      const error = Error("Expected a full check duration in the timing row");
+      error.invalidTimingRow = {...source, rowIndex};
+      throw error;
+    }
+    for (const check of ["archive", "boot"]) {
+      const result = receipt.evidence?.[check];
+      if (typeof result?.ok !== "boolean") {
+        const error = Error("Timing row requires a recorded diagnostic outcome");
+        error.missingOutcome = {...source, rowIndex, diagnostic: check};
+        throw error;
+      }
+      const field = check + "ElapsedMs";
+      if (!Object.hasOwn(row, field)) continue;
+      const duration = row[field];
+      if (!Number.isFinite(duration) || duration < 0 || duration > 86400000) {
+        const error = Error("Invalid full check duration");
+        error.invalidDuration = {...source, rowIndex, diagnostic: check};
+        throw error;
+      }
+      if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration) {
+        const error = Error("Conflicting timing: supplied duration conflicts with recorded duration");
+        error.timingConflict = {diagnostic: check, recordedMs: Number.isFinite(result.elapsedMs) ? result.elapsedMs : null, suppliedMs: duration,
+          ...source, rowIndex};
+        const recordedSource = timingOrigins?.get(result);
+        if (recordedSource) error.timingConflict.recordedSource = recordedSource;
+        throw error;
+      }
+      if (timingOrigins && !Object.hasOwn(result, "elapsedMs"))
+        timingOrigins.set(result, {...source, rowIndex});
+      result.elapsedMs = duration;
+    }
+  }
+  if (byId.size) {
+    const error = Error("Timing pair for unknown receipt");
+    error.unmatchedTimings = {...source, rowIndices: [...byId.values()]};
+    throw error;
+  }
+  return {checkpoint, source};
+}
+
+function scoreWithSources(score, input, sources, ...args) {
+  try {
+    return score(input, ...args);
+  } catch (error) {
+    if (error.coverage || error.timingInterval || error.incompleteWindow) error.sources = sources;
+    throw error;
+  }
+}
+
+export function joinTimingFile(checkpointBytes, timingBytes) {
+  const pair = readTimingPair(timingBytes, timingSource(checkpointBytes, timingBytes));
+  const joined = attachTimings(parseCheckpoint(checkpointBytes, pair.source), pair);
+  return {...joined, score: scoreWithSources(replay, joined.checkpoint, [joined.source])};
+}
+
+export function replayTimingFile(checkpointBytes, timingBytes) {
+  const {score, source} = joinTimingFile(checkpointBytes, timingBytes);
+  return {...score, ...source};
+}
+
+function collectTimingHistory(pairs) {
+  const checkpoints = new Map();
+  const retained = new Map();
+  const timingOrigins = new WeakMap();
+  const sourcesByTimingDigest = new Map();
+  for (const [bytes, timings] of pairs) {
+    const source = timingSource(bytes, timings);
+    const sha = source.checkpointSha256;
+    // A repeated timing file paired with different checkpoint bytes must still fail binding.
+    if (sourcesByTimingDigest.get(source.timingsSha256)?.checkpointSha256 === sha) continue;
+    const pair = readTimingPair(timings, source);
+    let checkpoint = checkpoints.get(sha);
+    if (!checkpoint) {
+      checkpoint = parseCheckpoint(bytes, pair.source);
+      // Share timing evidence only between identical original receipt records.
+      checkpoint.receipts = checkpoint.receipts.map((receipt, receiptIndex) => {
+        const copy = retained.get(receipt.id);
+        if (copy) {
+          if (!isDeepStrictEqual(copy.original, receipt)) {
+            const error = Error("Conflicting copies of receipt " + receipt.id);
+            error.receiptConflict = {first: copy.source, conflicting: {checkpointSha256: sha, receiptIndex}};
+            throw error;
+          }
+          return copy.joined;
+        }
+        if (retained.size >= 360) throw Error("Expected at most 360 unique receipts");
+        retained.set(receipt.id, {original: structuredClone(receipt), joined: receipt, source: {checkpointSha256: sha, receiptIndex}});
+        return receipt;
+      });
+    }
+    const joined = attachTimings(checkpoint, pair, timingOrigins);
+    // Each verified timing file binds exactly one checkpoint digest.
+    try {
+      validateSnapshotForPooling(joined.checkpoint);
+    } catch (error) {
+      if (error.timingInterval) error.sources = [...sourcesByTimingDigest.values(), source];
+      throw error;
+    }
+    sourcesByTimingDigest.set(source.timingsSha256, source);
+    checkpoints.set(sha, checkpoint);
+  }
+  const snapshots = [...checkpoints.values()];
+  const sources = [...sourcesByTimingDigest.values()];
+  return {checkpoints: snapshots, sources};
+}
+
+export function joinTimingHistory(pairs) {
+  const {checkpoints, sources} = collectTimingHistory(pairs);
+  return {checkpoints, score: scoreWithSources(replayHistory, checkpoints, sources), sources};
+}
+
+export function replayTimingHistory(pairs) {
+  const {score, sources} = joinTimingHistory(pairs);
+  return {...score, sources};
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const headroom = process.argv[2] === "--headroom";
+  const scoreWindow = process.argv[2] === "--score-window";
+  const slots = (scoreWindow || process.argv[2] === "--window") ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
+  const paths = process.argv.slice(slots ? 5 : headroom ? 3 : 2);
+  if (!paths.length || paths.length % 2) throw Error("Expected pairs of CHECKPOINT.json TIMINGS.json");
+  function* readPairs() {
+    for (let i = 0; i < paths.length; i += 2) {
+      const checkpoint = readFileSync(paths[i]);
+      const timings = readFileSync(paths[i + 1]);
+      yield [checkpoint, timings];
+    }
+  }
+  try {
+    const pairs = readPairs();
+    let result;
+    if (slots) {
+      const {checkpoints, sources} = collectTimingHistory(pairs);
+      const evaluate = scoreWindow ? replayWindow : receiptWindowCoverage;
+      result = {...scoreWithSources(evaluate, checkpoints, sources, ...slots), sources};
+    } else if (headroom) {
+      const {checkpoints, sources} = collectTimingHistory(pairs);
+      result = {...scoreWithSources(orderHeadroomHistory, checkpoints, sources), sources};
+    } else {
+      result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
+    }
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    if (error.invalidUtf8) {
+      console.error(JSON.stringify({error: "invalid-utf8", ...error.invalidUtf8}));
+    } else if (error.duplicateMember) {
+      console.error(JSON.stringify({error: "duplicate-json-member", ...error.duplicateMember}));
+    } else if (error.invalidJson) {
+      console.error(JSON.stringify({error: "invalid-json", ...error.invalidJson}));
+    } else if (error.incompleteWindow) {
+      console.error(JSON.stringify({error: "missing-audit-slots", ...error.incompleteWindow, sources: error.sources}));
+    } else if (error.unsupportedTimingModel) {
+      console.error(JSON.stringify({error: "unsupported-timing-model", ...error.unsupportedTimingModel}));
+    } else if (error.bindingMismatch) {
+      console.error(JSON.stringify({error: "checkpoint-digest-mismatch", ...error.bindingMismatch}));
+    } else if (error.invalidRowCollection) {
+      console.error(JSON.stringify({error: "invalid-row-collection", ...error.invalidRowCollection}));
+    } else if (error.invalidReceiptRow) {
+      console.error(JSON.stringify({error: "invalid-receipt-row", ...error.invalidReceiptRow}));
+    } else if (error.invalidTimingRow) {
+      console.error(JSON.stringify({error: "invalid-timing-row", ...error.invalidTimingRow}));
+    } else if (error.unmatchedTimings) {
+      console.error(JSON.stringify({error: "unmatched-timings", ...error.unmatchedTimings}));
+    } else if (error.duplicateTiming) {
+      console.error(JSON.stringify({error: "duplicate-timing", ...error.duplicateTiming}));
+    } else if (error.missingOutcome) {
+      console.error(JSON.stringify({error: "invalid-diagnostic-outcome", ...error.missingOutcome}));
+    } else if (error.invalidDuration) {
+      console.error(JSON.stringify({error: "invalid-full-duration", ...error.invalidDuration}));
+    } else if (error.receiptConflict) {
+      console.error(JSON.stringify({error: "conflicting-receipts", ...error.receiptConflict}));
+    } else if (error.timingConflict) {
+      console.error(JSON.stringify({error: "conflicting-timing", ...error.timingConflict}));
+    } else if (error.timingInterval) {
+      console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, sources: error.sources}));
+    } else if (error.coverage) {
+      console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck,
+        missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+        timingCoverageByOutcome: error.timingCoverageByOutcome,
+        widestSavingsInterval: error.widestSavingsInterval,
+        widestReportingDelayInterval: error.widestReportingDelayInterval,
+        retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
+        retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
+        retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
+        fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
+        fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
+        retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
+        retainedFixedDurationGainLowerFraction: error.retainedFixedDurationGainLowerFraction,
+        retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
+        guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
+        timedObservedDelayMs: error.timedObservedDelayMs,
+        unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,
+        incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs, v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs,
+        missingSlotRanges: error.missingSlotRanges, sources: error.sources}));
+    } else {
+      throw error;
+    }
+    process.exitCode = 1;
+  }
+}
