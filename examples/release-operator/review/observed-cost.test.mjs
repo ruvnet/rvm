@@ -1988,3 +1988,23 @@ test("guest startup observations remain descriptive when full boot timing is mis
   for (const row of rows) delete row.evidence.boot.bootMs;
   assess({cases: 0, medianMs: null});
 });
+
+test("an incomplete pair retains the diagnostic time left after both review steps", () => {
+  const row = receipt("archive", true, true);
+  row.verifiedAt = new Date(21600000).toISOString();
+  row.evidence.review = fixtureReview(row, "release.boot", true, 0, "deterministic",
+    {archive: 0.7, boot: 0.3});
+  row.evidence.archive.elapsedMs = 0;
+  delete row.evidence.boot.elapsedMs;
+  // The two binary64 review terms sum exactly to 1 - 2^-54 ms.
+  const available = 2 ** -54;
+  assert.throws(() => run(row), error => {
+    assert.equal(error.coverage.missingBoot, 1);
+    assert.equal(error.retainedReportingDelayUpperMs, available);
+    return true;
+  });
+  row.evidence.boot.elapsedMs = available / 2;
+  assert.equal(run(row).observedDelayMs, available / 2);
+  row.evidence.boot.elapsedMs = available;
+  assert.throws(() => run(row), error => error.timingInterval.availableUpperMs === available);
+});

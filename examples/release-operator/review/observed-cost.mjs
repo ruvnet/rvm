@@ -429,11 +429,17 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const archiveLower = e.archive.elapsedMs ?? 0;
     // Both probes run sequentially, including after a failure. Allow the
     // receipt timestamp its millisecond resolution when checking fractional timings.
-    const intervalUpper = slotElapsedMs === undefined ? Infinity : slotElapsedMs + 1 - reviewElapsedMs;
     // The next ISO millisecond is excluded. Compare the signed terms before
     // rounding their sum so a duration just below that boundary still fits.
     const reviewTerms = e.review?.version === 1 ? e.review.steps.map(step => step.latencyMs) : [];
-    if (slotElapsedMs !== undefined && (reviewElapsedMs > slotElapsedMs + 1 ||
+    let intervalUpper = Infinity;
+    if (slotElapsedMs !== undefined) {
+      // Subtract each review step before rounding the remaining diagnostic budget.
+      intervalUpper = Number.isFinite(reviewElapsedMs)
+        ? sumPairedDeltas([slotElapsedMs + 1, ...reviewTerms.map(ms => -ms)])
+        : -Infinity;
+    }
+    if (slotElapsedMs !== undefined && (intervalUpper <= 0 ||
         sumPairedDeltas([archiveLower, bootLower, ...reviewTerms, -(slotElapsedMs + 1)]) >= 0)) {
       const error = Error("Recorded diagnostic elapsed time exceeds the audit slot interval");
       error.timingInterval = {receiptId: receipt.id, archiveLowerMs: archiveLower,
