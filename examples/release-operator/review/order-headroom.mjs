@@ -17,6 +17,8 @@ function summarize({ receipts, score }) {
   const archiveDurations = [], bootDurations = [], minimumDurations = [];
   const measuredDurations = [];
   const absoluteReportingErrors = [];
+  const jointFailureV1Order = {cases: 0, agreed: 0, reversed: 0, tied: 0};
+  const jointFailurePenalties = [];
   let largestV1ReportingDelayError = null;
   const durationsAfterFirstFailure = [];
   const fixedSavings = {archive: [], boot: []};
@@ -24,6 +26,17 @@ function summarize({ receipts, score }) {
   let failingCases = 0;
   for (const { id, evidence } of receipts) {
     const {archive, boot, order: [first, second]} = evidence;
+    if (!archive.ok && !boot.ok) {
+      // Either check reports a failure immediately upon completion.
+      const archiveFirst = v1ReportingDelayMs(evidence, "archive") < v1ReportingDelayMs(evidence, "boot");
+      const extraMs = archiveFirst ? archive.elapsedMs - boot.elapsedMs : boot.elapsedMs - archive.elapsedMs;
+      jointFailureV1Order.cases++;
+      if (extraMs > 0) {
+        jointFailureV1Order.reversed++;
+        jointFailurePenalties.push(extraMs);
+      } else if (extraMs < 0) jointFailureV1Order.agreed++;
+      else jointFailureV1Order.tied++;
+    }
     const reportingError = sumPairedDeltas([
       evidence[first].elapsedMs,
       evidence[first].ok ? evidence[second].elapsedMs : 0,
@@ -65,6 +78,8 @@ function summarize({ receipts, score }) {
   }
   return {
     measuredByFirstCheck,
+    jointFailureV1Order: jointFailureV1Order.cases
+      ? {...jointFailureV1Order, excessDelayMs: sumPairedDeltas(jointFailurePenalties)} : null,
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
     totalDiagnosticElapsedMs: sumPairedDeltas(measuredDurations),
     elapsedAfterFirstFailureMs: sumPairedDeltas(durationsAfterFirstFailure),

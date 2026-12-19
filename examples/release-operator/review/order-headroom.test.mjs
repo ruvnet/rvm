@@ -1078,3 +1078,19 @@ test("largest v1 delay discrepancy identifies a unique receipt and preserves dir
   first.receipts[0].evidence.archive.elapsedMs = 24;
   assert.equal(worst(), null);
 });
+
+test("joint failures expose the cost of v1 favoring the slower first check", () => {
+  const snapshot = {schema: 1, receipts: []};
+  for (const [index, [archiveMs, bootMs]] of [[2, 11], [12, 3], [5, 5], [1, 20]].entries()) {
+    const row = fixture("archive", false, index === 3).receipts[0];
+    row.id = "audit-" + (index + 1);
+    row.evidence.archive.elapsedMs = archiveMs;
+    row.evidence.boot.elapsedMs = bootMs;
+    snapshot.receipts.push(row);
+  }
+  const report = () => orderHeadroomHistory([snapshot, snapshot]).jointFailureV1Order;
+  assert.deepEqual(report(), {cases: 3, agreed: 1, reversed: 1, tied: 1, excessDelayMs: 9});
+  delete snapshot.receipts[0].evidence.boot.elapsedMs;
+  assert.throws(report, error => error.coverage?.missingBoot === 1);
+  assert.equal(orderHeadroom(fixture("archive", true, true)).jointFailureV1Order, null);
+});
