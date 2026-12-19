@@ -1114,3 +1114,20 @@ test("matching pooled totals can hide longer reporting delays on failed audits",
   delete a.evidence.boot.elapsedMs;
   assert.throws(pooled, error => error.coverage?.missingBoot === 1);
 });
+
+test("diagnostic cost errors remain visible when every complete replay matches v1", () => {
+  const rows = [[20, 9], [28, 1], [24, 5]].map(([archiveMs, bootMs], index) => {
+    const row = fixture("archive", true, true).receipts[0];
+    row.id = "audit-" + (index + 1);
+    row.evidence.archive.elapsedMs = archiveMs;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  const snapshots = [rows.slice(0, 2), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const report = orderHeadroomHistory(snapshots);
+  assert.equal(report.cases, 3);
+  assert.equal(report.v1ReportingDelayMeanAbsoluteErrorMs, 0);
+  assert.deepEqual(report.v1DiagnosticMeanAbsoluteErrorMs, {archive: 8 / 3, boot: 8 / 3});
+  delete rows[0].evidence.boot.elapsedMs;
+  assert.throws(() => orderHeadroomHistory(snapshots), /paired/);
+});

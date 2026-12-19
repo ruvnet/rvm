@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -84,7 +84,13 @@ function summarize({ receipts, score }) {
       bootMeanMs: cases ? sumPairedDeltas(group.map(row => row.evidence.boot.elapsedMs)) / cases : null
     };
   }
+  const v1DiagnosticMeanAbsoluteErrorMs = {};
+  for (const check of ["archive", "boot"]) {
+    const errors = receipts.map(({evidence}) => Math.abs(evidence[check].elapsedMs - v1Costs[check]));
+    v1DiagnosticMeanAbsoluteErrorMs[check] = sumPairedDeltas(errors) / cases;
+  }
   return {
+    v1DiagnosticMeanAbsoluteErrorMs,
     measuredByFirstCheck,
     jointFailureV1Order: jointFailureV1Order.cases
       ? {...jointFailureV1Order, excessDelayMs: sumPairedDeltas(jointFailurePenalties)} : null,

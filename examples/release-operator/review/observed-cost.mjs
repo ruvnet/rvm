@@ -108,7 +108,7 @@ const archiveFixture = {
 // probe.mjs returns these fields only after a successful diagnostic.
 const successFields = {archive: Object.keys(archiveFixture), boot: ["debianVersion", "bootMs"]};
 const maxDurationMs = 86400000;
-const v1Costs = {archive: 24, boot: 5};
+export const v1Costs = Object.freeze({archive: 24, boot: 5});
 
 export function v1ReportingDelayMs(evidence, first) {
   const second = first === "archive" ? "boot" : "archive";
