@@ -2054,3 +2054,19 @@ test("partial boot evidence bounds v1 cost error across all retained cases", () 
     return true;
   });
 });
+
+test("the remaining slot time can exclude the modeled boot cost in either order", () => {
+  for (const first of ["archive", "boot"]) {
+    const row = receipt(first, true, true);
+    row.verifiedAt = new Date(21600000 + 10).toISOString();
+    row.evidence.archive.elapsedMs = 8;
+    delete row.evidence.boot.elapsedMs;
+    // Completion before 11 ms leaves less than 3 ms for a modeled 5 ms boot.
+    assert.throws(() => run(row), error => {
+      assert.equal(error.coverage.missingBoot, 1);
+      assert.equal(error.timedObservedDelayMs, null);
+      assert.equal(error.v1BootMeanAbsoluteErrorLowerMs, 2);
+      return true;
+    });
+  }
+});

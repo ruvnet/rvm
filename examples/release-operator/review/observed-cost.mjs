@@ -270,6 +270,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   let widestSavingsInterval = null;
   let minimumReportingDelayLowerMs = 0;
   let minimumReportingDelayUpperMs = 0;
+  const bootErrorLower = [];
   const incompleteReportingLowerTerms = [];
   const incompleteReportingUpperTerms = [];
   const incompleteLowerSavings = [];
@@ -465,6 +466,10 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       Math.min(maxDurationMs, sumPairedDeltas([slotElapsedMs + 1, -otherLower, ...reviewTerms.map(ms => -ms)]));
     const firstUpper = e[first].elapsedMs ?? remainingProbeMs(nextLower);
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
+    // Distance from the v1 cost to the feasible full boot duration interval.
+    const bootUpper = first === "boot" ? firstUpper : nextUpper;
+    const measuredBootLower = e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0);
+    bootErrorLower.push(Math.max(0, measuredBootLower - v1Costs.boot, v1Costs.boot - bootUpper));
     // Only a fixed order starting with the second diagnostic reorders this case.
     // Bound the time saved on a second failure, and charge time lost on a first failure.
     // Accumulate each term separately so subtraction cannot erase a small residual.
@@ -546,12 +551,6 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const startupMs = receipts.map(row => row.evidence.boot)
       .filter(boot => boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
       .map(boot => boot.bootMs).sort((a, b) => a - b);
-    // Every retained case contributes. An unknown full duration can match v1
-    // unless its nested guest startup already exceeds the modeled boot cost.
-    const bootErrorLower = receipts.map(({evidence: {boot}}) => {
-      if (boot.elapsedMs !== undefined) return Math.abs(boot.elapsedMs - v1Costs.boot);
-      return boot.ok ? Math.max(0, bootDurationLowerMs(boot) - v1Costs.boot) : 0;
-    });
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
     const count = startupMs.length;
     error.guestStartupWithoutFullBoot = {
