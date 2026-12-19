@@ -2085,3 +2085,19 @@ test("a measured boot at v1 cost and a slot ceiling at v1 cost exclude underesti
     return true;
   });
 });
+
+test("boot error and underestimate count use the same unrounded slot budget", () => {
+  for (const residual of [Number.EPSILON, 3 * Number.EPSILON]) {
+    const row = receipt("archive", true, true);
+    row.verifiedAt = new Date(21600000 + 5).toISOString();
+    row.evidence.archive.elapsedMs = 1 + residual;
+    delete row.evidence.boot.elapsedMs;
+    // The exclusive 6 ms boundary leaves less than 5 - residual ms for boot.
+    assert.throws(() => run(row), error => {
+      assert.equal(error.coverage.complete, 0);
+      assert.deepEqual(error.v1BootUnderestimatedCases, {lower: 0, upper: 0});
+      assert.equal(error.v1BootMeanAbsoluteErrorLowerMs, residual);
+      return true;
+    });
+  }
+});

@@ -468,16 +468,15 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const firstUpper = e[first].elapsedMs ?? remainingProbeMs(nextLower);
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
     // Distance from the v1 cost to the feasible full boot duration interval.
-    const bootUpper = first === "boot" ? firstUpper : nextUpper;
     const measuredBootLower = e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0);
     if (measuredBootLower > v1Costs.boot) v1BootUnderestimatedCases.lower++;
     // Compare the available time with v1 before rounding the remaining budget.
-    const bootCanExceedV1 = e.boot.elapsedMs !== undefined ? e.boot.elapsedMs > v1Costs.boot :
-      slotElapsedMs === undefined || sumPairedDeltas([
+    const bootUpperMinusV1 = e.boot.elapsedMs !== undefined ? e.boot.elapsedMs - v1Costs.boot :
+      slotElapsedMs === undefined ? maxDurationMs - v1Costs.boot : sumPairedDeltas([
         slotElapsedMs + 1, -archiveLower, -v1Costs.boot, ...reviewTerms.map(ms => -ms)
-      ]) > 0;
-    if (bootCanExceedV1) v1BootUnderestimatedCases.upper++;
-    bootErrorLower.push(Math.max(0, measuredBootLower - v1Costs.boot, v1Costs.boot - bootUpper));
+      ]);
+    if (bootUpperMinusV1 > 0) v1BootUnderestimatedCases.upper++;
+    bootErrorLower.push(Math.max(0, measuredBootLower - v1Costs.boot, -bootUpperMinusV1));
     // Only a fixed order starting with the second diagnostic reorders this case.
     // Bound the time saved on a second failure, and charge time lost on a first failure.
     // Accumulate each term separately so subtraction cannot erase a small residual.
