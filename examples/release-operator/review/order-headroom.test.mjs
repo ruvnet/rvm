@@ -1063,3 +1063,18 @@ test("opposing reporting delay errors remain visible when v1 matches the pooled 
   delete later.evidence.boot.elapsedMs;
   assert.throws(() => orderHeadroom(data), /paired/);
 });
+
+test("largest v1 delay discrepancy identifies a unique receipt and preserves direction", () => {
+  const first = fixture("archive", false, true); // observed 12, modeled 24
+  const second = fixture("boot", false, false);
+  second.receipts[0].id = "audit-2";
+  const boot = second.receipts[0].evidence.boot;
+  const worst = () => orderHeadroomHistory([second, first, second]).largestV1ReportingDelayError;
+  boot.elapsedMs = 18; // observed 18, modeled 5
+  assert.deepEqual(worst(), {receiptId: "audit-2", observedMinusV1Ms: 13});
+  boot.elapsedMs = 17; // equal absolute errors, earliest slot wins
+  assert.deepEqual(worst(), {receiptId: "audit-1", observedMinusV1Ms: -12});
+  boot.elapsedMs = 5;
+  first.receipts[0].evidence.archive.elapsedMs = 24;
+  assert.equal(worst(), null);
+});

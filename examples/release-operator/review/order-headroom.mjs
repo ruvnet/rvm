@@ -17,18 +17,23 @@ function summarize({ receipts, score }) {
   const archiveDurations = [], bootDurations = [], minimumDurations = [];
   const measuredDurations = [];
   const absoluteReportingErrors = [];
+  let largestV1ReportingDelayError = null;
   const durationsAfterFirstFailure = [];
   const fixedSavings = {archive: [], boot: []};
   const savings = [];
   let failingCases = 0;
-  for (const { evidence } of receipts) {
+  for (const { id, evidence } of receipts) {
     const {archive, boot, order: [first, second]} = evidence;
     const reportingError = sumPairedDeltas([
       evidence[first].elapsedMs,
       evidence[first].ok ? evidence[second].elapsedMs : 0,
       -v1ReportingDelayMs(evidence, first)
     ]);
-    absoluteReportingErrors.push(Math.abs(reportingError));
+    const magnitude = Math.abs(reportingError);
+    absoluteReportingErrors.push(magnitude);
+    // Pooled receipts are chronological, so equal discrepancies retain the earliest slot.
+    if (magnitude > Math.abs(largestV1ReportingDelayError?.observedMinusV1Ms ?? 0))
+      largestV1ReportingDelayError = {receiptId: id, observedMinusV1Ms: reportingError};
     // Both diagnostics execute even when the first one reveals a failure.
     measuredDurations.push(archive.elapsedMs, boot.elapsedMs);
     if (!evidence[first].ok) durationsAfterFirstFailure.push(evidence[second].elapsedMs);
@@ -67,6 +72,7 @@ function summarize({ receipts, score }) {
       archive: sumPairedDeltas(receipts.map(row => row.evidence.archive.elapsedMs)),
       boot: sumPairedDeltas(receipts.map(row => row.evidence.boot.elapsedMs))
     },
+    largestV1ReportingDelayError,
     v1ReportingDelayMeanAbsoluteErrorMs: sumPairedDeltas(absoluteReportingErrors) / cases,
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs: sumPairedDeltas(minimumDurations),
     fixedOrderDelayMs: {archiveFirst: sumPairedDeltas(archiveDurations),
