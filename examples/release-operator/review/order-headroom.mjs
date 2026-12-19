@@ -16,12 +16,19 @@ function summarize({ receipts, score }) {
   const { observedDelayMs, v1ModeledDelayMs, cases } = score;
   const archiveDurations = [], bootDurations = [], minimumDurations = [];
   const measuredDurations = [];
+  const absoluteReportingErrors = [];
   const durationsAfterFirstFailure = [];
   const fixedSavings = {archive: [], boot: []};
   const savings = [];
   let failingCases = 0;
   for (const { evidence } of receipts) {
     const {archive, boot, order: [first, second]} = evidence;
+    const reportingError = sumPairedDeltas([
+      evidence[first].elapsedMs,
+      evidence[first].ok ? evidence[second].elapsedMs : 0,
+      -v1ReportingDelayMs(evidence, first)
+    ]);
+    absoluteReportingErrors.push(Math.abs(reportingError));
     // Both diagnostics execute even when the first one reveals a failure.
     measuredDurations.push(archive.elapsedMs, boot.elapsedMs);
     if (!evidence[first].ok) durationsAfterFirstFailure.push(evidence[second].elapsedMs);
@@ -60,6 +67,7 @@ function summarize({ receipts, score }) {
       archive: sumPairedDeltas(receipts.map(row => row.evidence.archive.elapsedMs)),
       boot: sumPairedDeltas(receipts.map(row => row.evidence.boot.elapsedMs))
     },
+    v1ReportingDelayMeanAbsoluteErrorMs: sumPairedDeltas(absoluteReportingErrors) / cases,
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs: sumPairedDeltas(minimumDurations),
     fixedOrderDelayMs: {archiveFirst: sumPairedDeltas(archiveDurations),
                        bootFirst: sumPairedDeltas(bootDurations)},

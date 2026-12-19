@@ -1047,3 +1047,19 @@ test("work after a first failure is measured from the second diagnostic", () => 
   assert.equal(result.totalDiagnosticElapsedMs - result.observedDelayMs, 0);
   assert.equal(result.elapsedAfterFirstFailureMs, 1e-9);
 });
+
+test("opposing reporting delay errors remain visible when v1 matches the pooled total", () => {
+  const data = fixture("archive", false, true); // v1 24 ms, observed 12 ms
+  const later = fixture("boot", true, true).receipts[0]; // v1 29 ms, observed 41 ms
+  later.id = "audit-2";
+  later.evidence.archive.elapsedMs = 38;
+  data.receipts.push(later);
+  for (const report of [orderHeadroom(data), orderHeadroomHistory([data, data])]) {
+    assert.equal(report.cases, 2);
+    assert.equal(report.observedDelayMs, 53);
+    assert.equal(report.v1ModeledDelayMs, 53);
+    assert.equal(report.v1ReportingDelayMeanAbsoluteErrorMs, 12);
+  }
+  delete later.evidence.boot.elapsedMs;
+  assert.throws(() => orderHeadroom(data), /paired/);
+});
