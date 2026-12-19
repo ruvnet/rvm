@@ -744,3 +744,22 @@ test("a correctly bound guest startup measurement identifies the unsupported tim
       expectedModel: "full-check-elapsed-ms-v1", checkpointSha256: sha(bytes), timingsSha256: sha(timings)});
   }
 });
+
+test("unusable row collections identify the input and its bound source pair", () => {
+  const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+  for (const input of ["checkpoint", "timings"]) {
+    for (const rows of [null, Array(65).fill(null), ...(input === "checkpoint" ? [[]] : [])]) {
+      const checkpoint = JSON.stringify({schema: 1, receipts: input === "checkpoint" ? rows : [{id: "audit-1"}]});
+      const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: sha(checkpoint),
+        rows: input === "timings" ? rows : []});
+      const expected = {input, count: rows?.length ?? null, minimum: input === "checkpoint" ? 1 : 0,
+        maximum: 64, checkpointSha256: sha(checkpoint), timingsSha256: sha(timings)};
+      for (const run of [() => replayTimingFile(checkpoint, timings), () => replayTimingHistory([[checkpoint, timings]])]) {
+        assert.throws(run, error => {
+          assert.deepEqual(error.invalidRowCollection, expected);
+          return true;
+        });
+      }
+    }
+  }
+});

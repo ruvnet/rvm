@@ -37,6 +37,14 @@ function timingSource(checkpointBytes, timingBytes) {
   return {checkpointSha256: digest(checkpointBytes), timingsSha256: digest(timingBytes)};
 }
 
+function validateRows(rows, input, minimum, source) {
+  const count = Array.isArray(rows) ? rows.length : null;
+  if (count !== null && count >= minimum && count <= 64) return;
+  const error = Error("Invalid replay row collection");
+  error.invalidRowCollection = {input, count, minimum, maximum: 64, ...source};
+  throw error;
+}
+
 function readTimingPair(timingBytes, source) {
   const {checkpointSha256} = source;
   const timings = parseBoundSource(timingBytes, "timings", source);
@@ -53,15 +61,13 @@ function readTimingPair(timingBytes, source) {
       typeof claim === "string" && claim.length === 64 && !/[^a-f0-9]/.test(claim) ? claim : null};
     throw error;
   }
-  if (!Array.isArray(timings.rows) || timings.rows.length > 64)
-    throw Error("Expected at most 64 receipts and timing pairs");
+  validateRows(timings.rows, "timings", 0, source);
   return {rows: timings.rows, source};
 }
 
 function parseCheckpoint(bytes, source) {
   const checkpoint = parseBoundSource(bytes, "checkpoint", source);
-  if (!Array.isArray(checkpoint?.receipts) || checkpoint.receipts.length > 64)
-    throw Error("Expected at most 64 receipts and timing pairs");
+  validateRows(checkpoint?.receipts, "checkpoint", 1, source);
 
   for (const [receiptIndex, receipt] of checkpoint.receipts.entries()) {
     if (typeof receipt?.id !== "string") {
@@ -250,6 +256,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "unsupported-timing-model", ...error.unsupportedTimingModel}));
     } else if (error.bindingMismatch) {
       console.error(JSON.stringify({error: "checkpoint-digest-mismatch", ...error.bindingMismatch}));
+    } else if (error.invalidRowCollection) {
+      console.error(JSON.stringify({error: "invalid-row-collection", ...error.invalidRowCollection}));
     } else if (error.invalidReceiptRow) {
       console.error(JSON.stringify({error: "invalid-receipt-row", ...error.invalidReceiptRow}));
     } else if (error.invalidTimingRow) {
