@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {joinTimingFile, joinTimingHistory, replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
+import {parseReplaySource} from "./observed-cost.mjs";
 import {freezeFixedOrder, fixedOrderHoldout} from "./order-headroom.mjs";
 
 test("join full durations to exact checkpoint bytes and distinct audit IDs", () => {
@@ -686,5 +687,18 @@ test("only exact checkpoint schema one permits timing replay", () => {
     }
     for (const schema of ["1.00000000000000001", "0.99999999999999999"])
       assert.throws(() => run(inputs(schema)), /checkpoint schema/i);
+  }
+});
+
+test("receipt and review format versions use the exact source number", () => {
+  for (const section of ["receipt", "review"]) {
+    function input(token) {
+      const version = '{"version":' + token + '}';
+      const row = section === "receipt" ? version : '{"evidence":{"review":' + version + '}}';
+      return '{"schema":1,"receipts":[' + row + '],"metadata":{"version":1.00000000000000001}}';
+    }
+    assert.deepEqual(parseReplaySource(input("10e-1")), JSON.parse(input("1")));
+    for (const token of ["0.99999999999999999", "1.00000000000000001"])
+      assert.throws(() => parseReplaySource(input(token)), /Unsupported .* version/);
   }
 });
