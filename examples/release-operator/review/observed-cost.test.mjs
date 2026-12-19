@@ -2101,3 +2101,18 @@ test("boot error and underestimate count use the same unrounded slot budget", ()
     });
   }
 });
+
+test("opposite reporting errors cannot cancel when the second probe timing is missing", () => {
+  const rows = [14, 34].map((elapsedMs, index) => {
+    const row = {...receipt("archive", false, true), id: "audit-" + (index + 1)};
+    row.evidence.archive.elapsedMs = elapsedMs;
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  assert.throws(() => run(...rows), error => {
+    assert.equal(error.coverage.complete, 0);
+    assert.equal(error.retainedReportingDelayLowerMs, error.v1ModeledDelayMs);
+    assert.equal(error.v1ReportingDelayMeanAbsoluteErrorLowerMs, 10);
+    return true;
+  });
+});

@@ -301,6 +301,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
+        v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,

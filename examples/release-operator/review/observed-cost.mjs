@@ -271,6 +271,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   let minimumReportingDelayLowerMs = 0;
   let minimumReportingDelayUpperMs = 0;
   const bootErrorLower = [];
+  const reportingErrorLower = [];
   const v1BootUnderestimatedCases = {lower: 0, upper: 0};
   const incompleteReportingLowerTerms = [];
   const incompleteReportingUpperTerms = [];
@@ -462,6 +463,11 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     v1ModeledDelayMs += modeledDelay;
     const firstLower = first === "boot" ? bootLower : archiveLower;
     const nextLower = second === "boot" ? bootLower : archiveLower;
+    // A first failure fixes the reporting time even if the second timing is absent.
+    // Otherwise a known minimum above v1 already proves part of the absolute error.
+    const delayDeltaLower = sumPairedDeltas([firstLower, e[first].ok ? nextLower : 0, -modeledDelay]);
+    const reportingTimeKnown = complete || (!e[first].ok && e[first].elapsedMs !== undefined);
+    reportingErrorLower.push(reportingTimeKnown ? Math.abs(delayDeltaLower) : Math.max(0, delayDeltaLower));
     // Subtract the other probe and review together before rounding the budget.
     const remainingProbeMs = otherLower => slotElapsedMs === undefined ? maxDurationMs :
       Math.min(maxDurationMs, sumPairedDeltas([slotElapsedMs + 1, -otherLower, ...reviewTerms.map(ms => -ms)]));
@@ -559,6 +565,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       .filter(boot => boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
       .map(boot => boot.bootMs).sort((a, b) => a - b);
     error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
+    error.v1ReportingDelayMeanAbsoluteErrorLowerMs = sumPairedDeltas(reportingErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
     const count = startupMs.length;
     error.guestStartupWithoutFullBoot = {
@@ -921,6 +928,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
+        v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,
