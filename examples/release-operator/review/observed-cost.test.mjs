@@ -1023,7 +1023,12 @@ test("embedded timing replay checks the encoding of every checkpoint before scor
   const malformed = join(dir, "malformed.json");
   const fragment = Buffer.from("private fixture fragment\n");
   writeFileSync(malformed, fragment);
-  for (const [path, raw, error] of [[invalid, bytes, "invalid-utf8"], [malformed, fragment, "invalid-json"]]) {
+  const duplicate = join(dir, "duplicate.json");
+  const ambiguous = Buffer.from('{"elapsedMs":3,"elapsedMs":9}');
+  writeFileSync(duplicate, ambiguous);
+  const failures = [[invalid, bytes, "invalid-utf8"], [malformed, fragment, "invalid-json"],
+    [duplicate, ambiguous, "duplicate-json-member"]];
+  for (const [path, raw, error] of failures) {
     for (const inputs of [[path], [valid, path, join(dir, "unread")]]) {
       const result = invoke(...inputs);
       assert.equal(result.status, 1);
