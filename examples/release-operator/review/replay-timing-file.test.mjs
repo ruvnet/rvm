@@ -723,3 +723,24 @@ test("malformed checkpoint rows identify the original source before joining timi
       });
   }
 });
+
+test("a correctly bound guest startup measurement identifies the unsupported timing model", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-model-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+  const bytes = JSON.stringify({schema: 1, receipts: [{id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true}}}]});
+  const timings = JSON.stringify({model: "guest-startup-ms", checkpointSha256: sha(bytes),
+    rows: [{id: "audit-1", archiveElapsedMs: 12, bootElapsedMs: 5}]});
+  writeFileSync(join(dir, "checkpoint.json"), bytes);
+  writeFileSync(join(dir, "timings.json"), timings);
+  const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+  for (const flags of [[], ["--headroom"]]) {
+    const result = spawnSync(process.execPath, [cli, ...flags, "checkpoint.json", "timings.json"],
+      {cwd: dir, encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.deepEqual(JSON.parse(result.stderr), {error: "unsupported-timing-model",
+      expectedModel: "full-check-elapsed-ms-v1", checkpointSha256: sha(bytes), timingsSha256: sha(timings)});
+  }
+});

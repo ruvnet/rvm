@@ -40,8 +40,12 @@ function timingSource(checkpointBytes, timingBytes) {
 function readTimingPair(timingBytes, source) {
   const {checkpointSha256} = source;
   const timings = parseBoundSource(timingBytes, "timings", source);
-  if (timings?.model !== "full-check-elapsed-ms-v1")
-    throw Error("Timing source or checkpoint digest mismatch");
+  const expectedModel = "full-check-elapsed-ms-v1";
+  if (timings?.model !== expectedModel) {
+    const error = Error("Unsupported timing model");
+    error.unsupportedTimingModel = {expectedModel, ...source};
+    throw error;
+  }
   const claim = timings.checkpointSha256;
   if (claim !== checkpointSha256) {
     const error = Error("Timing source or checkpoint digest mismatch");
@@ -242,6 +246,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "invalid-json", ...error.invalidJson}));
     } else if (error.incompleteWindow) {
       console.error(JSON.stringify({error: "missing-audit-slots", ...error.incompleteWindow, sources: error.sources}));
+    } else if (error.unsupportedTimingModel) {
+      console.error(JSON.stringify({error: "unsupported-timing-model", ...error.unsupportedTimingModel}));
     } else if (error.bindingMismatch) {
       console.error(JSON.stringify({error: "checkpoint-digest-mismatch", ...error.bindingMismatch}));
     } else if (error.invalidReceiptRow) {
