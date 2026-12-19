@@ -2036,3 +2036,21 @@ test("a known probe and review jointly bound the missing probe before rounding",
     assert.throws(() => run(row), /slot interval/);
   }
 });
+
+test("partial boot evidence bounds v1 cost error across all retained cases", () => {
+  const rows = [1, 2, 3, 4].map(i => ({...receipt("archive", true, true), id: "audit-" + i}));
+  for (const row of rows) {
+    delete row.evidence.archive.elapsedMs;
+    delete row.evidence.boot.elapsedMs;
+  }
+  rows[0].evidence.boot.bootMs = 12; // Full duration is at least 11.5 ms.
+  rows[1].evidence.boot.bootMs = 2;  // Full duration could still equal v1.
+  rows[2].evidence.boot.elapsedMs = 1; // A measured duration below v1 also contributes.
+  const snapshots = [rows.slice(0, 3), rows.slice(2)].map(receipts => ({schema: 1, receipts}));
+  assert.throws(() => replayHistory(snapshots), error => {
+    assert.equal(error.coverage.total, 4);
+    assert.equal(error.timedObservedDelayMs, null);
+    assert.equal(error.v1BootMeanAbsoluteErrorLowerMs, (6.5 + 4) / 4);
+    return true;
+  });
+});

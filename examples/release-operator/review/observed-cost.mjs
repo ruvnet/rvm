@@ -546,6 +546,13 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const startupMs = receipts.map(row => row.evidence.boot)
       .filter(boot => boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
       .map(boot => boot.bootMs).sort((a, b) => a - b);
+    // Every retained case contributes. An unknown full duration can match v1
+    // unless its nested guest startup already exceeds the modeled boot cost.
+    const bootErrorLower = receipts.map(({evidence: {boot}}) => {
+      if (boot.elapsedMs !== undefined) return Math.abs(boot.elapsedMs - v1Costs.boot);
+      return boot.ok ? Math.max(0, bootDurationLowerMs(boot) - v1Costs.boot) : 0;
+    });
+    error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
     const count = startupMs.length;
     error.guestStartupWithoutFullBoot = {
       cases: count,
@@ -906,6 +913,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
+        v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,
         v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
