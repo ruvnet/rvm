@@ -101,7 +101,7 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
     }
     byId.set(row.id, rowIndex);
   }
-  for (const receipt of checkpoint.receipts) {
+  for (const [receiptIndex, receipt] of checkpoint.receipts.entries()) {
     const rowIndex = byId.get(receipt.id);
     if (rowIndex === undefined) continue; // Replay validates the receipt's embedded timings.
     const row = rows[rowIndex];
@@ -130,8 +130,8 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
         const error = Error("Conflicting timing: supplied duration conflicts with recorded duration");
         error.timingConflict = {diagnostic: check, recordedMs: Number.isFinite(result.elapsedMs) ? result.elapsedMs : null, suppliedMs: duration,
           ...source, rowIndex};
-        const recordedSource = timingOrigins?.get(result);
-        if (recordedSource) error.timingConflict.recordedSource = recordedSource;
+        error.timingConflict.recordedSource = timingOrigins?.get(result) ??
+          {checkpointSha256: source.checkpointSha256, receiptIndex};
         throw error;
       }
       if (timingOrigins && !Object.hasOwn(result, "elapsedMs"))

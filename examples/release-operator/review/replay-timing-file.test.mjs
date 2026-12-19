@@ -91,7 +91,20 @@ test("join full durations to exact checkpoint bytes and distinct audit IDs", () 
     error => error.bindingMismatch?.claimedCheckpointSha256 === timings.checkpointSha256);
   assert.throws(() => run([rows[0], rows[0]]), /pair/);
   assert.throws(() => run([rows[0]]), /pair/);
-  assert.throws(() => run([rows[0], pair("audit-1", 8)]), /conflicts/);
+  const conflict = JSON.stringify({...timings, rows: [rows[0], pair("audit-1", 8)]});
+  // The conflicting file row is second, while the embedded observation is first.
+  for (const evaluate of [() => replayTimingFile(bytes, conflict),
+                          () => replayTimingHistory([[bytes, conflict]])]) {
+    assert.throws(evaluate, error => {
+      assert.equal(error.timingConflict.rowIndex, 1);
+      assert.deepEqual(error.timingConflict.recordedSource, {
+        checkpointSha256: timings.checkpointSha256, receiptIndex: 0
+      });
+      assert.equal(error.timingConflict.recordedMs, 7);
+      assert.equal(error.timingConflict.suppliedMs, 8);
+      return true;
+    });
+  }
   assert.throws(() => run([rows[0], {id: "audit-1", archiveElapsedMs: 7, bootMs: 1}]), /duration/);
 });
 
@@ -361,6 +374,7 @@ test("the command reports a conflicting timing row as JSON without producing a s
   assert.equal(result.stdout, "");
   assert.deepEqual(JSON.parse(result.stderr), {error: "conflicting-timing", diagnostic: "archive",
     recordedMs: 7, suppliedMs: 8, rowIndex: 0, checkpointSha256,
+    recordedSource: {checkpointSha256, receiptIndex: 0},
     timingsSha256: createHash("sha256").update(timing).digest("hex")});
 });
 
