@@ -666,3 +666,25 @@ test("full diagnostic duration limit applies to the original decimal measurement
   for (const literal of ["86399999.999999999", "0.8640000000e8"])
     assert.equal(replayDecimal(literal).cases, 1);
 });
+
+test("only exact checkpoint schema one permits timing replay", () => {
+  const receipt = {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true}}};
+  function inputs(schema) {
+    const bytes = '{"schema":' + schema + ',"metadata":{"schema":1.00000000000000001},"receipts":' +
+      JSON.stringify([receipt]) + '}';
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"),
+      rows: [{id: receipt.id, archiveElapsedMs: 7, bootElapsedMs: 13}]});
+    return [bytes, timings];
+  }
+  for (const run of [pair => replayTimingFile(...pair), pair => replayTimingHistory([pair])]) {
+    for (const schema of ["1", "1.00", "10e-1", "0.01e2"]) {
+      const score = run(inputs(schema));
+      assert.equal(score.observedDelayMs, 7);
+      assert.equal(score.v1ModeledDelayMs, 24);
+    }
+    for (const schema of ["1.00000000000000001", "0.99999999999999999"])
+      assert.throws(() => run(inputs(schema)), /checkpoint schema/i);
+  }
+});

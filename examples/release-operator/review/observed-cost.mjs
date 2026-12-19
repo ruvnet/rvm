@@ -18,7 +18,15 @@ const integerEvidence = new Map([
 
 export function parseReplaySource(bytes) {
   const source = typeof bytes === "string" ? bytes : utf8.decode(bytes);
-  const parsed = JSON.parse(source, (key, value, context) => {
+  const roundedSchemas = new WeakSet();
+  const parsed = JSON.parse(source, function (key, value, context) {
+    if (key === "schema" && value === 1 && context.source !== "1") {
+      // Among numbers that decode to one, exact decimal one has only a
+      // single significant digit after removing leading and trailing zeros.
+      const mantissa = context.source.split(/[eE]/, 1)[0];
+      if (mantissa.replace(".", "").replace(/^0+|0+$/g, "") !== "1")
+        roundedSchemas.add(this);
+    }
     // Values rounding to the cap have the same decimal order of magnitude.
     // Compare their significant digits to distinguish either side of the limit.
     if (value === maxDurationMs && ["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key)) {
@@ -66,6 +74,8 @@ export function parseReplaySource(bytes) {
       members.add(name);
     }
   }
+  if (Array.isArray(parsed?.receipts) && roundedSchemas.has(parsed))
+    throw Error("Fractional checkpoint schema");
   return parsed;
 }
 
