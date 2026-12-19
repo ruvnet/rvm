@@ -1131,3 +1131,23 @@ test("diagnostic cost errors remain visible when every complete replay matches v
   delete rows[0].evidence.boot.elapsedMs;
   assert.throws(() => orderHeadroomHistory(snapshots), /paired/);
 });
+
+test("completing a timing pair resolves the v1 boot underestimate count", () => {
+  const rows = [4, 5, 8].map((elapsedMs, index) => {
+    const row = fixture("archive", true, true).receipts[0];
+    row.id = "audit-" + (index + 1);
+    row.evidence.boot.elapsedMs = elapsedMs;
+    return row;
+  });
+  const evaluate = () => orderHeadroomHistory([rows.slice(0, 2), rows.slice(1)]
+    .map(receipts => ({schema: 1, receipts})));
+  delete rows[2].evidence.boot.elapsedMs;
+  assert.throws(evaluate, error => {
+    assert.deepEqual(error.v1BootUnderestimatedCases, {lower: 0, upper: 1});
+    return true;
+  });
+  rows[2].evidence.boot.elapsedMs = 8;
+  assert.deepEqual(evaluate().v1BootUnderestimatedCases, {lower: 1, upper: 1});
+  rows[2].evidence.boot.elapsedMs = 4;
+  assert.deepEqual(evaluate().v1BootUnderestimatedCases, {lower: 0, upper: 0});
+});

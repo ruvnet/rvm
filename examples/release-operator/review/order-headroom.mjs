@@ -89,7 +89,9 @@ function summarize({ receipts, score }) {
     const errors = receipts.map(({evidence}) => Math.abs(evidence[check].elapsedMs - v1Costs[check]));
     v1DiagnosticMeanAbsoluteErrorMs[check] = sumPairedDeltas(errors) / cases;
   }
+  const underestimatedBoots = receipts.filter(({evidence}) => evidence.boot.elapsedMs > v1Costs.boot).length;
   return {
+    v1BootUnderestimatedCases: {lower: underestimatedBoots, upper: underestimatedBoots},
     v1DiagnosticMeanAbsoluteErrorMs,
     measuredByFirstCheck,
     jointFailureV1Order: jointFailureV1Order.cases
