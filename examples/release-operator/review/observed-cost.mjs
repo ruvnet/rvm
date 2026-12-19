@@ -460,8 +460,11 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     v1ModeledDelayMs += modeledDelay;
     const firstLower = first === "boot" ? bootLower : archiveLower;
     const nextLower = second === "boot" ? bootLower : archiveLower;
-    const firstUpper = e[first].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - nextLower);
-    const nextUpper = e[second].elapsedMs ?? Math.min(maxDurationMs, intervalUpper - firstLower);
+    // Subtract the other probe and review together before rounding the budget.
+    const remainingProbeMs = otherLower => slotElapsedMs === undefined ? maxDurationMs :
+      Math.min(maxDurationMs, sumPairedDeltas([slotElapsedMs + 1, -otherLower, ...reviewTerms.map(ms => -ms)]));
+    const firstUpper = e[first].elapsedMs ?? remainingProbeMs(nextLower);
+    const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
     // Only a fixed order starting with the second diagnostic reorders this case.
     // Bound the time saved on a second failure, and charge time lost on a first failure.
     // Accumulate each term separately so subtraction cannot erase a small residual.

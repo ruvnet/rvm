@@ -2013,3 +2013,26 @@ test("an incomplete pair retains the diagnostic time left after both review step
   row.evidence.boot.elapsedMs = available;
   assert.throws(() => run(row), error => error.timingInterval.availableUpperMs === available);
 });
+
+test("a known probe and review jointly bound the missing probe before rounding", () => {
+  const available = 2 ** -54;
+  for (const missing of ["archive", "boot"]) {
+    const row = receipt("archive", missing === "archive", missing === "boot");
+    const known = missing === "archive" ? "boot" : "archive";
+    row.verifiedAt = new Date(21600000).toISOString();
+    row.evidence.review = fixtureReview(row, "release.boot", true, 0, "deterministic",
+      {archive: 0.3, boot: 0});
+    row.evidence[known].elapsedMs = 0.7;
+    delete row.evidence[missing].elapsedMs;
+    assert.throws(() => run(row), error => {
+      assert.equal(error.coverage.complete, 0);
+      if (missing === "archive") assert.equal(error.fixedOrderSavingsUpperMs.bootFirst, available);
+      else assert.equal(error.fixedOrderSavingsLowerMs.bootFirst, -available);
+      return true;
+    });
+    row.evidence[missing].elapsedMs = available / 2;
+    assert.equal(run(row).cases, 1);
+    row.evidence[missing].elapsedMs = available;
+    assert.throws(() => run(row), /slot interval/);
+  }
+});
