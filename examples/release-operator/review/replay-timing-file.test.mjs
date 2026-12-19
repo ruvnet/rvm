@@ -702,3 +702,24 @@ test("receipt and review format versions use the exact source number", () => {
       assert.throws(() => parseReplaySource(input(token)), /Unsupported .* version/);
   }
 });
+
+test("malformed checkpoint rows identify the original source before joining timings", () => {
+  const first = {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["boot", "archive"], boot: {ok: true, elapsedMs: 5}, archive: {ok: true, elapsedMs: 24}}};
+  const pair = rows => {
+    const bytes = JSON.stringify({schema: 1, receipts: rows});
+    return [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows: []})];
+  };
+  const valid = pair([first]);
+  for (const bad of [null, [], 3, {}, {id: null}]) {
+    const input = pair([first, bad]);
+    const expected = {checkpointSha256: createHash("sha256").update(input[0]).digest("hex"),
+      timingsSha256: createHash("sha256").update(input[1]).digest("hex"), receiptIndex: 1};
+    for (const run of [() => replayTimingFile(...input), () => replayTimingHistory([valid, input])])
+      assert.throws(run, error => {
+        assert.deepEqual(error.invalidReceiptRow, expected);
+        return true;
+      });
+  }
+});

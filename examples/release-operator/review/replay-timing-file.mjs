@@ -54,10 +54,22 @@ function readTimingPair(timingBytes, source) {
   return {rows: timings.rows, source};
 }
 
-function attachTimings(checkpoint, {rows, source}, timingOrigins) {
-  if (!Array.isArray(checkpoint.receipts) || checkpoint.receipts.length > 64)
+function parseCheckpoint(bytes, source) {
+  const checkpoint = parseBoundSource(bytes, "checkpoint", source);
+  if (!Array.isArray(checkpoint?.receipts) || checkpoint.receipts.length > 64)
     throw Error("Expected at most 64 receipts and timing pairs");
 
+  for (const [receiptIndex, receipt] of checkpoint.receipts.entries()) {
+    if (typeof receipt?.id !== "string") {
+      const error = Error("Expected a checkpoint row with a receipt ID");
+      error.invalidReceiptRow = {...source, receiptIndex};
+      throw error;
+    }
+  }
+  return checkpoint;
+}
+
+function attachTimings(checkpoint, {rows, source}, timingOrigins) {
   const byId = new Map();
   for (const [rowIndex, row] of rows.entries()) {
     if (typeof row?.id !== "string") {
@@ -129,7 +141,7 @@ function scoreWithSources(score, input, sources, ...args) {
 
 export function joinTimingFile(checkpointBytes, timingBytes) {
   const pair = readTimingPair(timingBytes, timingSource(checkpointBytes, timingBytes));
-  const joined = attachTimings(parseBoundSource(checkpointBytes, "checkpoint", pair.source), pair);
+  const joined = attachTimings(parseCheckpoint(checkpointBytes, pair.source), pair);
   return {...joined, score: scoreWithSources(replay, joined.checkpoint, [joined.source])};
 }
 
@@ -151,9 +163,7 @@ function collectTimingHistory(pairs) {
     const pair = readTimingPair(timings, source);
     let checkpoint = checkpoints.get(sha);
     if (!checkpoint) {
-      checkpoint = parseBoundSource(bytes, "checkpoint", pair.source);
-      if (!Array.isArray(checkpoint.receipts) || checkpoint.receipts.length > 64)
-        throw Error("Expected at most 64 receipts");
+      checkpoint = parseCheckpoint(bytes, pair.source);
       // Share timing evidence only between identical original receipt records.
       checkpoint.receipts = checkpoint.receipts.map((receipt, receiptIndex) => {
         const copy = retained.get(receipt.id);
@@ -234,6 +244,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "missing-audit-slots", ...error.incompleteWindow, sources: error.sources}));
     } else if (error.bindingMismatch) {
       console.error(JSON.stringify({error: "checkpoint-digest-mismatch", ...error.bindingMismatch}));
+    } else if (error.invalidReceiptRow) {
+      console.error(JSON.stringify({error: "invalid-receipt-row", ...error.invalidReceiptRow}));
     } else if (error.invalidTimingRow) {
       console.error(JSON.stringify({error: "invalid-timing-row", ...error.invalidTimingRow}));
     } else if (error.unmatchedTimings) {
