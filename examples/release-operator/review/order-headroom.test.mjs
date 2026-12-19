@@ -1094,3 +1094,23 @@ test("joint failures expose the cost of v1 favoring the slower first check", () 
   assert.throws(report, error => error.coverage?.missingBoot === 1);
   assert.equal(orderHeadroom(fixture("archive", true, true)).jointFailureV1Order, null);
 });
+
+test("matching pooled totals can hide longer reporting delays on failed audits", () => {
+  const a = fixture("archive", false, true).receipts[0];
+  a.evidence.archive.elapsedMs = 34;
+  const b = fixture("boot", false, true).receipts[0];
+  b.id = "audit-2";
+  b.evidence.boot.elapsedMs = 8;
+  b.evidence.archive.elapsedMs = 24;
+  const c = fixture("boot", true, true).receipts[0];
+  c.id = "audit-3";
+  c.evidence.archive.elapsedMs = 13;
+  const pooled = () => orderHeadroomHistory([{schema: 1, receipts: [a, b]}, {schema: 1, receipts: [b, c]}]);
+  const report = pooled();
+  assert.equal(report.observedDelayMs, 82);
+  assert.equal(report.v1ModeledDelayMs, 82);
+  assert.deepEqual(report.failureReportingDelay, {cases: 2, observedMs: 66, v1ModeledMs: 53});
+  assert.equal(orderHeadroom({schema: 1, receipts: [c]}).failureReportingDelay, null);
+  delete a.evidence.boot.elapsedMs;
+  assert.throws(pooled, error => error.coverage?.missingBoot === 1);
+});

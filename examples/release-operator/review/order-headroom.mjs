@@ -23,6 +23,8 @@ function summarize({ receipts, score }) {
   const durationsAfterFirstFailure = [];
   const fixedSavings = {archive: [], boot: []};
   const savings = [];
+  const failureReportingTerms = [];
+  let failureModeledMs = 0;
   let failingCases = 0;
   for (const { id, evidence } of receipts) {
     const {archive, boot, order: [first, second]} = evidence;
@@ -37,10 +39,11 @@ function summarize({ receipts, score }) {
       } else if (extraMs < 0) jointFailureV1Order.agreed++;
       else jointFailureV1Order.tied++;
     }
+    const modeledDelay = v1ReportingDelayMs(evidence, first);
     const reportingError = sumPairedDeltas([
       evidence[first].elapsedMs,
       evidence[first].ok ? evidence[second].elapsedMs : 0,
-      -v1ReportingDelayMs(evidence, first)
+      -modeledDelay
     ]);
     const magnitude = Math.abs(reportingError);
     absoluteReportingErrors.push(magnitude);
@@ -63,7 +66,12 @@ function summarize({ receipts, score }) {
     if (archive.ok && boot.ok) minimumDurations.push(archive.elapsedMs, boot.elapsedMs);
     else minimumDurations.push(Math.min(archive.ok ? Infinity : archive.elapsedMs,
                                         boot.ok ? Infinity : boot.elapsedMs));
-    if (!archive.ok || !boot.ok) failingCases++;
+    if (!archive.ok || !boot.ok) {
+      failingCases++;
+      failureReportingTerms.push(evidence[first].elapsedMs);
+      if (evidence[first].ok) failureReportingTerms.push(evidence[second].elapsedMs);
+      failureModeledMs += modeledDelay;
+    }
   }
   // Descriptive only: the cases observed in each order can differ.
   const measuredByFirstCheck = {};
@@ -81,6 +89,9 @@ function summarize({ receipts, score }) {
     jointFailureV1Order: jointFailureV1Order.cases
       ? {...jointFailureV1Order, excessDelayMs: sumPairedDeltas(jointFailurePenalties)} : null,
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
+    failureReportingDelay: failingCases ? {
+      cases: failingCases, observedMs: sumPairedDeltas(failureReportingTerms), v1ModeledMs: failureModeledMs
+    } : null,
     totalDiagnosticElapsedMs: sumPairedDeltas(measuredDurations),
     elapsedAfterFirstFailureMs: sumPairedDeltas(durationsAfterFirstFailure),
     elapsedMsByDiagnostic: {
