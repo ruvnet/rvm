@@ -763,3 +763,23 @@ test("unusable row collections identify the input and its bound source pair", ()
     }
   }
 });
+
+test("a timing pair cannot bind to two rows with the same audit ID in one checkpoint", () => {
+  const sha = value => createHash("sha256").update(value).digest("hex");
+  const row = {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true}}};
+  for (const archiveOk of [true, false]) {
+    const copy = structuredClone(row);
+    copy.evidence.archive.ok = archiveOk;
+    const bytes = JSON.stringify({schema: 1, receipts: [row, {...row, id: "audit-2"}, copy]});
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: sha(bytes),
+      rows: [{id: "audit-1", archiveElapsedMs: 8, bootElapsedMs: 5}]});
+    for (const read of [() => replayTimingFile(bytes, timings), () => replayTimingHistory([[bytes, timings]])]) {
+      assert.throws(read, error => {
+        assert.deepEqual(error.duplicateReceipt, {checkpointSha256: sha(bytes), timingsSha256: sha(timings),
+          firstReceiptIndex: 0, receiptIndex: 2});
+        return true;
+      });
+    }
+  }
+});

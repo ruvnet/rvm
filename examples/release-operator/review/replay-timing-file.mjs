@@ -69,12 +69,19 @@ function parseCheckpoint(bytes, source) {
   const checkpoint = parseBoundSource(bytes, "checkpoint", source);
   validateRows(checkpoint?.receipts, "checkpoint", 1, source);
 
+  const firstIndexById = new Map();
   for (const [receiptIndex, receipt] of checkpoint.receipts.entries()) {
     if (typeof receipt?.id !== "string") {
       const error = Error("Expected a checkpoint row with a receipt ID");
       error.invalidReceiptRow = {...source, receiptIndex};
       throw error;
     }
+    if (firstIndexById.has(receipt.id)) {
+      const error = Error("Timing source has duplicate audit receipt IDs");
+      error.duplicateReceipt = {...source, firstReceiptIndex: firstIndexById.get(receipt.id), receiptIndex};
+      throw error;
+    }
+    firstIndexById.set(receipt.id, receiptIndex);
   }
   return checkpoint;
 }
@@ -258,6 +265,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "checkpoint-digest-mismatch", ...error.bindingMismatch}));
     } else if (error.invalidRowCollection) {
       console.error(JSON.stringify({error: "invalid-row-collection", ...error.invalidRowCollection}));
+    } else if (error.duplicateReceipt) {
+      console.error(JSON.stringify({error: "duplicate-receipt-id", ...error.duplicateReceipt}));
     } else if (error.invalidReceiptRow) {
       console.error(JSON.stringify({error: "invalid-receipt-row", ...error.invalidReceiptRow}));
     } else if (error.invalidTimingRow) {
