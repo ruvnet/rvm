@@ -271,6 +271,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   let minimumReportingDelayLowerMs = 0;
   let minimumReportingDelayUpperMs = 0;
   const bootErrorLower = [];
+  const v1BootUnderestimatedCases = {lower: 0, upper: 0};
   const incompleteReportingLowerTerms = [];
   const incompleteReportingUpperTerms = [];
   const incompleteLowerSavings = [];
@@ -469,6 +470,13 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     // Distance from the v1 cost to the feasible full boot duration interval.
     const bootUpper = first === "boot" ? firstUpper : nextUpper;
     const measuredBootLower = e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0);
+    if (measuredBootLower > v1Costs.boot) v1BootUnderestimatedCases.lower++;
+    // Compare the available time with v1 before rounding the remaining budget.
+    const bootCanExceedV1 = e.boot.elapsedMs !== undefined ? e.boot.elapsedMs > v1Costs.boot :
+      slotElapsedMs === undefined || sumPairedDeltas([
+        slotElapsedMs + 1, -archiveLower, -v1Costs.boot, ...reviewTerms.map(ms => -ms)
+      ]) > 0;
+    if (bootCanExceedV1) v1BootUnderestimatedCases.upper++;
     bootErrorLower.push(Math.max(0, measuredBootLower - v1Costs.boot, v1Costs.boot - bootUpper));
     // Only a fixed order starting with the second diagnostic reorders this case.
     // Bound the time saved on a second failure, and charge time lost on a first failure.
@@ -551,6 +559,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const startupMs = receipts.map(row => row.evidence.boot)
       .filter(boot => boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
       .map(boot => boot.bootMs).sort((a, b) => a - b);
+    error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
     const count = startupMs.length;
     error.guestStartupWithoutFullBoot = {
@@ -912,6 +921,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
+        v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,

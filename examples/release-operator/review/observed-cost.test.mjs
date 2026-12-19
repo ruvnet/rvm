@@ -2051,6 +2051,7 @@ test("partial boot evidence bounds v1 cost error across all retained cases", () 
     assert.equal(error.coverage.total, 4);
     assert.equal(error.timedObservedDelayMs, null);
     assert.equal(error.v1BootMeanAbsoluteErrorLowerMs, (6.5 + 4) / 4);
+    assert.deepEqual(error.v1BootUnderestimatedCases, {lower: 1, upper: 3});
     return true;
   });
 });
@@ -2069,4 +2070,18 @@ test("the remaining slot time can exclude the modeled boot cost in either order"
       return true;
     });
   }
+});
+
+test("a measured boot at v1 cost and a slot ceiling at v1 cost exclude underestimation", () => {
+  const rows = [1, 2].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  rows[0].evidence.boot.elapsedMs = 5;
+  delete rows[0].evidence.archive.elapsedMs;
+  rows[1].verifiedAt = new Date(2 * 21600000 + 10).toISOString();
+  rows[1].evidence.archive.elapsedMs = 6;
+  delete rows[1].evidence.boot.elapsedMs;
+  assert.throws(() => run(...rows), error => {
+    assert.equal(error.coverage.complete, 0);
+    assert.deepEqual(error.v1BootUnderestimatedCases, {lower: 0, upper: 0});
+    return true;
+  });
 });
