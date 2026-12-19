@@ -1028,3 +1028,22 @@ test("pooled timings can conceal differences between recorded orders", () => {
   assert.deepEqual(orderHeadroom(first).measuredByFirstCheck.boot,
     {cases: 0, archiveMeanMs: null, bootMeanMs: null});
 });
+
+test("work after a first failure is measured from the second diagnostic", () => {
+  for (const first of ["archive", "boot"]) {
+    for (const archiveOK of [false, true]) for (const bootOK of [false, true]) {
+      const snapshot = fixture(first, archiveOK, bootOK);
+      const evidence = snapshot.receipts[0].evidence;
+      const second = evidence.order[1];
+      const result = orderHeadroomHistory([snapshot, snapshot]);
+      assert.equal(result.elapsedAfterFirstFailureMs, evidence[first].ok ? 0 : evidence[second].elapsedMs);
+    }
+  }
+  // Subtracting the two rounded totals would erase this short second interval.
+  const snapshot = fixture("archive", false, true);
+  snapshot.receipts[0].evidence.archive.elapsedMs = 80000000;
+  snapshot.receipts[0].evidence.boot.elapsedMs = 1e-9;
+  const result = orderHeadroom(snapshot);
+  assert.equal(result.totalDiagnosticElapsedMs - result.observedDelayMs, 0);
+  assert.equal(result.elapsedAfterFirstFailureMs, 1e-9);
+});

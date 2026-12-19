@@ -16,6 +16,7 @@ function summarize({ receipts, score }) {
   const { observedDelayMs, v1ModeledDelayMs, cases } = score;
   const archiveDurations = [], bootDurations = [], minimumDurations = [];
   const measuredDurations = [];
+  const durationsAfterFirstFailure = [];
   const fixedSavings = {archive: [], boot: []};
   const savings = [];
   let failingCases = 0;
@@ -23,6 +24,7 @@ function summarize({ receipts, score }) {
     const {archive, boot, order: [first, second]} = evidence;
     // Both diagnostics execute even when the first one reveals a failure.
     measuredDurations.push(archive.elapsedMs, boot.elapsedMs);
+    if (!evidence[first].ok) durationsAfterFirstFailure.push(evidence[second].elapsedMs);
     // Only switching the recorded order contributes a paired difference.
     fixedSavings[second].push(...savingTerms(evidence, second, first));
     savings.push(maximumFixedDurationSavingMs(evidence[first], evidence[second]));
@@ -53,6 +55,7 @@ function summarize({ receipts, score }) {
     measuredByFirstCheck,
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
     totalDiagnosticElapsedMs: sumPairedDeltas(measuredDurations),
+    elapsedAfterFirstFailureMs: sumPairedDeltas(durationsAfterFirstFailure),
     elapsedMsByDiagnostic: {
       archive: sumPairedDeltas(receipts.map(row => row.evidence.archive.elapsedMs)),
       boot: sumPairedDeltas(receipts.map(row => row.evidence.boot.elapsedMs))
