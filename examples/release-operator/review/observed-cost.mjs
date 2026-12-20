@@ -464,10 +464,18 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const firstLower = first === "boot" ? bootLower : archiveLower;
     const nextLower = second === "boot" ? bootLower : archiveLower;
     // A first failure fixes the reporting time even if the second timing is absent.
-    // Otherwise a known minimum above v1 already proves part of the absolute error.
     const delayDeltaLower = sumPairedDeltas([firstLower, e[first].ok ? nextLower : 0, -modeledDelay]);
     const reportingTimeKnown = complete || (!e[first].ok && e[first].elapsedMs !== undefined);
-    reportingErrorLower.push(reportingTimeKnown ? Math.abs(delayDeltaLower) : Math.max(0, delayDeltaLower));
+    // A deadline below v1 also proves an overestimate. After a first failure
+    // reserve the second probe's minimum duration: it still ran before the receipt.
+    if (reportingTimeKnown) {
+      reportingErrorLower.push(Math.abs(delayDeltaLower));
+    } else {
+      const overestimateLower = slotElapsedMs === undefined ? 0 : sumPairedDeltas([
+        modeledDelay, -(slotElapsedMs + 1), ...reviewTerms, e[first].ok ? 0 : nextLower
+      ]);
+      reportingErrorLower.push(Math.max(0, delayDeltaLower, overestimateLower));
+    }
     // Subtract the other probe and review together before rounding the budget.
     const remainingProbeMs = otherLower => slotElapsedMs === undefined ? maxDurationMs :
       Math.min(maxDurationMs, sumPairedDeltas([slotElapsedMs + 1, -otherLower, ...reviewTerms.map(ms => -ms)]));

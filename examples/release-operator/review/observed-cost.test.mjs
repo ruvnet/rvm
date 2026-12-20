@@ -2116,3 +2116,22 @@ test("opposite reporting errors cannot cancel when the second probe timing is mi
     return true;
   });
 });
+
+test("receipt deadline bounds v1 reporting error with an unmeasured first probe", () => {
+  for (const [first, second, firstFailedError] of [["archive", "boot", 21.5], ["boot", "archive", 2.5]]) {
+    for (const firstPassed of [true, false]) {
+      const row = receipt(first, true, true);
+      row.verifiedAt = new Date(21600000 + 4).toISOString();
+      delete row.evidence[first].elapsedMs;
+      row.evidence[first].ok = firstPassed;
+      row.evidence[second].elapsedMs = 2.5;
+      // Both probes finish before 5 ms. A first failure reports before 2.5 ms.
+      assert.throws(() => run(row), error => {
+        assert.equal(error.coverage.complete, 0);
+        assert.equal(error.timedObservedDelayMs, null);
+        assert.equal(error.v1ReportingDelayMeanAbsoluteErrorLowerMs, firstPassed ? 24 : firstFailedError);
+        return true;
+      });
+    }
+  }
+});
