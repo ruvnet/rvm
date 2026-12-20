@@ -1270,3 +1270,24 @@ test("outcome mix can reverse the pooled archive timing comparison", () => {
       assert.deepEqual(groups[outcome][first], {cases: 0, archiveMeanMs: null, bootMeanMs: null});
   }
 });
+
+test("standardized timing means require both orders for every observed outcome", () => {
+  const rows = [
+    ["archive", true, 98, 4], ["archive", true, 102, 6], ["boot", true, 110, 10],
+    ["archive", false, 10, 0], ["boot", false, 20, 5]
+  ].map(([first, passed, archiveMs, bootMs], index) => {
+    const row = fixture(first, passed, true).receipts[0];
+    row.id = "audit-" + (index + 1);
+    row.evidence.archive.elapsedMs = archiveMs;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  const sample = {schema: 1, receipts: rows};
+  const report = () => orderHeadroomHistory([sample, sample]).outcomeStandardizedMeanMs;
+  // Three passing cases and two archive failures determine both groups' weights.
+  assert.deepEqual(report(), {
+    archiveFirst: {archive: 64, boot: 3}, bootFirst: {archive: 74, boot: 8}
+  });
+  rows.pop();
+  assert.equal(report(), null);
+});

@@ -27,6 +27,24 @@ function meanTimingsByFirstCheck(receipts) {
   return result;
 }
 
+// Apply the full sample's outcome frequencies to both observed order groups.
+// If either group lacks an observed outcome, its full-sample mean is unidentified.
+function outcomeStandardizedMeans(groups, cases) {
+  const observed = Object.values(groups).filter(group => group.archive.cases + group.boot.cases > 0);
+  if (observed.some(group => !group.archive.cases || !group.boot.cases)) return null;
+  const result = {};
+  for (const first of ["archive", "boot"]) {
+    const means = {};
+    for (const check of ["archive", "boot"]) {
+      const terms = observed.map(group =>
+        (group.archive.cases + group.boot.cases) * group[first][check + "MeanMs"]);
+      means[check] = sumPairedDeltas(terms) / cases;
+    }
+    result[first + "First"] = means;
+  }
+  return result;
+}
+
 function summarize({ receipts, score }) {
   const { observedDelayMs, v1ModeledDelayMs, cases } = score;
   const archiveDurations = [], bootDurations = [], minimumDurations = [];
@@ -108,13 +126,15 @@ function summarize({ receipts, score }) {
     const errors = receipts.map(({evidence}) => Math.abs(evidence[check].elapsedMs - v1Costs[check]));
     v1DiagnosticMeanAbsoluteErrorMs[check] = sumPairedDeltas(errors) / cases;
   }
+  const measuredByOutcomeAndFirstCheck = Object.fromEntries(Object.entries(byOutcome)
+    .map(([outcome, rows]) => [outcome, meanTimingsByFirstCheck(rows)]));
   const underestimatedBoots = receipts.filter(({evidence}) => evidence.boot.elapsedMs > v1Costs.boot).length;
   return {
     v1BootUnderestimatedCases: {lower: underestimatedBoots, upper: underestimatedBoots},
     v1DiagnosticMeanAbsoluteErrorMs,
     measuredByFirstCheck: meanTimingsByFirstCheck(receipts),
-    measuredByOutcomeAndFirstCheck: Object.fromEntries(Object.entries(byOutcome)
-      .map(([outcome, rows]) => [outcome, meanTimingsByFirstCheck(rows)])),
+    measuredByOutcomeAndFirstCheck,
+    outcomeStandardizedMeanMs: outcomeStandardizedMeans(measuredByOutcomeAndFirstCheck, cases),
     jointFailureV1Order: jointFailureV1Order.cases
       ? {...jointFailureV1Order, excessDelayMs: sumPairedDeltas(jointFailurePenalties)} : null,
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
