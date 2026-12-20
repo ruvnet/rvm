@@ -187,6 +187,7 @@ function collectTimingHistory(pairs) {
   const timingOrigins = new WeakMap();
   const sourcesByTimingDigest = new Map();
   const generationById = new Map();
+  const claimByGeneration = new Map();
   for (const [bytes, timings] of pairs) {
     const source = timingSource(bytes, timings);
     const sha = source.checkpointSha256;
@@ -216,7 +217,19 @@ function collectTimingHistory(pairs) {
     // Each verified timing file binds exactly one checkpoint digest.
     try {
       validateSnapshotForPooling(joined.checkpoint);
-      if (!checkpoints.has(sha)) recordSnapshotGenerations(joined.checkpoint, generationById);
+      if (!checkpoints.has(sha) && checkpoint.generation !== undefined) {
+        recordSnapshotGenerations(checkpoint, generationById);
+        for (const {id} of checkpoint.receipts) {
+          const generation = generationById.get(id);
+          const first = claimByGeneration.get(generation);
+          if (first && first.receiptId !== id) {
+            const error = Error("Different audit receipts claim generation " + generation);
+            error.generationCollision = {generation, first, conflicting: {receiptId: id, checkpointSha256: sha}};
+            throw error;
+          }
+          if (!first) claimByGeneration.set(generation, {receiptId: id, checkpointSha256: sha});
+        }
+      }
     } catch (error) {
       if (error.generationConflict) {
         const conflict = error.generationConflict;
@@ -311,6 +324,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "inconsistent-boot-duration", ...error.bootTimingMismatch}));
     } else if (error.invalidDuration) {
       console.error(JSON.stringify({error: "invalid-full-duration", ...error.invalidDuration}));
+    } else if (error.generationCollision) {
+      console.error(JSON.stringify({error: "generation-collision", ...error.generationCollision}));
     } else if (error.generationConflict) {
       console.error(JSON.stringify({error: "conflicting-generation", ...error.generationConflict}));
     } else if (error.receiptConflict) {

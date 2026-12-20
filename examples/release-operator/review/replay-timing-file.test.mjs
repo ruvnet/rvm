@@ -857,3 +857,29 @@ test("contradictory receipt generations stop a timing stream at the second claim
     });
   }
 });
+
+test("two audit IDs cannot occupy the same declared generation in a timing stream", () => {
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  function pair(id, generation) {
+    const receipt = {id, mode: "audit", actualMoneyMovedCents: 0, evidence: {
+      order: ["archive", "boot"], archive: {ok: false, elapsedMs: 7}, boot: {ok: true, elapsedMs: 12}}};
+    const bytes = JSON.stringify({schema: 1, generation, receipts: [receipt]});
+    return [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: digest(bytes), rows: []})];
+  }
+  for (const [firstId, secondId] of [["audit-10", "audit-11"], ["audit-11", "audit-10"]]) {
+    const first = pair(firstId, 1), second = pair(secondId, 1);
+    function* stream() {
+      yield pair(secondId, undefined);
+      yield first;
+      yield first;
+      yield second;
+      assert.fail("read past conflicting generation owners");
+    }
+    assert.throws(() => replayTimingHistory(stream()), error => {
+      assert.deepEqual(error.generationCollision, {generation: 1,
+        first: {receiptId: firstId, checkpointSha256: digest(first[0])},
+        conflicting: {receiptId: secondId, checkpointSha256: digest(second[0])}});
+      return true;
+    });
+  }
+});
