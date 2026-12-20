@@ -2174,3 +2174,27 @@ test("incomplete pairs bound archive prediction error from measured time or rema
     });
   }
 });
+
+test("incomplete replay identifies the earliest receipt proving the largest v1 delay error", () => {
+  const rows = [24, 10, 38].map((elapsedMs, index) => {
+    const row = {...receipt("archive", false, true), id: "audit-" + (index + 1)};
+    row.evidence.archive.elapsedMs = elapsedMs;
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  const witness = sample => {
+    let result;
+    assert.throws(() => run(...sample), error => {
+      assert.equal(error.coverage.complete, 0);
+      result = error.largestV1ReportingDelayErrorLower;
+      return true;
+    });
+    return result;
+  };
+  assert.equal(witness(rows.slice(0, 1)), null);
+  assert.deepEqual(witness(rows), {receiptId: "audit-2", absoluteErrorLowerMs: 14});
+  delete rows[2].evidence.archive.elapsedMs;
+  rows[2].verifiedAt = new Date(3 * 21600000 + 4).toISOString();
+  rows[2].evidence.boot.elapsedMs = 2;
+  assert.deepEqual(witness(rows), {receiptId: "audit-3", absoluteErrorLowerMs: 21});
+});

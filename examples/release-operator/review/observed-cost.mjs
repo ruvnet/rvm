@@ -580,6 +580,14 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       .filter(boot => boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
       .map(boot => boot.bootMs).sort((a, b) => a - b);
     error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
+    // Strict comparison keeps the earliest receipt on a tie and leaves an
+    // uninformative all-zero sample without a witness.
+    let largest = null;
+    for (const [index, absoluteErrorLowerMs] of reportingErrorLower.entries()) {
+      if (absoluteErrorLowerMs > (largest?.absoluteErrorLowerMs ?? 0))
+        largest = {receiptId: receipts[index].id, absoluteErrorLowerMs};
+    }
+    error.largestV1ReportingDelayErrorLower = largest;
     error.v1ReportingDelayMeanAbsoluteErrorLowerMs = sumPairedDeltas(reportingErrorLower) / receipts.length;
     error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
@@ -946,6 +954,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
+        largestV1ReportingDelayErrorLower: error.largestV1ReportingDelayErrorLower,
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
