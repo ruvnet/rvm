@@ -390,13 +390,16 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     const {archive, boot} = holdout.receipts[i].evidence;
     return !archive.ok && !boot.ok;
   });
-  const recordedReportingTerms = afterTraining.flatMap(i => {
-    const evidence = holdout.receipts[i].evidence;
-    const [first, second] = evidence.order;
-    return evidence[first].ok
-      ? [evidence[first].elapsedMs, evidence[second].elapsedMs]
-      : [evidence[first].elapsedMs];
-  });
+  function withRecordedDelay(indices) {
+    const durations = indices.flatMap(i => {
+      const evidence = holdout.receipts[i].evidence;
+      const [first, second] = evidence.order;
+      return evidence[first].ok
+        ? [evidence[first].elapsedMs, evidence[second].elapsedMs]
+        : [evidence[first].elapsedMs];
+    });
+    return {...savingsFor(indices), recordedDelayMs: indices.length ? sumPairedDeltas(durations) : null};
+  }
   let excludingProvenOverlap;
   if (startedBeforeTrainingCompletion.length) {
     const excluded = new Set(startedBeforeTrainingCompletion);
@@ -418,9 +421,8 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
     slotsOpenedAfterTraining: afterTraining.map(i => holdout.receipts[i].id),
-    afterTrainingJointFailureSavings: savingsFor(afterTrainingJointFailures),
-    afterTrainingSavings: {...savingsFor(afterTraining),
-      recordedDelayMs: afterTraining.length ? sumPairedDeltas(recordedReportingTerms) : null},
+    afterTrainingJointFailureSavings: withRecordedDelay(afterTrainingJointFailures),
+    afterTrainingSavings: withRecordedDelay(afterTraining),
     reorderedCases, breakEvenDeltaMsPerReorderedCase, regressions, worstLeaveOneOut, oppositeTimingPredictions,
     trainingInputsSha256,
     holdoutInputsSha256, ...ledger,

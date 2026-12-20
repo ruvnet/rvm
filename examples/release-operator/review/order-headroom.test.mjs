@@ -75,7 +75,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
     afterTrainingSavings: {recordedDelayMs: null, cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
-    afterTrainingJointFailureSavings: {cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
+    afterTrainingJointFailureSavings: {recordedDelayMs: null, cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
     slotsOpenedAfterTraining: [], reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
     oppositeTimingPredictions: [], worstLeaveOneOut: null,
     regressions: {cases: 1, totalExtraMs: 12, worstExtraMs: 12, worstReceipt: "audit-10"},
@@ -979,7 +979,7 @@ test("post-training joint failure losses remain visible when both pooled compari
     assert.equal(report.afterTrainingSavings.savedVsRecordedMs, 11);
     assert.equal(report.bothFailed.savedVsV1OrderMs, 10);
     assert.deepEqual(report.afterTrainingJointFailureSavings,
-      {cases: 1, savedVsRecordedMs: -9, savedVsV1OrderMs: -9});
+      {recordedDelayMs: 3, cases: 1, savedVsRecordedMs: -9, savedVsV1OrderMs: -9});
   }
 });
 
