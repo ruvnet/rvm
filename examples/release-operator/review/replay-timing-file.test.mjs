@@ -352,7 +352,16 @@ test("a contradictory boot duration stops pooled replay before the next input", 
     yield [checkpoint, timings];
     throw Error("Read another input after an impossible full boot duration");
   }
-  assert.throws(() => replayTimingHistory(pairs()), /inconsistent with recorded guest startup/);
+  for (const run of [() => replayTimingFile(checkpoint, timings), () => replayTimingHistory(pairs())]) {
+    assert.throws(run, error => {
+      assert.deepEqual(error.bootTimingMismatch, {
+        checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+        timingsSha256: createHash("sha256").update(timings).digest("hex"),
+        receiptIndex: 0, rowIndex: 0, bootMs: 1200, suppliedMs: 100
+      });
+      return true;
+    });
+  }
 });
 
 test("the command reports a conflicting timing row as JSON without producing a score", t => {

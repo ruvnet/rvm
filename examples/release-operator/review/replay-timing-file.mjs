@@ -142,6 +142,12 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
           {checkpointSha256: source.checkpointSha256, receiptIndex};
         throw error;
       }
+      // The workbench rounds its nested startup interval to the nearest millisecond.
+      if (check === "boot" && Number.isSafeInteger(result.bootMs) && duration < result.bootMs - 0.5) {
+        const error = Error("Full boot duration is inconsistent with recorded guest startup");
+        error.bootTimingMismatch = {...source, receiptIndex, rowIndex, bootMs: result.bootMs, suppliedMs: duration};
+        throw error;
+      }
       if (timingOrigins && !Object.hasOwn(result, "elapsedMs"))
         timingOrigins.set(result, {...source, rowIndex});
       result.elapsedMs = duration;
@@ -289,6 +295,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "duplicate-timing", ...error.duplicateTiming}));
     } else if (error.missingOutcome) {
       console.error(JSON.stringify({error: "invalid-diagnostic-outcome", ...error.missingOutcome}));
+    } else if (error.bootTimingMismatch) {
+      console.error(JSON.stringify({error: "inconsistent-boot-duration", ...error.bootTimingMismatch}));
     } else if (error.invalidDuration) {
       console.error(JSON.stringify({error: "invalid-full-duration", ...error.invalidDuration}));
     } else if (error.receiptConflict) {
