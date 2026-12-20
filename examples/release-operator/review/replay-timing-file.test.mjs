@@ -883,3 +883,28 @@ test("two audit IDs cannot occupy the same declared generation in a timing strea
     });
   }
 });
+
+test("missing replay inputs identify the pair and any available checkpoint bytes", t => {
+  const dir = mkdtempSync(join(tmpdir(), "missing-timing-input-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+  const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+  const checkpoint = id => JSON.stringify({schema: 1, receipts: [{id, mode: "audit",
+    actualMoneyMovedCents: 0, evidence: {order: ["archive", "boot"],
+      archive: {ok: true, elapsedMs: 8}, boot: {ok: true, elapsedMs: 4}}}]});
+  const first = checkpoint("audit-1"), second = checkpoint("audit-2") + "\n";
+  writeFileSync(join(dir, "first.json"), first);
+  writeFileSync(join(dir, "second.json"), second);
+  writeFileSync(join(dir, "times.json"), JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: sha(first), rows: []}));
+  for (const [paths, detail] of [
+    [["absent.json", "times.json"], {pairIndex: 0, input: "checkpoint"}],
+    [["first.json", "times.json", "second.json", "absent.json"],
+      {pairIndex: 1, input: "timings", checkpointSha256: sha(second)}]
+  ]) {
+    const run = spawnSync(process.execPath, [cli, ...paths], {cwd: dir, encoding: "utf8"});
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, "");
+    assert.deepEqual(JSON.parse(run.stderr), {error: "replay-input-unavailable", code: "ENOENT", ...detail});
+  }
+});

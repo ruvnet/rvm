@@ -270,8 +270,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (!paths.length || paths.length % 2) throw Error("Expected pairs of CHECKPOINT.json TIMINGS.json");
   function* readPairs() {
     for (let i = 0; i < paths.length; i += 2) {
-      const checkpoint = readFileSync(paths[i]);
-      const timings = readFileSync(paths[i + 1]);
+      let checkpoint, timings;
+      try {
+        checkpoint = readFileSync(paths[i]);
+        timings = readFileSync(paths[i + 1]);
+      } catch (error) {
+        error.unavailableInput = {pairIndex: i / 2, code: error.code, input: "checkpoint"};
+        if (checkpoint !== undefined) {
+          error.unavailableInput.input = "timings";
+          error.unavailableInput.checkpointSha256 = digest(checkpoint);
+        }
+        throw error;
+      }
       yield [checkpoint, timings];
     }
   }
@@ -290,7 +300,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.durationAboveLimit) {
+    if (error.unavailableInput) {
+      console.error(JSON.stringify({error: "replay-input-unavailable", ...error.unavailableInput}));
+    } else if (error.durationAboveLimit) {
       console.error(JSON.stringify({error: "duration-above-limit", ...error.durationAboveLimit}));
     } else if (error.durationUnderflow) {
       console.error(JSON.stringify({error: "duration-underflow", ...error.durationUnderflow}));
