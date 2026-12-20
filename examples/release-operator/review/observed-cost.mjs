@@ -894,12 +894,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         snapshot = parseReplaySource(bytes);
       } catch (cause) {
         const invalidUtf8 = cause.code === "ERR_ENCODING_INVALID_ENCODED_DATA";
-        if (!invalidUtf8 && !(cause instanceof SyntaxError)) throw cause;
-        const error = Error("Unreadable replay checkpoint");
-        let category = "invalid-json";
+        let category;
         if (invalidUtf8) category = "invalid-utf8";
         else if (cause.code === "ERR_REPLAY_DUPLICATE_MEMBER") category = "duplicate-json-member";
-        error.invalidInput = {error: category,
+        else if (cause.durationUnderflow) category = "duration-underflow";
+        else if (cause instanceof SyntaxError) category = "invalid-json";
+        else throw cause;
+        const error = Error("Unreadable replay checkpoint");
+        error.invalidInput = {error: category, ...cause.durationUnderflow,
           inputIndex: hashes.length - 1, inputSha256: hashes.at(-1)};
         throw error;
       }

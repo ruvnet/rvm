@@ -2135,3 +2135,21 @@ test("receipt deadline bounds v1 reporting error with an unmeasured first probe"
     }
   }
 });
+
+test("checkpoint replay identifies the input containing a full duration that rounded to zero", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-checkpoint-underflow-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const cli = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  const valid = JSON.stringify({schema: 1, receipts: [receipt("archive", true, true)]});
+  const invalid = valid.replace('"elapsedMs":13.25', '"elapsedMs":1e-400');
+  const inputSha256 = createHash("sha256").update(invalid).digest("hex");
+  writeFileSync(join(dir, "valid.json"), valid);
+  writeFileSync(join(dir, "invalid.json"), invalid);
+  for (const inputs of [["invalid.json"], ["valid.json", "invalid.json"]]) {
+    const result = spawnSync(process.execPath, [cli, ...inputs], {cwd: dir, encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.deepEqual(JSON.parse(result.stderr), {error: "duration-underflow", key: "elapsedMs",
+      inputIndex: inputs.length - 1, inputSha256});
+  }
+});
