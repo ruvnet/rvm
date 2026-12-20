@@ -691,8 +691,11 @@ export function recordSnapshotGenerations(snapshot, generationById) {
   if (snapshot.generation === undefined) return;
   for (const [index, receipt] of snapshot.receipts.entries()) {
     const generation = snapshot.generation - snapshot.receipts.length + index + 1;
-    if (generationById.has(receipt.id) && generationById.get(receipt.id) !== generation)
-      throw Error("Conflicting generation for " + receipt.id);
+    if (generationById.has(receipt.id) && generationById.get(receipt.id) !== generation) {
+      const error = Error("Conflicting generation for " + receipt.id);
+      error.generationConflict = {receiptId: receipt.id, previous: generationById.get(receipt.id), incoming: generation};
+      throw error;
+    }
     generationById.set(receipt.id, generation);
   }
 }

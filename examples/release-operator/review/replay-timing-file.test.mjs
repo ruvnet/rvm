@@ -831,3 +831,29 @@ test("rounded duration limits identify the rejected source in the replay CLI", t
     }
   }
 });
+
+test("contradictory receipt generations stop a timing stream at the second claim", () => {
+  const receipts = Array.from({length: 64}, (_, i) => ({id: "audit-" + (100 + i),
+    mode: "audit", actualMoneyMovedCents: 0, evidence: {order: ["archive", "boot"],
+      archive: {ok: true, elapsedMs: 10}, boot: {ok: true, elapsedMs: 5}}}));
+  const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+  function pair(generation) {
+    const bytes = JSON.stringify({schema: 1, generation, receipts});
+    return [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256: sha(bytes), rows: []})];
+  }
+  const partial = pair(undefined), first = pair(64), conflicting = pair(65);
+  assert.equal(replayTimingHistory([partial, first, first]).cases, 64);
+  for (const [left, right, previous, incoming] of [[first, conflicting, 1, 2], [conflicting, first, 2, 1]]) {
+    function* stream() {
+      yield partial;
+      yield left;
+      yield right;
+      throw Error("Consumed input after a generation conflict");
+    }
+    assert.throws(() => replayTimingHistory(stream()), error => {
+      assert.deepEqual(error.generationConflict, {receiptId: "audit-100", previous, incoming,
+        previousCheckpointSha256: sha(left[0]), incomingCheckpointSha256: sha(right[0])});
+      return true;
+    });
+  }
+});

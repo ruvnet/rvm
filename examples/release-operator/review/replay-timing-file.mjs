@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {orderHeadroomHistory} from "./order-headroom.mjs";
-import {parseReplaySource, parseWindowSlots, receiptWindowCoverage, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
+import {parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 function digest(bytes) {
   // Node replaces unpaired surrogates with U+FFFD when hashing a string.
@@ -186,6 +186,7 @@ function collectTimingHistory(pairs) {
   const retained = new Map();
   const timingOrigins = new WeakMap();
   const sourcesByTimingDigest = new Map();
+  const generationById = new Map();
   for (const [bytes, timings] of pairs) {
     const source = timingSource(bytes, timings);
     const sha = source.checkpointSha256;
@@ -215,7 +216,18 @@ function collectTimingHistory(pairs) {
     // Each verified timing file binds exactly one checkpoint digest.
     try {
       validateSnapshotForPooling(joined.checkpoint);
+      if (!checkpoints.has(sha)) recordSnapshotGenerations(joined.checkpoint, generationById);
     } catch (error) {
+      if (error.generationConflict) {
+        const conflict = error.generationConflict;
+        for (const [digest, earlier] of checkpoints) {
+          if (earlier.generation !== undefined && earlier.receipts.some(row => row.id === conflict.receiptId)) {
+            conflict.previousCheckpointSha256 = digest;
+            break;
+          }
+        }
+        conflict.incomingCheckpointSha256 = sha;
+      }
       if (error.timingInterval) error.sources = [...sourcesByTimingDigest.values(), source];
       throw error;
     }
@@ -299,6 +311,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "inconsistent-boot-duration", ...error.bootTimingMismatch}));
     } else if (error.invalidDuration) {
       console.error(JSON.stringify({error: "invalid-full-duration", ...error.invalidDuration}));
+    } else if (error.generationConflict) {
+      console.error(JSON.stringify({error: "conflicting-generation", ...error.generationConflict}));
     } else if (error.receiptConflict) {
       console.error(JSON.stringify({error: "conflicting-receipts", ...error.receiptConflict}));
     } else if (error.timingConflict) {
