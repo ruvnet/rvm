@@ -1194,3 +1194,48 @@ test("opposing failures make some hindsight savings unreachable by either fixed 
   delete rows[0].evidence.boot.elapsedMs;
   assert.throws(score, error => error.coverage?.missingBoot === 1);
 });
+
+test("a consecutive joint failure run can account for the entire gain against frozen v1", () => {
+  const training = fixture("archive", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 2;
+  const rows = [[2, 9], [3, 9], [5, 2]].map(([slot, bootMs]) => {
+    const row = fixture("archive", false, false).receipts[0];
+    row.id = "audit-" + slot;
+    row.evidence.archive.elapsedMs = 5;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  const sample = {schema: 1, receipts: rows};
+  for (const run of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const result = () => run([training], [sample, sample], freezeFixedOrder([training])).v1TrainingComparator;
+    rows[1].id = "audit-3";
+    assert.equal(result().savedByMeasuredOrderMs, 5);
+    assert.equal(result().worstLeaveOneOut.remainingSavedMs, 1);
+    assert.deepEqual(result().worstJointRunOmission,
+      {first: "audit-2", last: "audit-3", omittedCases: 2, remainingCases: 1, remainingSavedMs: -3});
+    rows[1].id = "audit-4"; // The gap before 4 separates the first two gains.
+    assert.deepEqual(result().worstJointRunOmission,
+      {first: "audit-4", last: "audit-5", omittedCases: 2, remainingCases: 1, remainingSavedMs: 4});
+    rows[2].evidence.boot.ok = true;
+    assert.equal(result().worstJointRunOmission, undefined);
+    rows[2].evidence.boot.ok = false;
+  }
+});
+
+test("omission ranks maximal runs and requires remaining holdout evidence", () => {
+  const training = fixture("archive", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 1;
+  const rows = [2, 3, 5, 6].map(slot => {
+    const row = fixture("archive", false, false).receipts[0];
+    row.id = "audit-" + slot;
+    row.evidence.archive.elapsedMs = 1;
+    return row;
+  });
+  const omit = () => fixedOrderHoldout([training], [{schema: 1, receipts: rows}])
+    .v1TrainingComparator.worstJointRunOmission;
+  assert.equal(omit().first, "audit-2");
+  rows[3].evidence.boot.elapsedMs++;
+  assert.equal(omit().first, "audit-5");
+  rows.splice(0, 2);
+  assert.equal(omit(), undefined);
+});

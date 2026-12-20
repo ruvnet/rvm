@@ -239,6 +239,34 @@ function leaveOneOutSavings(receipts, savings) {
   };
 }
 
+// Sensitivity to omitting one maximal sequence of joint failures in adjacent slots.
+// Adjacency is observable even when the underlying cause of the failures is unknown.
+function worstJointRunOmission(receipts, savings) {
+  const failedBoth = ({evidence}) => !evidence.archive.ok && !evidence.boot.ok;
+  let worst;
+  let start = 0;
+  while (start < receipts.length) {
+    let end = start + 1;
+    if (failedBoth(receipts[start])) {
+      while (end < receipts.length && failedBoth(receipts[end]) &&
+          Number(receipts[end].id.slice(6)) - Number(receipts[end - 1].id.slice(6)) === 1) end++;
+      const omittedCases = end - start;
+      if (omittedCases >= 2 && omittedCases < receipts.length) {
+        const terms = savings.slice(start, end).flat();
+        // Compare paired terms directly; earliest run wins an exact tie.
+        if (!worst || sumPairedDeltas([...terms, ...worst.terms.map(ms => -ms)]) > 0)
+          worst = {start, end, terms};
+      }
+    }
+    start = end;
+  }
+  if (!worst) return undefined;
+  const omittedCases = worst.end - worst.start;
+  return {first: receipts[worst.start].id, last: receipts[worst.end - 1].id,
+    omittedCases, remainingCases: receipts.length - omittedCases,
+    remainingSavedMs: sumPairedDeltas([...savings.slice(0, worst.start), ...savings.slice(worst.end)].flat())};
+}
+
 function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, generationById}) {
   // Work relative to the final training slot so epoch-sized numbers do not
   // discard the fractional milliseconds in measured durations.
@@ -381,7 +409,9 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   regressions.totalExtraMs = sumPairedDeltas(regressionDeltas);
   bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
+  const jointOmission = worstJointRunOmission(holdout.receipts, v1Savings);
   const v1TrainingComparator = {
+    ...(jointOmission && {worstJointRunOmission: jointOmission}),
     selected: v1Selection,
     measuredOrderCases,
     holdoutDelayMs: comparison.fixedOrderDelayMs[v1Selection],
