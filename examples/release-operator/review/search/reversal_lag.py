@@ -279,12 +279,16 @@ def limits(width, prior):
     }
 
 
-def exclusive_failure_runs(archive_only, boot_only, correct_slots, outcomes_by_slot, last_slot, *, after_joint):
-    """Measure lag from an adjacent opposite or joint failure into an exclusive failure."""
+def exclusive_failure_runs(archive_only, boot_only, correct_slots, outcomes_by_slot, last_slot, *, after_joint=False, after_both_passed=False):
+    """Measure lag into an exclusive failure from the specified adjacent outcome."""
+    if after_joint and after_both_passed:
+        raise ValueError("Select a single preceding outcome")
     runs = []
     for check, current, opposite in (("archive", archive_only, boot_only),
                                      ("boot", boot_only, archive_only)):
         predecessor = (False, False) if after_joint else (check == "archive", check == "boot")
+        if after_both_passed:
+            predecessor = (True, True)
         for start in current:
             if outcomes_by_slot.get(start - 1) != predecessor:
                 continue
@@ -412,6 +416,8 @@ def replay_grid_orders(checkpoint):
                                   archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=False),
                               "after_joint_failure": exclusive_failure_runs(
                                   archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=True),
+                              "after_both_passed": exclusive_failure_runs(
+                                  archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_both_passed=True),
                               "versus_recorded_failure_order": comparison,
                               "archive_first_failed_slots": key, "settings": failure_groups[key],
                               "weakly_dominates_settings": sorted(dominated)})
@@ -422,9 +428,9 @@ def replay_grid_orders(checkpoint):
     matches = {s for s, first in recorded_first.items()
                if s in (logged_archive if first == "archive" else logged_boot)}
 
-    def recorded_runs(after_joint):
+    def recorded_runs(**transition):
         logged_runs = exclusive_failure_runs(logged_archive, logged_boot, matches, outcomes_by_slot,
-                                             checkpoint["lastSlot"], after_joint=after_joint)
+                                             checkpoint["lastSlot"], **transition)
         for run in logged_runs:
             confirmed = run.pop("observations_before_first_match")
             run_start = run["start_slot"]
@@ -442,6 +448,7 @@ def replay_grid_orders(checkpoint):
                        "recorded_order_mismatches": len(different)})
     return {"recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
             "recorded_after_joint_failure": recorded_runs(after_joint=True),
+            "recorded_after_both_passed": recorded_runs(after_both_passed=True),
             "compared_slots": slots[start:], "warmup_receipts": start,
             "failed_slots": sorted(failed),
             "failure_order_groups": ranked_groups,

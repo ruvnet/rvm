@@ -695,6 +695,25 @@ class ReversalTests(unittest.TestCase):
         rows[-2]["id"], rows[-1]["id"] = "audit-4", "audit-5"
         self.assertEqual(report()["recorded_after_joint_failure"], [])
 
+    def test_first_exclusive_failure_after_both_passed(self):
+        from reversal_lag import replay_grid_orders
+        for failing, other in (("archive", "boot"), ("boot", "archive")):
+            rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+                failing: {"ok": i < 32}, other: {"ok": True}}} for i in range(38)]
+            rows[34]["evidence"]["order"] = [failing, other]
+            checkpoint = {"schema": 1, "generation": len(rows), "lastSlot": 37, "receipts": rows}
+            report = replay_grid_orders(checkpoint)
+            logged, = report["recorded_after_both_passed"]
+            self.assertEqual((logged["start_slot"], logged["earliest_possible_match_lag"],
+                              logged["first_confirmed_match_lag"]), (32, 0, 2))
+            group = next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+            run, = group["after_both_passed"]
+            self.assertEqual(run["observations_before_first_match"], 4 if failing == "archive" else 0)
+            for i in range(32, 38):
+                rows[i]["id"] = f"audit-{i + 1}"
+            checkpoint["lastSlot"] = 38
+            self.assertEqual(replay_grid_orders(checkpoint)["recorded_after_both_passed"], [])
+
     def test_frozen_candidate(self):
         row = limits(16, 1)
         self.assertEqual((row["archive_after_boot"], row["boot_after_archive"]), (14, 3))
