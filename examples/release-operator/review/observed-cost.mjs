@@ -596,9 +596,10 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
-    const startupMs = receipts.map(row => row.evidence.boot)
-      .filter(boot => boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
-      .map(boot => boot.bootMs).sort((a, b) => a - b);
+    const startup = receipts.filter(({evidence: {boot}}) =>
+      boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
+      .map(({id, evidence: {boot}}) => ({receiptId: id, bootMs: boot.bootMs}))
+      .sort((a, b) => a.bootMs - b.bootMs);
     error.v1ReportingDelayUnderestimatedCases = reportingUnderestimates;
     error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
     // Strict comparison keeps the earliest receipt on a tie and leaves an
@@ -612,10 +613,13 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     error.v1ReportingDelayMeanAbsoluteErrorLowerMs = sumPairedDeltas(reportingErrorLower) / receipts.length;
     error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
-    const count = startupMs.length;
+    const count = startup.length;
     error.guestStartupWithoutFullBoot = {
       cases: count,
-      medianMs: count ? (startupMs[Math.floor((count - 1) / 2)] + startupMs[Math.floor(count / 2)]) / 2 : null
+      medianMs: count ? (startup[Math.floor((count - 1) / 2)].bootMs + startup[Math.floor(count / 2)].bootMs) / 2 : null,
+      // Nearest rank describes this retained sample. Stable sort preserves receipt order on ties.
+      p95Ms: count ? startup[Math.ceil(95 * count / 100) - 1].bootMs : null,
+      slowest: count ? startup.find(row => row.bootMs === startup.at(-1).bootMs) : null
     };
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),

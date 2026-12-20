@@ -1986,12 +1986,23 @@ test("guest startup observations remain descriptive when full boot timing is mis
       return true;
     });
   };
-  assess({cases: 4, medianMs: 3});
+  assess({cases: 4, medianMs: 3, p95Ms: 8, slowest: {receiptId: "audit-3", bootMs: 8}});
   rows[0].evidence.boot.elapsedMs = 5;
   delete rows[0].evidence.archive.elapsedMs;
-  assess({cases: 3, medianMs: 2});
+  assess({cases: 3, medianMs: 2, p95Ms: 8, slowest: {receiptId: "audit-3", bootMs: 8}});
   for (const row of rows) delete row.evidence.boot.bootMs;
-  assess({cases: 0, medianMs: null});
+  assess({cases: 0, medianMs: null, p95Ms: null, slowest: null});
+  // With 20 distinct observations the nearest-rank p95 excludes the one outlier.
+  rows.length = 0;
+  for (let i = 1; i <= 20; i++) {
+    const row = {...receipt("archive", true, true), id: "audit-" + i};
+    delete row.evidence.boot.elapsedMs;
+    row.evidence.boot.bootMs = i === 2 ? 8990 : 1500;
+    rows.push(row);
+  }
+  assess({cases: 20, medianMs: 1500, p95Ms: 1500, slowest: {receiptId: "audit-2", bootMs: 8990}});
+  rows[0].evidence.boot.bootMs = 8990;
+  assess({cases: 20, medianMs: 1500, p95Ms: 8990, slowest: {receiptId: "audit-1", bootMs: 8990}});
 });
 
 test("an incomplete pair retains the diagnostic time left after both review steps", () => {
