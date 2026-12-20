@@ -20,6 +20,7 @@ function summarize({ receipts, score }) {
   const jointFailureV1Order = {cases: 0, agreed: 0, reversed: 0, tied: 0};
   const jointFailurePenalties = [];
   let largestV1ReportingDelayError = null;
+  let underestimatedReportingDelays = 0;
   const durationsAfterFirstFailure = [];
   const fixedSavings = {archive: [], boot: []};
   const savings = [];
@@ -45,6 +46,7 @@ function summarize({ receipts, score }) {
       evidence[first].ok ? evidence[second].elapsedMs : 0,
       -modeledDelay
     ]);
+    if (reportingError > 0) underestimatedReportingDelays++;
     const magnitude = Math.abs(reportingError);
     absoluteReportingErrors.push(magnitude);
     // Pooled receipts are chronological, so equal discrepancies retain the earliest slot.
@@ -107,6 +109,7 @@ function summarize({ receipts, score }) {
       boot: sumPairedDeltas(receipts.map(row => row.evidence.boot.elapsedMs))
     },
     largestV1ReportingDelayError,
+    v1ReportingDelayUnderestimatedCases: {lower: underestimatedReportingDelays, upper: underestimatedReportingDelays},
     v1ReportingDelayMeanAbsoluteErrorMs: sumPairedDeltas(absoluteReportingErrors) / cases,
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs: sumPairedDeltas(minimumDurations),
     fixedOrderDelayMs: {archiveFirst: sumPairedDeltas(archiveDurations),

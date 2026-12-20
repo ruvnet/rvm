@@ -1151,3 +1151,21 @@ test("completing a timing pair resolves the v1 boot underestimate count", () => 
   rows[2].evidence.boot.elapsedMs = 4;
   assert.deepEqual(evaluate().v1BootUnderestimatedCases, {lower: 0, upper: 0});
 });
+
+test("paired reporting delay resolves the v1 underestimate count without counting ties", () => {
+  const first = fixture("boot", true, false);
+  first.receipts[0].evidence.boot.elapsedMs = 6; // First failure exceeds the 5 ms model.
+  const second = fixture("archive", true, true);
+  second.receipts[0].id = "audit-2";
+  const boot = second.receipts[0].evidence.boot;
+  delete boot.elapsedMs;
+  const evaluate = () => orderHeadroomHistory([first, second, first]);
+  assert.throws(evaluate, error => {
+    assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower: 1, upper: 2});
+    return true;
+  });
+  boot.elapsedMs = 18; // Both passed in 30 ms against a 29 ms model.
+  assert.deepEqual(evaluate().v1ReportingDelayUnderestimatedCases, {lower: 2, upper: 2});
+  boot.elapsedMs = 17;
+  assert.deepEqual(evaluate().v1ReportingDelayUnderestimatedCases, {lower: 1, upper: 1});
+});
