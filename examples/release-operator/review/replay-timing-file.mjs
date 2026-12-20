@@ -18,6 +18,10 @@ function parseBoundSource(bytes, input, source) {
   try {
     return parseReplaySource(bytes);
   } catch (error) {
+    if (error.durationAboveLimit) {
+      error.durationAboveLimit = {...error.durationAboveLimit, input, ...source};
+      throw error;
+    }
     if (error.durationUnderflow) {
       error.durationUnderflow = {...error.durationUnderflow, input, ...source};
       throw error;
@@ -255,7 +259,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.durationUnderflow) {
+    if (error.durationAboveLimit) {
+      console.error(JSON.stringify({error: "duration-above-limit", ...error.durationAboveLimit}));
+    } else if (error.durationUnderflow) {
       console.error(JSON.stringify({error: "duration-underflow", ...error.durationUnderflow}));
     } else if (error.invalidUtf8) {
       console.error(JSON.stringify({error: "invalid-utf8", ...error.invalidUtf8}));

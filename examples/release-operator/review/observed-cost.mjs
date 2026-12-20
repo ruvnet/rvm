@@ -33,8 +33,11 @@ export function parseReplaySource(bytes) {
     if (value === maxDurationMs && ["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key)) {
       const mantissa = context.source.split(/[eE]/, 1)[0];
       const digits = mantissa.replace(".", "").replace(/^0+|0+$/g, "");
-      if (digits > String(maxDurationMs).replace(/0+$/, ""))
-        throw Error("Invalid full check duration");
+      if (digits > String(maxDurationMs).replace(/0+$/, "")) {
+        const error = Error("Invalid full check duration");
+        error.durationAboveLimit = {key, maximumMs: maxDurationMs};
+        throw error;
+      }
     }
     // JSON numbers below the binary64 range round to zero before scoring.
     if (value === 0 && /^[^eE]*[1-9]/.test(context.source)) {
@@ -916,11 +919,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         let category;
         if (invalidUtf8) category = "invalid-utf8";
         else if (cause.code === "ERR_REPLAY_DUPLICATE_MEMBER") category = "duplicate-json-member";
+        else if (cause.durationAboveLimit) category = "duration-above-limit";
         else if (cause.durationUnderflow) category = "duration-underflow";
         else if (cause instanceof SyntaxError) category = "invalid-json";
         else throw cause;
         const error = Error("Unreadable replay checkpoint");
-        error.invalidInput = {error: category, ...cause.durationUnderflow,
+        error.invalidInput = {error: category, ...cause.durationUnderflow, ...cause.durationAboveLimit,
           inputIndex: hashes.length - 1, inputSha256: hashes.at(-1)};
         throw error;
       }
