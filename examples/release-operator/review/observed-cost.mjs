@@ -274,8 +274,8 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   const timingPriorityIds = [];
   let widestReportingDelayInterval = null;
   let widestSavingsInterval = null;
-  let minimumReportingDelayLowerMs = 0;
-  let minimumReportingDelayUpperMs = 0;
+  const minimumReportingDelayLowerTerms = [];
+  const minimumReportingDelayUpperTerms = [];
   const archiveErrorLower = [];
   const bootErrorLower = [];
   const reportingErrorLower = [];
@@ -519,18 +519,18 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       upperDeltas[orderKey].push(-nextLower);
     }
     // Even perfect ordering must incur the cheaper of the two reporting delays.
-    minimumReportingDelayLowerMs += Math.min(
+    minimumReportingDelayLowerTerms.push(Math.min(
       firstLower + (e[first].ok ? nextLower : 0),
       nextLower + (e[second].ok ? firstLower : 0)
-    );
+    ));
     // With two failures either order stops reporting at its first failure.
     // The quicker probe takes at most half of their shared elapsed time budget.
     const oracleIntervalUpper = outcome === "bothFailed" ? intervalUpper / 2 : intervalUpper;
-    minimumReportingDelayUpperMs += Math.min(
+    minimumReportingDelayUpperTerms.push(Math.min(
       oracleIntervalUpper,
       firstUpper + (e[first].ok ? nextUpper : 0),
       nextUpper + (e[second].ok ? firstUpper : 0)
-    );
+    ));
     if (!complete) {
       // A measured first failure fixes the reporting delay for the recorded order.
       // The missing second duration still prevents a paired comparison.
@@ -641,7 +641,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     if (error.retainedReportingDelayLowerMs > 0) {
       error.retainedFixedDurationGainLowerFraction = savingsLower === 0 ? 0 : Math.max(
         savingsLower / error.retainedReportingDelayUpperMs,
-        savingsLower / (savingsLower + minimumReportingDelayUpperMs)
+        savingsLower / sumPairedDeltas([savingsLower, ...minimumReportingDelayUpperTerms])
       );
     }
     // Gain = saving / (saving + unavoidable delay). Bound each term in
@@ -651,7 +651,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     if (error.retainedReportingDelayLowerMs > 0) {
       error.retainedFixedDurationGainUpperFraction = savingsUpper === 0 ? 0 : Math.min(
         savingsUpper / error.retainedReportingDelayLowerMs,
-        savingsUpper / (savingsUpper + minimumReportingDelayLowerMs)
+        savingsUpper / sumPairedDeltas([savingsUpper, ...minimumReportingDelayLowerTerms])
       );
     }
     if (missingSlotRanges.length) error.missingSlotRanges = missingSlotRanges;

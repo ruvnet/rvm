@@ -2217,3 +2217,22 @@ test("incomplete timings bound how many reporting delays v1 underestimated", () 
     return true;
   });
 });
+
+test("the incomplete replay gain ceiling retains small unavoidable delays across receipts", () => {
+  const unavoidable = [80000000, ...Array(8).fill(5e-9)];
+  const rows = unavoidable.map((elapsedMs, i) => {
+    const row = receipt("archive", false, true);
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = elapsedMs;
+    return row;
+  });
+  const missing = receipt("archive", true, false);
+  missing.id = "audit-10";
+  delete missing.evidence.archive.elapsedMs;
+  missing.evidence.boot.elapsedMs = 0;
+  assert.throws(() => run(...rows, missing), error => {
+    assert.equal(error.retainedFixedDurationSavingsUpperMs, 86400000);
+    assert.equal(error.retainedFixedDurationGainUpperFraction, 86400000 / (166400000 + 4e-8));
+    return true;
+  });
+});
