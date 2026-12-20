@@ -2198,3 +2198,22 @@ test("incomplete replay identifies the earliest receipt proving the largest v1 d
   rows[2].evidence.boot.elapsedMs = 2;
   assert.deepEqual(witness(rows), {receiptId: "audit-3", absoluteErrorLowerMs: 21});
 });
+
+test("incomplete timings bound how many reporting delays v1 underestimated", () => {
+  const rows = Array.from({length: 5}, (_, index) => {
+    const row = {...receipt("archive", false, true), id: "audit-" + (index + 1)};
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  // Exact first failure times: one underestimate, one match, one overestimate.
+  [30, 24, 12].forEach((elapsedMs, index) => { rows[index].evidence.archive.elapsedMs = elapsedMs; });
+  delete rows[3].evidence.archive.elapsedMs;
+  delete rows[4].evidence.archive.elapsedMs;
+  // Slot four must finish before 24 ms. Slot five has no recorded deadline.
+  rows[3].verifiedAt = new Date(4 * 21600000 + 23).toISOString();
+  assert.throws(() => run(...rows), error => {
+    assert.equal(error.coverage.complete, 0);
+    assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower: 1, upper: 2});
+    return true;
+  });
+});

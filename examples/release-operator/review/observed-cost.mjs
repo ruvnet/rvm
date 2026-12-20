@@ -276,6 +276,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   const archiveErrorLower = [];
   const bootErrorLower = [];
   const reportingErrorLower = [];
+  const reportingUnderestimates = {lower: 0, upper: 0};
   const v1BootUnderestimatedCases = {lower: 0, upper: 0};
   const incompleteReportingLowerTerms = [];
   const incompleteReportingUpperTerms = [];
@@ -472,12 +473,16 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const reportingTimeKnown = complete || (!e[first].ok && e[first].elapsedMs !== undefined);
     // A deadline below v1 also proves an overestimate. After a first failure
     // reserve the second probe's minimum duration: it still ran before the receipt.
+    if (delayDeltaLower > 0) reportingUnderestimates.lower++;
     if (reportingTimeKnown) {
+      if (delayDeltaLower > 0) reportingUnderestimates.upper++;
       reportingErrorLower.push(Math.abs(delayDeltaLower));
     } else {
       const overestimateLower = slotElapsedMs === undefined ? 0 : sumPairedDeltas([
         modeledDelay, -(slotElapsedMs + 1), ...reviewTerms, e[first].ok ? 0 : nextLower
       ]);
+      // A deadline equal to v1 is exclusive, so it rules out an underestimate.
+      if (slotElapsedMs === undefined || overestimateLower < 0) reportingUnderestimates.upper++;
       reportingErrorLower.push(Math.max(0, delayDeltaLower, overestimateLower));
     }
     // Subtract the other probe and review together before rounding the budget.
@@ -579,6 +584,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const startupMs = receipts.map(row => row.evidence.boot)
       .filter(boot => boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
       .map(boot => boot.bootMs).sort((a, b) => a - b);
+    error.v1ReportingDelayUnderestimatedCases = reportingUnderestimates;
     error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
     // Strict comparison keeps the earliest receipt on a tie and leaves an
     // uninformative all-zero sample without a witness.
@@ -953,6 +959,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
+        v1ReportingDelayUnderestimatedCases: error.v1ReportingDelayUnderestimatedCases,
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
         largestV1ReportingDelayErrorLower: error.largestV1ReportingDelayErrorLower,
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
