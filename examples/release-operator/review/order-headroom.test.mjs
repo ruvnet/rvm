@@ -1239,3 +1239,34 @@ test("omission ranks maximal runs and requires remaining holdout evidence", () =
   rows.splice(0, 2);
   assert.equal(omit(), undefined);
 });
+
+test("outcome mix can reverse the pooled archive timing comparison", () => {
+  const rows = [];
+  function add(first, archiveOK, elapsedMs, count) {
+    for (let i = 0; i < count; i++) {
+      const row = fixture(first, archiveOK, true).receipts[0];
+      row.id = "audit-" + (rows.length + 1);
+      row.evidence.archive.elapsedMs = elapsedMs;
+      rows.push(row);
+    }
+  }
+  add("archive", true, 100, 3);
+  add("archive", false, 10, 1);
+  add("boot", true, 110, 1);
+  add("boot", false, 20, 3);
+  const snapshot = {schema: 1, receipts: rows};
+  const result = orderHeadroomHistory([snapshot, snapshot]);
+  assert.equal(result.measuredByFirstCheck.archive.archiveMeanMs, 77.5);
+  assert.equal(result.measuredByFirstCheck.boot.archiveMeanMs, 42.5);
+  const groups = result.measuredByOutcomeAndFirstCheck;
+  assert.deepEqual(groups.bothPassed, {
+    archive: {cases: 3, archiveMeanMs: 100, bootMeanMs: 3},
+    boot: {cases: 1, archiveMeanMs: 110, bootMeanMs: 3}
+  });
+  assert.equal(groups.archiveFailedOnly.archive.archiveMeanMs, 10);
+  assert.equal(groups.archiveFailedOnly.boot.archiveMeanMs, 20);
+  for (const outcome of ["bothFailed", "bootFailedOnly"]) {
+    for (const first of ["archive", "boot"])
+      assert.deepEqual(groups[outcome][first], {cases: 0, archiveMeanMs: null, bootMeanMs: null});
+  }
+});

@@ -12,6 +12,21 @@ export function orderHeadroomHistory(snapshots) {
   return summarize(replayHistoryWithReceipts(snapshots));
 }
 
+// Descriptive only: even within one outcome the cases observed in each order can differ.
+function meanTimingsByFirstCheck(receipts) {
+  const result = {};
+  for (const first of ["archive", "boot"]) {
+    const group = receipts.filter(({evidence}) => evidence.order[0] === first);
+    const cases = group.length;
+    result[first] = {
+      cases,
+      archiveMeanMs: cases ? sumPairedDeltas(group.map(row => row.evidence.archive.elapsedMs)) / cases : null,
+      bootMeanMs: cases ? sumPairedDeltas(group.map(row => row.evidence.boot.elapsedMs)) / cases : null
+    };
+  }
+  return result;
+}
+
 function summarize({ receipts, score }) {
   const { observedDelayMs, v1ModeledDelayMs, cases } = score;
   const archiveDurations = [], bootDurations = [], minimumDurations = [];
@@ -81,16 +96,12 @@ function summarize({ receipts, score }) {
       failureModeledMs += modeledDelay;
     }
   }
-  // Descriptive only: the cases observed in each order can differ.
-  const measuredByFirstCheck = {};
-  for (const first of ["archive", "boot"]) {
-    const group = receipts.filter(({evidence}) => evidence.order[0] === first);
-    const cases = group.length;
-    measuredByFirstCheck[first] = {
-      cases,
-      archiveMeanMs: cases ? sumPairedDeltas(group.map(row => row.evidence.archive.elapsedMs)) / cases : null,
-      bootMeanMs: cases ? sumPairedDeltas(group.map(row => row.evidence.boot.elapsedMs)) / cases : null
-    };
+  const byOutcome = {bothPassed: [], archiveFailedOnly: [], bootFailedOnly: [], bothFailed: []};
+  for (const row of receipts) {
+    const {archive, boot} = row.evidence;
+    const outcome = archive.ok ? (boot.ok ? "bothPassed" : "bootFailedOnly")
+                               : (boot.ok ? "archiveFailedOnly" : "bothFailed");
+    byOutcome[outcome].push(row);
   }
   const v1DiagnosticMeanAbsoluteErrorMs = {};
   for (const check of ["archive", "boot"]) {
@@ -101,7 +112,9 @@ function summarize({ receipts, score }) {
   return {
     v1BootUnderestimatedCases: {lower: underestimatedBoots, upper: underestimatedBoots},
     v1DiagnosticMeanAbsoluteErrorMs,
-    measuredByFirstCheck,
+    measuredByFirstCheck: meanTimingsByFirstCheck(receipts),
+    measuredByOutcomeAndFirstCheck: Object.fromEntries(Object.entries(byOutcome)
+      .map(([outcome, rows]) => [outcome, meanTimingsByFirstCheck(rows)])),
     jointFailureV1Order: jointFailureV1Order.cases
       ? {...jointFailureV1Order, excessDelayMs: sumPairedDeltas(jointFailurePenalties)} : null,
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
