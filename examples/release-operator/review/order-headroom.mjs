@@ -22,6 +22,7 @@ function summarize({ receipts, score }) {
   let largestV1ReportingDelayError = null;
   let underestimatedReportingDelays = 0;
   const durationsAfterFirstFailure = [];
+  const hindsightPenalties = {archive: [], boot: []};
   const fixedSavings = {archive: [], boot: []};
   const savings = [];
   const failureReportingTerms = [];
@@ -55,6 +56,11 @@ function summarize({ receipts, score }) {
     // Both diagnostics execute even when the first one reveals a failure.
     measuredDurations.push(archive.elapsedMs, boot.elapsedMs);
     if (!evidence[first].ok) durationsAfterFirstFailure.push(evidence[second].elapsedMs);
+    // The slower fixed order pays the paired difference from the hindsight choice.
+    // Common costs cancel within each receipt before pooling.
+    const [gain, loss] = savingTerms(evidence, "archive", "boot");
+    if (gain > -loss) hindsightPenalties.boot.push(gain, loss);
+    else if (gain < -loss) hindsightPenalties.archive.push(-gain, -loss);
     // Only switching the recorded order contributes a paired difference.
     fixedSavings[second].push(...savingTerms(evidence, second, first));
     savings.push(maximumFixedDurationSavingMs(evidence[first], evidence[second]));
@@ -114,6 +120,8 @@ function summarize({ receipts, score }) {
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs: sumPairedDeltas(minimumDurations),
     fixedOrderDelayMs: {archiveFirst: sumPairedDeltas(archiveDurations),
                        bootFirst: sumPairedDeltas(bootDurations)},
+    bestFixedExcessOverHindsightMs: Math.min(sumPairedDeltas(hindsightPenalties.archive),
+      sumPairedDeltas(hindsightPenalties.boot)),
     bestFixedOrderGainFraction: observedDelayMs > 0
       ? Math.max(sumPairedDeltas(fixedSavings.archive), sumPairedDeltas(fixedSavings.boot)) / observedDelayMs
       : null,

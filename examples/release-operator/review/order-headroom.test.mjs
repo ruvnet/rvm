@@ -1169,3 +1169,28 @@ test("paired reporting delay resolves the v1 underestimate count without countin
   boot.elapsedMs = 17;
   assert.deepEqual(evaluate().v1ReportingDelayUnderestimatedCases, {lower: 1, upper: 1});
 });
+
+test("opposing failures make some hindsight savings unreachable by either fixed order", () => {
+  const rows = [fixture("archive", false, true), fixture("archive", true, false)]
+    .map(({receipts: [row]}, i) => {
+      row.id = "audit-" + (i + 1);
+      row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 10;
+      return row;
+    });
+  const sample = {schema: 1, receipts: rows};
+  const score = () => orderHeadroomHistory([sample, sample]);
+  assert.equal(score().maximumGainFraction, 1 / 3);
+  assert.equal(score().bestFixedOrderGainFraction, 0);
+  assert.equal(score().bestFixedExcessOverHindsightMs, 10);
+  // Large order-independent delays must not erase a small conditional penalty.
+  const common = fixture("boot", true, true).receipts[0];
+  common.id = "audit-3";
+  common.evidence.archive.elapsedMs = common.evidence.boot.elapsedMs = 86000000;
+  rows.push(common);
+  rows[1].evidence.archive.elapsedMs = 1e-9;
+  assert.equal(score().bestFixedExcessOverHindsightMs, 1e-9);
+  rows[1].evidence.boot.ok = true;
+  assert.equal(score().bestFixedExcessOverHindsightMs, 0);
+  delete rows[0].evidence.boot.elapsedMs;
+  assert.throws(score, error => error.coverage?.missingBoot === 1);
+});
