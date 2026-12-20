@@ -273,6 +273,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   let widestSavingsInterval = null;
   let minimumReportingDelayLowerMs = 0;
   let minimumReportingDelayUpperMs = 0;
+  const archiveErrorLower = [];
   const bootErrorLower = [];
   const reportingErrorLower = [];
   const v1BootUnderestimatedCases = {lower: 0, upper: 0};
@@ -488,10 +489,13 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const measuredBootLower = e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0);
     if (measuredBootLower > v1Costs.boot) v1BootUnderestimatedCases.lower++;
     // Compare the available time with v1 before rounding the remaining budget.
-    const bootUpperMinusV1 = e.boot.elapsedMs !== undefined ? e.boot.elapsedMs - v1Costs.boot :
-      slotElapsedMs === undefined ? maxDurationMs - v1Costs.boot : sumPairedDeltas([
-        slotElapsedMs + 1, -archiveLower, -v1Costs.boot, ...reviewTerms.map(ms => -ms)
+    const upperMinusV1 = (check, otherLower) => e[check].elapsedMs !== undefined
+      ? e[check].elapsedMs - v1Costs[check]
+      : slotElapsedMs === undefined ? maxDurationMs - v1Costs[check] : sumPairedDeltas([
+        slotElapsedMs + 1, -otherLower, -v1Costs[check], ...reviewTerms.map(ms => -ms)
       ]);
+    const bootUpperMinusV1 = upperMinusV1("boot", archiveLower);
+    archiveErrorLower.push(Math.max(0, archiveLower - v1Costs.archive, -upperMinusV1("archive", bootLower)));
     if (bootUpperMinusV1 > 0) v1BootUnderestimatedCases.upper++;
     bootErrorLower.push(Math.max(0, measuredBootLower - v1Costs.boot, -bootUpperMinusV1));
     // Only a fixed order starting with the second diagnostic reorders this case.
@@ -577,6 +581,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       .map(boot => boot.bootMs).sort((a, b) => a - b);
     error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
     error.v1ReportingDelayMeanAbsoluteErrorLowerMs = sumPairedDeltas(reportingErrorLower) / receipts.length;
+    error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
     const count = startupMs.length;
     error.guestStartupWithoutFullBoot = {
@@ -942,6 +947,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
+        v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,

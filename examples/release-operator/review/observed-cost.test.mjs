@@ -2153,3 +2153,24 @@ test("checkpoint replay identifies the input containing a full duration that rou
       inputIndex: inputs.length - 1, inputSha256});
   }
 });
+
+test("incomplete pairs bound archive prediction error from measured time or remaining budget", () => {
+  for (const first of ["archive", "boot"]) {
+    const rows = [1, 2, 3].map(slot => ({...receipt(first, true, true), id: "audit-" + slot}));
+    // 30 ms observed against 24 ms modeled: 6 ms absolute error.
+    rows[0].evidence.archive.elapsedMs = 30;
+    delete rows[0].evidence.boot.elapsedMs;
+    // Both probes finished before 20 ms. A 5 ms boot leaves under 15 ms for archive.
+    rows[1].verifiedAt = new Date(2 * 21600000 + 19).toISOString();
+    rows[1].evidence.boot.elapsedMs = 5;
+    delete rows[1].evidence.archive.elapsedMs;
+    // No ceiling or measured archive time: zero guaranteed discrepancy.
+    delete rows[2].evidence.archive.elapsedMs;
+    assert.throws(() => run(...rows), error => {
+      assert.equal(error.coverage.complete, 0);
+      assert.equal(error.timedObservedDelayMs, null);
+      assert.equal(error.v1ArchiveMeanAbsoluteErrorLowerMs, (6 + 9) / 3);
+      return true;
+    });
+  }
+});
