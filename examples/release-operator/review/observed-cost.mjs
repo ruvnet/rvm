@@ -274,6 +274,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   const timingPriorityIds = [];
   let widestReportingDelayInterval = null;
   let widestSavingsInterval = null;
+  let widestRegressionInterval = null;
   const minimumReportingDelayLowerTerms = [];
   const minimumReportingDelayUpperTerms = [];
   const archiveErrorLower = [];
@@ -553,6 +554,17 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       const reportingWidth = reportingUpper - reportingLower;
       if (reportingWidth > (widestReportingDelayInterval?.widthMs ?? 0))
         widestReportingDelayInterval = {id: receipt.id, widthMs: reportingWidth};
+      // Moving a passing check before the recorded first failure costs its
+      // entire duration. For two failures the penalty is the excess duration.
+      if (!e[first].ok) {
+        const competingLower = e[second].ok ? 0 : firstLower;
+        const competingUpper = e[second].ok ? 0 : firstUpper;
+        const widthMs = nextLower > competingUpper
+          ? sumPairedDeltas([nextUpper, -nextLower, competingUpper, -competingLower])
+          : Math.max(0, nextUpper - competingLower);
+        if (widthMs > (widestRegressionInterval?.widthMs ?? 0))
+          widestRegressionInterval = {id: receipt.id, widthMs};
+      }
       const secondLower = e[first].ok ? 0 : nextLower;
       if (!e[second].ok && firstUpper > secondLower) {
         // If the first check passed, the failing second check reports earlier by
@@ -629,6 +641,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     error.timingPriorityIds = timingPriorityIds;
     error.widestReportingDelayInterval = widestReportingDelayInterval;
     error.widestSavingsInterval = widestSavingsInterval;
+    error.widestRegressionInterval = widestRegressionInterval;
     error.retainedReportingDelayLowerMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingLowerTerms]);
     error.retainedReportingDelayUpperMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingUpperTerms]);
     error.incompleteFixedDurationSavingsUpperMs = sumPairedDeltas(incompleteUpperSavings);
@@ -952,6 +965,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
         widestSavingsInterval: error.widestSavingsInterval,
+        widestRegressionInterval: error.widestRegressionInterval,
         widestReportingDelayInterval: error.widestReportingDelayInterval,
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,

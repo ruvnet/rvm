@@ -2236,3 +2236,27 @@ test("the incomplete replay gain ceiling retains small unavoidable delays across
     return true;
   });
 });
+
+test("prioritize the missing timing that could reveal the largest swap penalty", () => {
+  for (const first of ["archive", "boot"]) {
+    const failure = receipt(first, false, false);
+    const [a, b] = failure.evidence.order;
+    failure.evidence[a].elapsedMs = 8;
+    delete failure.evidence[b].elapsedMs;
+    failure.verifiedAt = new Date(21600000 + 27).toISOString();
+    const single = structuredClone(failure);
+    single.id = "audit-2";
+    single.verifiedAt = new Date(2 * 21600000 + 25).toISOString();
+    single.evidence[b].ok = true;
+    const snapshot = {schema: 1, receipts: [failure, single]};
+    const check = expected => assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.deepEqual(error.widestRegressionInterval, expected);
+      return true;
+    });
+    check({id: "audit-2", widthMs: 18});
+    single.evidence[b].elapsedMs = 10;
+    check({id: "audit-1", widthMs: 12});
+    failure.evidence[a].ok = true;
+    check(null);
+  }
+});
