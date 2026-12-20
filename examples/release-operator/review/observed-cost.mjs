@@ -38,8 +38,11 @@ export function parseReplaySource(bytes) {
     }
     // JSON numbers below the binary64 range round to zero before scoring.
     if (value === 0 && /^[^eE]*[1-9]/.test(context.source)) {
-      if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key))
-        throw Error("Full check duration underflow");
+      if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key)) {
+        const error = Error("Full check duration underflow");
+        error.durationUnderflow = {key};
+        throw error;
+      }
       if (key === "generation" || key === "lastSlot" || key === "candidate")
         throw Error("Fractional " + integerEvidence.get(key));
       if (key === "bootMs" || key === "latencyMs")

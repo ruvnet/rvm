@@ -18,6 +18,10 @@ function parseBoundSource(bytes, input, source) {
   try {
     return parseReplaySource(bytes);
   } catch (error) {
+    if (error.durationUnderflow) {
+      error.durationUnderflow = {...error.durationUnderflow, input, ...source};
+      throw error;
+    }
     if (error.code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
       error.invalidUtf8 = {input, ...source};
       throw error;
@@ -251,7 +255,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
     console.log(JSON.stringify(result));
   } catch (error) {
-    if (error.invalidUtf8) {
+    if (error.durationUnderflow) {
+      console.error(JSON.stringify({error: "duration-underflow", ...error.durationUnderflow}));
+    } else if (error.invalidUtf8) {
       console.error(JSON.stringify({error: "invalid-utf8", ...error.invalidUtf8}));
     } else if (error.duplicateMember) {
       console.error(JSON.stringify({error: "duplicate-json-member", ...error.duplicateMember}));

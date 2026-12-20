@@ -797,3 +797,25 @@ test("a timing pair cannot bind to two rows with the same audit ID in one checkp
     }
   }
 });
+
+test("a duration underflow identifies the rejected source in the replay CLI", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-underflow-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  for (const input of ["checkpoint", "timings"]) {
+    const key = input === "checkpoint" ? "elapsedMs" : "archiveElapsedMs";
+    const archive = input === "checkpoint" ? '{"ok":true,"elapsedMs":1e-400}' : '{"ok":true}';
+    const checkpoint = '{"schema":1,"receipts":[{"id":"audit-1","mode":"audit","actualMoneyMovedCents":0,' +
+      '"evidence":{"order":["archive","boot"],"archive":' + archive + ',"boot":{"ok":true}}}]}';
+    const timings = '{"model":"full-check-elapsed-ms-v1","checkpointSha256":"' + digest(checkpoint) +
+      '","rows":[{"id":"audit-1","bootElapsedMs":5,"archiveElapsedMs":' + (input === "timings" ? "1e-400" : "5") + '}]}';
+    writeFileSync(join(dir, "prior.json"), checkpoint);
+    writeFileSync(join(dir, "timings.json"), timings);
+    const run = spawnSync(process.execPath, [cli, "prior.json", "timings.json"], {cwd: dir, encoding: "utf8"});
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, "");
+    assert.deepEqual(JSON.parse(run.stderr), {error: "duration-underflow", input, key,
+      checkpointSha256: digest(checkpoint), timingsSha256: digest(timings)});
+  }
+});
