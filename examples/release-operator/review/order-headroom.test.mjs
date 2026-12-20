@@ -1286,8 +1286,27 @@ test("standardized timing means require both orders for every observed outcome",
   const report = () => orderHeadroomHistory([sample, sample]).outcomeStandardizedMeanMs;
   // Three passing cases and two archive failures determine both groups' weights.
   assert.deepEqual(report(), {
-    archiveFirst: {archive: 64, boot: 3}, bootFirst: {archive: 74, boot: 8}
+    archiveFirst: {archive: 64, boot: 3, reportingDelay: 67}, bootFirst: {archive: 74, boot: 8, reportingDelay: 82}
   });
   rows.pop();
   assert.equal(report(), null);
+});
+
+test("standardized reporting delay stops at a first failure in the recorded order", () => {
+  const rows = [];
+  for (const archiveOK of [true, false]) for (const bootOK of [true, false]) {
+    for (const first of ["archive", "boot"]) {
+      const count = !archiveOK && !bootOK && first === "boot" ? 3 : 1;
+      for (let i = 0; i < count; i++) {
+        const row = fixture(first, archiveOK, bootOK).receipts[0];
+        row.id = "audit-" + (rows.length + 1);
+        rows.push(row);
+      }
+    }
+  }
+  const snapshot = {schema: 1, receipts: rows};
+  const means = orderHeadroomHistory([snapshot, snapshot]).outcomeStandardizedMeanMs;
+  // Each pair takes 15 ms to finish. Four of ten cases have two failures.
+  assert.equal(means.archiveFirst.reportingDelay, 13.2);
+  assert.equal(means.bootFirst.reportingDelay, 7.8);
 });

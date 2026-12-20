@@ -30,17 +30,24 @@ function meanTimingsByFirstCheck(receipts) {
 // Apply the full sample's outcome frequencies to both observed order groups.
 // If either group lacks an observed outcome, its full-sample mean is unidentified.
 function outcomeStandardizedMeans(groups, cases) {
-  const observed = Object.values(groups).filter(group => group.archive.cases + group.boot.cases > 0);
-  if (observed.some(group => !group.archive.cases || !group.boot.cases)) return null;
+  const observed = Object.entries(groups).filter(([, group]) => group.archive.cases + group.boot.cases > 0);
+  if (observed.some(([, group]) => !group.archive.cases || !group.boot.cases)) return null;
   const result = {};
   for (const first of ["archive", "boot"]) {
-    const means = {};
-    for (const check of ["archive", "boot"]) {
-      const terms = observed.map(group =>
-        (group.archive.cases + group.boot.cases) * group[first][check + "MeanMs"]);
-      means[check] = sumPairedDeltas(terms) / cases;
+    const terms = {archive: [], boot: [], reportingDelay: []};
+    const second = first === "archive" ? "boot" : "archive";
+    const onlySecondFailed = first === "archive" ? "bootFailedOnly" : "archiveFailedOnly";
+    for (const [outcome, group] of observed) {
+      const count = group.archive.cases + group.boot.cases;
+      for (const check of [first, second]) {
+        const weightedMs = count * group[first][check + "MeanMs"];
+        terms[check].push(weightedMs);
+        if (check === first || outcome === "bothPassed" || outcome === onlySecondFailed)
+          terms.reportingDelay.push(weightedMs);
+      }
     }
-    result[first + "First"] = means;
+    result[first + "First"] = Object.fromEntries(Object.entries(terms)
+      .map(([metric, values]) => [metric, sumPairedDeltas(values) / cases]));
   }
   return result;
 }
