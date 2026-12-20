@@ -29,16 +29,23 @@ function meanTimingsByFirstCheck(receipts) {
 
 // Apply the full sample's outcome frequencies to both observed order groups.
 // If either group lacks an observed outcome, its full-sample mean is unidentified.
-function outcomeStandardizedMeans(groups, cases) {
+function standardizeObservedTimings(groups, cases) {
   const observed = Object.entries(groups).filter(([, group]) => group.archive.cases + group.boot.cases > 0);
-  if (observed.some(([, group]) => !group.archive.cases || !group.boot.cases)) return null;
-  const result = {};
+  if (observed.some(([, group]) => !group.archive.cases || !group.boot.cases)) return {means: null, support: null};
+  const means = {};
+  const support = {};
   for (const first of ["archive", "boot"]) {
+    const squaredWeightSums = [];
+    let maxReceiptWeight = 0;
     const terms = {archive: [], boot: [], reportingDelay: []};
     const second = first === "archive" ? "boot" : "archive";
     const onlySecondFailed = first === "archive" ? "bootFailedOnly" : "archiveFailedOnly";
     for (const [outcome, group] of observed) {
       const count = group.archive.cases + group.boot.cases;
+      const orderCases = group[first].cases;
+      const receiptWeight = count / (cases * orderCases);
+      maxReceiptWeight = Math.max(maxReceiptWeight, receiptWeight);
+      squaredWeightSums.push(orderCases * receiptWeight ** 2);
       for (const check of [first, second]) {
         const weightedMs = count * group[first][check + "MeanMs"];
         terms[check].push(weightedMs);
@@ -46,10 +53,12 @@ function outcomeStandardizedMeans(groups, cases) {
           terms.reportingDelay.push(weightedMs);
       }
     }
-    result[first + "First"] = Object.fromEntries(Object.entries(terms)
+    // Kish effective sample size describes weight concentration only.
+    support[first + "First"] = {maxReceiptWeight, effectiveSampleSize: 1 / sumPairedDeltas(squaredWeightSums)};
+    means[first + "First"] = Object.fromEntries(Object.entries(terms)
       .map(([metric, values]) => [metric, sumPairedDeltas(values) / cases]));
   }
-  return result;
+  return {means, support};
 }
 
 function summarize({ receipts, score }) {
@@ -135,13 +144,15 @@ function summarize({ receipts, score }) {
   }
   const measuredByOutcomeAndFirstCheck = Object.fromEntries(Object.entries(byOutcome)
     .map(([outcome, rows]) => [outcome, meanTimingsByFirstCheck(rows)]));
+  const standardized = standardizeObservedTimings(measuredByOutcomeAndFirstCheck, cases);
   const underestimatedBoots = receipts.filter(({evidence}) => evidence.boot.elapsedMs > v1Costs.boot).length;
   return {
     v1BootUnderestimatedCases: {lower: underestimatedBoots, upper: underestimatedBoots},
     v1DiagnosticMeanAbsoluteErrorMs,
     measuredByFirstCheck: meanTimingsByFirstCheck(receipts),
     measuredByOutcomeAndFirstCheck,
-    outcomeStandardizedMeanMs: outcomeStandardizedMeans(measuredByOutcomeAndFirstCheck, cases),
+    outcomeStandardizedMeanMs: standardized.means,
+    outcomeStandardizedWeightSupport: standardized.support,
     jointFailureV1Order: jointFailureV1Order.cases
       ? {...jointFailureV1Order, excessDelayMs: sumPairedDeltas(jointFailurePenalties)} : null,
     model: "fixed-duration-order-headroom-v1", cases, failingCases,

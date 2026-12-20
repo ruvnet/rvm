@@ -1310,3 +1310,28 @@ test("standardized reporting delay stops at a first failure in the recorded orde
   assert.equal(means.archiveFirst.reportingDelay, 13.2);
   assert.equal(means.bootFirst.reportingDelay, 7.8);
 });
+
+test("standardized timing reports concentration of receipt weights in each order", () => {
+  const rows = [];
+  function add(first, passed, count) {
+    for (let i = 0; i < count; i++) {
+      const row = fixture(first, passed, true).receipts[0];
+      row.id = "audit-" + (rows.length + 1);
+      rows.push(row);
+    }
+  }
+  add("archive", true, 9);
+  add("archive", false, 1);
+  add("boot", true, 1);
+  add("boot", false, 9);
+  const snapshot = {schema: 1, receipts: rows};
+  const support = () => orderHeadroomHistory([snapshot, snapshot]).outcomeStandardizedWeightSupport;
+  for (const group of [support().archiveFirst, support().bootFirst]) {
+    assert.equal(group.maxReceiptWeight, 0.5);
+    assert.ok(Math.abs(group.effectiveSampleSize - 3.6) < 1e-12);
+  }
+  rows.splice(11, 8); // The two boot-first cases now have unequal outcome weights.
+  assert.equal(support().bootFirst.maxReceiptWeight, 10 / 12);
+  rows.pop();
+  assert.equal(support(), null);
+});
