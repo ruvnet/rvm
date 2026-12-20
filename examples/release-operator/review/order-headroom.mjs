@@ -145,6 +145,10 @@ function summarize({ receipts, score }) {
   const measuredByOutcomeAndFirstCheck = Object.fromEntries(Object.entries(byOutcome)
     .map(([outcome, rows]) => [outcome, meanTimingsByFirstCheck(rows)]));
   const standardized = standardizeObservedTimings(measuredByOutcomeAndFirstCheck, cases);
+  const {archiveFailedOnly, bootFailedOnly, bothFailed} = measuredByOutcomeAndFirstCheck;
+  const failureMeans = failingCases
+    ? standardizeObservedTimings({archiveFailedOnly, bootFailedOnly, bothFailed}, failingCases).means
+    : null;
   const underestimatedBoots = receipts.filter(({evidence}) => evidence.boot.elapsedMs > v1Costs.boot).length;
   return {
     v1BootUnderestimatedCases: {lower: underestimatedBoots, upper: underestimatedBoots},
@@ -153,6 +157,11 @@ function summarize({ receipts, score }) {
     measuredByOutcomeAndFirstCheck,
     outcomeStandardizedMeanMs: standardized.means,
     outcomeStandardizedWeightSupport: standardized.support,
+    outcomeStandardizedFailureDelay: failureMeans ? {
+      cases: failingCases,
+      archiveFirstMs: failureMeans.archiveFirst.reportingDelay,
+      bootFirstMs: failureMeans.bootFirst.reportingDelay
+    } : null,
     jointFailureV1Order: jointFailureV1Order.cases
       ? {...jointFailureV1Order, excessDelayMs: sumPairedDeltas(jointFailurePenalties)} : null,
     model: "fixed-duration-order-headroom-v1", cases, failingCases,

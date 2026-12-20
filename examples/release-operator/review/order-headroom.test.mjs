@@ -1335,3 +1335,35 @@ test("standardized timing reports concentration of receipt weights in each order
   rows.pop();
   assert.equal(support(), null);
 });
+
+test("overall reporting speed can conceal slower first failure reports", () => {
+  const rows = [];
+  function add(first, archiveOK, bootOK, archiveMs, bootMs, count) {
+    for (let i = 0; i < count; i++) {
+      const row = fixture(first, archiveOK, bootOK).receipts[0];
+      row.id = "audit-" + (rows.length + 1);
+      row.evidence.archive.elapsedMs = archiveMs;
+      row.evidence.boot.elapsedMs = bootMs;
+      rows.push(row);
+    }
+  }
+  add("archive", true, true, 2, 2, 3);
+  add("boot", true, true, 20, 20, 3);
+  add("archive", false, true, 12, 1, 1);
+  add("boot", false, true, 6, 1, 1);
+  add("archive", true, false, 7, 7, 1);
+  add("boot", true, false, 7, 3, 1);
+  function report(receipts) {
+    const snapshot = {schema: 1, receipts};
+    return orderHeadroomHistory([snapshot, snapshot]);
+  }
+  const all = report(rows);
+  assert.equal(all.outcomeStandardizedMeanMs.archiveFirst.reportingDelay, 7.6);
+  assert.equal(all.outcomeStandardizedMeanMs.bootFirst.reportingDelay, 26);
+  const failures = {cases: 4, archiveFirstMs: 13, bootFirstMs: 5};
+  assert.deepEqual(all.outcomeStandardizedFailureDelay, failures);
+  // Passing cases have no bearing on coverage within the failing population.
+  assert.deepEqual(report(rows.slice(3)).outcomeStandardizedFailureDelay, failures);
+  assert.equal(report(rows.slice(0, 6)).outcomeStandardizedFailureDelay, null);
+  assert.equal(report(rows.slice(0, -1)).outcomeStandardizedFailureDelay, null);
+});
