@@ -213,6 +213,21 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
     const admitted = status === "canary" || status === "active";
     const retained = entry => entry && (singleRetainedHistory || slot - entry.slot <= 64 ||
       (generation !== undefined && entry.generation !== undefined && generation - entry.generation <= 64));
+    const width = admitted ? fieldWindows[candidate % 5] : 3;
+    const previousCount = generation === undefined ? width : Math.min(width, generation - 1);
+    // One commit per slot bounds the age of sparse observations even across a gap.
+    const start = Math.max(0, index - previousCount);
+    const recent = receipts.slice(start, index);
+    // If an older observation is in the window, every intervening receipt is too.
+    const firstKnown = recent.findIndex((row, offset) =>
+      singleRetainedHistory || index - (start + offset) < consecutive || slot - Number(row.id.slice(6)) <= width ||
+      generation - generationById?.get(row.id) <= width);
+    const known = firstKnown < 0 ? [] : recent.slice(firstKnown);
+    // The pinned incumbent always restores archive first after two archive-only
+    // failures among its last three receipts, including on fallback delivery.
+    if (!admitted && e.order[0] === "boot" &&
+        known.filter(row => !row.evidence.archive.ok && row.evidence.boot.ok).length >= 2)
+      throw Error("Incumbent boot-first order contradicts recent archive-only failures");
     if (admitted) {
       if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
         throw Error("Conflicting candidates for one recorded field manifest");
@@ -228,16 +243,6 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
       if (status === "active" && consecutive - 1 >= needed &&
           !receipts.slice(index - needed, index).some(row => row.evidence.delivery?.digest === digest))
         throw Error("Recorded active manifest has no prior receipt in the operator history");
-      const width = fieldWindows[candidate % 5];
-      const previousCount = generation === undefined ? width : Math.min(width, generation - 1);
-      // One commit per slot bounds the age of sparse observations even across a gap.
-      const start = Math.max(0, index - previousCount);
-      const recent = receipts.slice(start, index);
-      // If an older observation is in the window, every intervening receipt is too.
-      const firstKnown = recent.findIndex((row, offset) =>
-        index - (start + offset) < consecutive || slot - Number(row.id.slice(6)) <= width ||
-        generation - generationById?.get(row.id) <= width);
-      const known = firstKnown < 0 ? [] : recent.slice(firstKnown);
       const unknown = previousCount - known.length;
       const prior = fieldPriors[Math.floor(candidate / 5)];
       let archive = prior + Math.min(23, width - previousCount);

@@ -1121,6 +1121,29 @@ test("baseline timing evidence must identify the commissioned manifest", () => {
   }
 });
 
+test("incumbent replay respects two recent archive-only failures across partial snapshots", () => {
+  const failures = [10, 12].map(slot => ({...receipt("archive", false, true), id: "audit-" + slot}));
+  const row = {...receipt("boot", true, true), id: "audit-13"};
+  const review = fixtureReview(row, "release.boot");
+  const log = ReceiptLog.fromJSON({receipts: review.steps});
+  log.append({runId: row.id, step: "admit-reorder", agent: "autogenous-wasm",
+    model: "deterministic", costUsd: 0, latencyMs: 1, input: {}, output: {admissible: true}, verdict: "pass"});
+  row.evidence.review = {...review, steps: log.entries()};
+  const score = () => replayWindow([...failures, row].map(r => ({schema: 1, receipts: [r]})), 13, 13);
+  for (const delivery of [
+    {status: "baseline", digest: "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"},
+    {status: "rejected"}, {status: "rollback", digest: "ab".repeat(32)}
+  ]) {
+    row.evidence.delivery = delivery;
+    assert.throws(score, /recent archive-only failures/);
+    failures[0].id = "audit-9"; // Its membership in the last three is now unknown.
+    assert.equal(score().cases, 1);
+    failures[0].id = "audit-10";
+  }
+  row.evidence.delivery = {status: "canary", digest: "ab".repeat(32), candidate: 19};
+  assert.equal(score().cases, 1);
+});
+
 test("field policy replay requires the candidate ID and exact manifest digest", () => {
   const row = receipt("archive", true, true);
   row.evidence.review = fixtureReview(row, "release.boot");
