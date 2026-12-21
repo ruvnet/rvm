@@ -636,6 +636,17 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    // Compare each full measurement with v1 on exactly the same receipts.
+    // Different diagnostics can have different samples when pairs are incomplete.
+    error.measuredDiagnosticCosts = {};
+    for (const check of ["archive", "boot"]) {
+      const durations = receipts.map(row => row.evidence[check].elapsedMs).filter(ms => ms !== undefined);
+      error.measuredDiagnosticCosts[check] = {
+        cases: durations.length,
+        observedMs: durations.length ? sumPairedDeltas(durations) : null,
+        v1ModeledMs: durations.length ? durations.length * v1Costs[check] : null
+      };
+    }
     const startup = receipts.filter(({evidence: {boot}}) =>
       boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
       .map(({id, evidence: {boot}}) => ({receiptId: id, bootMs: boot.bootMs}))
@@ -1054,6 +1065,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
+        measuredDiagnosticCosts: error.measuredDiagnosticCosts,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,
         v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));

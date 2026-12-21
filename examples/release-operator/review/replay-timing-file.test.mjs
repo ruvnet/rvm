@@ -175,7 +175,9 @@ test("direct timing join rejects incomplete receipts before returning inputs", (
   const timings = JSON.stringify({model: "full-check-elapsed-ms-v1",
     checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"), rows: []});
   assert.throws(() => joinTimingFile(checkpoint, timings), error =>
-    error.coverage?.missingBoot === 1 && error.v1ModeledDelayMs === 29);
+    error.coverage?.missingBoot === 1 && error.v1ModeledDelayMs === 29 &&
+    error.measuredDiagnosticCosts.boot.cases === 0 && error.measuredDiagnosticCosts.boot.observedMs === null &&
+    error.measuredDiagnosticCosts.boot.v1ModeledMs === null);
 });
 
 test("partial recorded timing rows preserve coverage and the v1 comparator", () => {
@@ -187,6 +189,10 @@ test("partial recorded timing rows preserve coverage and the v1 comparator", () 
   assert.throws(() => replayTimingFile(bytes, JSON.stringify(timings)), error => {
     assert.deepEqual(error.coverage, {total: 2, complete: 0, missingArchive: 1, missingBoot: 1});
     assert.deepEqual(error.missingTimingIds, {archive: ["audit-2"], boot: ["audit-1"]});
+    assert.deepEqual(error.measuredDiagnosticCosts, {
+      archive: {cases: 1, observedMs: 7, v1ModeledMs: 24},
+      boot: {cases: 1, observedMs: 11, v1ModeledMs: 5}
+    });
     assert.equal(error.v1ModeledDelayMs, 58);
     assert.equal(error.observedDelayMs, undefined);
     return true;
