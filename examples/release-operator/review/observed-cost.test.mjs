@@ -2452,3 +2452,42 @@ test("rank incomplete delay bounds before rounding the error shown to the operat
   rows[1].evidence.archive.elapsedMs = 0.1;
   assert.equal(witness(...rows).receiptId, "audit-1");
 });
+
+test("startup changes distinguish adjacent slots from gaps without bridging incomparable receipts", () => {
+  const rows = [[1, 1500], [12, 8990], [13, 4771], [14, 4871], [15, 4971]].map(([slot, ms]) => {
+    const row = {...receipt("archive", true, true), id: "audit-" + slot};
+    delete row.evidence.boot.elapsedMs;
+    row.evidence.boot.bootMs = ms;
+    return row;
+  });
+  const changes = () => {
+    const early = {schema: 1, receipts: rows.slice(0, 3)};
+    const late = {schema: 1, receipts: rows.slice(2)};
+    let result;
+    assert.throws(() => replayHistory([late, early, late]), error => {
+      assert.equal(error.coverage.complete, 0);
+      assert.equal(error.observedDelayMs, undefined);
+      result = error.guestStartupChanges;
+      return true;
+    });
+    return result;
+  };
+  assert.deepEqual(changes(), {
+    adjacent: {pairs: 3,
+      largestIncrease: {from: "audit-13", to: "audit-14", deltaMs: 100},
+      largestDecrease: {from: "audit-12", to: "audit-13", deltaMs: -4219}},
+    acrossGaps: {pairs: 1,
+      largestIncrease: {from: "audit-1", to: "audit-12", deltaMs: 7490},
+      largestDecrease: null}
+  });
+  const middle = rows[2].evidence;
+  middle.order = ["boot", "archive"];
+  assert.equal(changes().adjacent.pairs, 1);
+  middle.order = ["archive", "boot"];
+  middle.archive.ok = false;
+  assert.equal(changes().adjacent.pairs, 1);
+  middle.archive.ok = true;
+  delete middle.boot.bootMs;
+  assert.equal(changes().adjacent.pairs, 1);
+  assert.equal(changes().acrossGaps.pairs, 1);
+});

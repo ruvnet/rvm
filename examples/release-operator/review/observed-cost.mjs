@@ -313,6 +313,31 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
   }
 }
 
+// Compare consecutive retained records before filtering. A missing startup
+// or a change of plan breaks the comparison. A slot gap gives only a net
+// change between endpoints, never a measurement of a single interval.
+function guestStartupChanges(receipts) {
+  const group = () => ({pairs: 0, largestIncrease: null, largestDecrease: null});
+  const result = {adjacent: group(), acrossGaps: group()};
+  for (let i = 1; i < receipts.length; i++) {
+    const {id: from, evidence: a} = receipts[i - 1];
+    const {id: to, evidence: b} = receipts[i];
+    if (!a.boot.ok || !b.boot.ok || !Number.isSafeInteger(a.boot.bootMs) ||
+        !Number.isSafeInteger(b.boot.bootMs) || a.archive.ok !== b.archive.ok ||
+        a.order[0] !== b.order[0] || a.delivery?.digest !== b.delivery?.digest ||
+        a.delivery?.status !== b.delivery?.status) continue;
+    const adjacent = Number(to.slice(6)) - Number(from.slice(6)) === 1;
+    const bucket = adjacent ? result.adjacent : result.acrossGaps;
+    bucket.pairs++;
+    const deltaMs = b.boot.bootMs - a.boot.bootMs;
+    if (deltaMs > (bucket.largestIncrease?.deltaMs ?? 0))
+      bucket.largestIncrease = {from, to, deltaMs};
+    if (deltaMs < (bucket.largestDecrease?.deltaMs ?? 0))
+      bucket.largestDecrease = {from, to, deltaMs};
+  }
+  return result;
+}
+
 function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = false, generationById) {
   const byFirstCheck = emptyOrderCoverage();
   const reportingDurations = [];
@@ -696,6 +721,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
     const count = startup.length;
+    error.guestStartupChanges = guestStartupChanges(receipts);
     error.guestStartupWithoutFullBoot = {
       cases: count,
       medianMs: count ? (startup[Math.floor((count - 1) / 2)].bootMs + startup[Math.floor(count / 2)].bootMs) / 2 : null,
@@ -1089,6 +1115,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationGainLowerFraction: error.retainedFixedDurationGainLowerFraction,
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
+        guestStartupChanges: error.guestStartupChanges,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
         v1ReportingDelayUnderestimatedCases: error.v1ReportingDelayUnderestimatedCases,
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
