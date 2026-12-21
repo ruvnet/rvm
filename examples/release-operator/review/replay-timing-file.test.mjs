@@ -500,6 +500,8 @@ test("window command counts complementary timing files without scoring untimed a
   assert.deepEqual(JSON.parse(absent.stderr), {
     error: "missing-audit-slots", firstSlot: 1, lastSlot: 3, missingSlots: [3], slotsWithoutCommittedReceipt: [], missingCommittedSlots: [],
     missingCommittedCountBounds: {lower: 0, upper: 1},
+    timingPairs: {both: 1, archiveOnly: 0, bootOnly: 0, neither: 1},
+    failingCases: {recorded: 2, timed: 1},
     missingTimingSlots: {archive: [1], boot: [1]}, sources
   });
 });

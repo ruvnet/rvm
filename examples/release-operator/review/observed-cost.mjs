@@ -902,9 +902,11 @@ export function replayWindow(snapshots, firstSlot, lastSlot) {
   });
   const expected = lastSlot - firstSlot + 1;
   if (receipts.length !== expected) {
-    const {missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots} = coverageForReceipts(history, firstSlot, lastSlot, generations);
+    const {missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots,
+      timingPairs, failingCases} = coverageForReceipts(history, firstSlot, lastSlot, generations);
     const error = Error("Missing audit receipts within the requested scoring window");
-    error.incompleteWindow = {firstSlot, lastSlot, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots};
+    error.incompleteWindow = {firstSlot, lastSlot, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots,
+      timingPairs, failingCases};
     throw error;
   }
   return {firstSlot, lastSlot, ...replayReceipts(receipts)};
