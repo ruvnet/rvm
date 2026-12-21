@@ -225,8 +225,9 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
     }
     if (!admitted) {
       const bootFirst = e.order[0] === "boot";
-      const hasReversal = rows => rows.filter(row => !row.evidence.archive.ok && row.evidence.boot.ok).length >= 2;
-      if (bootFirst && hasReversal(previousWindow(3).known))
+      const recent = previousWindow(3);
+      const archiveFailures = rows => rows.filter(row => !row.evidence.archive.ok && row.evidence.boot.ok).length;
+      if (bootFirst && archiveFailures(recent.known) >= 2)
         throw Error("Incumbent boot-first order contradicts recent archive-only failures");
       // The pinned learner needs three boot-only failures in training and two
       // in holdout. Give every unseen predecessor the most favorable outcome.
@@ -248,8 +249,15 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
       const missing = deficit(training) + deficit(holdout);
       if (bootFirst && missing > unseen)
         throw Error("Incumbent boot-first order contradicts cohort outcomes");
-      if (!bootFirst && unseen === 0 && missing === 0 && !hasReversal(known.slice(-3)))
-        throw Error("Incumbent archive-first order contradicts complete boot-favoring history");
+      if (!bootFirst) {
+        // An unseen archive-only failure adds the largest possible penalty.
+        const stillFavorsBoot = cohort => cohort.bootOnly >= cohort.minimum &&
+          cohort.bootOnly > cohort.penalty + 5 * unseen;
+        const recentKnown = unseen === 0 ? known.slice(-3) : recent.known;
+        const reversalPossible = archiveFailures(recentKnown) + recent.count - recentKnown.length >= 2;
+        if (!reversalPossible && stillFavorsBoot(training) && stillFavorsBoot(holdout))
+          throw Error("Incumbent archive-first order contradicts boot-favoring history");
+      }
     }
     if (admitted) {
       const width = fieldWindows[candidate % 5];

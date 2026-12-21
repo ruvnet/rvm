@@ -1190,6 +1190,17 @@ test("incumbent archive first must agree with a complete boot-favoring history",
   assert.equal(score(reversal).cases, 1);
 });
 
+test("a missing predecessor cannot overturn both strong boot cohorts by itself", () => {
+  const row = {...receipt("archive", true, true), id: "audit-100"};
+  row.evidence.review = fixtureReview(row, "release.boot");
+  row.evidence.delivery = {status: "baseline", digest: "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"};
+  const rows = Array.from({length: 64}, (_, i) => ({...receipt("archive", true, false), id: "audit-" + (36 + i)}));
+  const score = history => replayWindow([{schema: 1, receipts: history}, {schema: 1, receipts: [row]}], 100, 100);
+  assert.throws(() => score(rows.slice(1)), /incumbent archive-first/i);
+  // Two unseen recent archive failures could still trigger the reversal rule.
+  assert.equal(score(rows.slice(0, -2)).cases, 1);
+});
+
 test("field policy replay requires the candidate ID and exact manifest digest", () => {
   const row = receipt("archive", true, true);
   row.evidence.review = fixtureReview(row, "release.boot");
