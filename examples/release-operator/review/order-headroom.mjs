@@ -69,6 +69,7 @@ function summarize({ receipts, score }) {
   const jointFailureV1Order = {cases: 0, agreed: 0, reversed: 0, tied: 0};
   const jointFailurePenalties = [];
   let largestV1ReportingDelayError = null;
+  let largestMagnitudeTerms = [];
   let underestimatedReportingDelays = 0;
   const durationsAfterFirstFailure = [];
   const hindsightPenalties = {archive: [], boot: []};
@@ -93,17 +94,22 @@ function summarize({ receipts, score }) {
       else jointFailureV1Order.tied++;
     }
     const modeledDelay = v1ReportingDelayMs(evidence, first);
-    const reportingError = sumPairedDeltas([
+    const errorTerms = [
       evidence[first].elapsedMs,
       evidence[first].ok ? evidence[second].elapsedMs : 0,
       -modeledDelay
-    ]);
+    ];
+    const reportingError = sumPairedDeltas(errorTerms);
     if (reportingError > 0) underestimatedReportingDelays++;
     const magnitude = Math.abs(reportingError);
     absoluteReportingErrors.push(magnitude);
-    // Pooled receipts are chronological, so equal discrepancies retain the earliest slot.
-    if (magnitude > Math.abs(largestV1ReportingDelayError?.observedMinusV1Ms ?? 0))
+    const magnitudeTerms = reportingError < 0 ? errorTerms.map(ms => -ms) : errorTerms;
+    // Compare the paired terms so rounding for display cannot create a false tie.
+    // Exact ties retain the earlier receipt in this chronological stream.
+    if (sumPairedDeltas([...magnitudeTerms, ...largestMagnitudeTerms.map(ms => -ms)]) > 0) {
       largestV1ReportingDelayError = {receiptId: id, observedMinusV1Ms: reportingError};
+      largestMagnitudeTerms = magnitudeTerms;
+    }
     // Both diagnostics execute even when the first one reveals a failure.
     measuredDurations.push(archive.elapsedMs, boot.elapsedMs);
     if (!evidence[first].ok) durationsAfterFirstFailure.push(evidence[second].elapsedMs);

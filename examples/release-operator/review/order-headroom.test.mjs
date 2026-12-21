@@ -1079,6 +1079,25 @@ test("largest v1 delay discrepancy identifies a unique receipt and preserves dir
   assert.equal(worst(), null);
 });
 
+test("rank reporting discrepancies before rounding their displayed magnitudes", () => {
+  const first = fixture("archive", true, true);
+  const later = fixture("archive", true, true);
+  later.receipts[0].id = "audit-2";
+  for (const checkpoint of [first, later]) {
+    checkpoint.receipts[0].evidence.archive.elapsedMs = 5000;
+    checkpoint.receipts[0].evidence.boot.elapsedMs = 0.1;
+  }
+  later.receipts[0].evidence.boot.elapsedMs = 0.1000000000001;
+  const ranking = () => orderHeadroomHistory([later, first]).largestV1ReportingDelayError;
+  assert.equal(orderHeadroom(first).largestV1ReportingDelayError.observedMinusV1Ms,
+    orderHeadroom(later).largestV1ReportingDelayError.observedMinusV1Ms);
+  assert.equal(ranking().receiptId, "audit-2");
+  // Below the modeled delay, the smaller measured duration has the larger error.
+  for (const checkpoint of [first, later]) checkpoint.receipts[0].evidence.archive.elapsedMs = 1;
+  later.receipts[0].evidence.boot.elapsedMs = 0.0999999999999999;
+  assert.equal(ranking().receiptId, "audit-2");
+});
+
 test("joint failures expose the cost of v1 favoring the slower first check", () => {
   const snapshot = {schema: 1, receipts: []};
   for (const [index, [archiveMs, bootMs]] of [[2, 11], [12, 3], [5, 5], [1, 20]].entries()) {
