@@ -1367,3 +1367,31 @@ test("overall reporting speed can conceal slower first failure reports", () => {
   assert.equal(report(rows.slice(0, 6)).outcomeStandardizedFailureDelay, null);
   assert.equal(report(rows.slice(0, -1)).outcomeStandardizedFailureDelay, null);
 });
+
+test("equal mean delays can hide different slowest observed failure reports", () => {
+  const rows = [
+    ["archive", false, true, 1, 50], ["archive", false, true, 19, 50],
+    ["boot", false, true, 7, 3], ["boot", false, true, 9, 1],
+    ["boot", true, true, 200, 100]
+  ].map(([first, archiveOK, bootOK, archiveMs, bootMs], i) => {
+    const row = fixture(first, archiveOK, bootOK).receipts[0];
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = archiveMs;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  const sample = {schema: 1, receipts: rows};
+  const result = orderHeadroomHistory([sample, sample]);
+  assert.deepEqual(result.outcomeStandardizedFailureDelay, {cases: 4, archiveFirstMs: 10, bootFirstMs: 10});
+  assert.deepEqual(result.slowestFailureByFirstCheck, {
+    archive: {receiptId: "audit-2", delayMs: 19}, boot: {receiptId: "audit-3", delayMs: 10}
+  });
+  // A positive second term can distinguish delays even when the displayed sums tie.
+  rows[2].evidence.boot.elapsedMs = 2 ** 25;
+  rows[2].evidence.archive.elapsedMs = 0;
+  rows[3].evidence.boot.elapsedMs = 2 ** 25;
+  rows[3].evidence.archive.elapsedMs = 1e-10;
+  assert.equal(orderHeadroom(sample).slowestFailureByFirstCheck.boot.receiptId, "audit-4");
+  assert.deepEqual(orderHeadroom({schema: 1, receipts: [rows[4]]}).slowestFailureByFirstCheck,
+    {archive: null, boot: null});
+});

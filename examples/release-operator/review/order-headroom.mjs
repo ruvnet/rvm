@@ -77,6 +77,8 @@ function summarize({ receipts, score }) {
   const failureReportingTerms = [];
   let failureModeledMs = 0;
   let failingCases = 0;
+  const slowestFailureByFirstCheck = {archive: null, boot: null};
+  const slowestTerms = {archive: [], boot: []};
   for (const { id, evidence } of receipts) {
     const {archive, boot, order: [first, second]} = evidence;
     if (!archive.ok && !boot.ok) {
@@ -125,8 +127,14 @@ function summarize({ receipts, score }) {
                                         boot.ok ? Infinity : boot.elapsedMs));
     if (!archive.ok || !boot.ok) {
       failingCases++;
-      failureReportingTerms.push(evidence[first].elapsedMs);
-      if (evidence[first].ok) failureReportingTerms.push(evidence[second].elapsedMs);
+      const terms = [evidence[first].elapsedMs];
+      if (evidence[first].ok) terms.push(evidence[second].elapsedMs);
+      failureReportingTerms.push(...terms);
+      const previous = slowestTerms[first];
+      if (!previous.length || sumPairedDeltas([...terms, ...previous.map(ms => -ms)]) > 0) {
+        slowestTerms[first] = terms;
+        slowestFailureByFirstCheck[first] = {receiptId: id, delayMs: sumPairedDeltas(terms)};
+      }
       failureModeledMs += modeledDelay;
     }
   }
@@ -155,6 +163,7 @@ function summarize({ receipts, score }) {
     v1DiagnosticMeanAbsoluteErrorMs,
     measuredByFirstCheck: meanTimingsByFirstCheck(receipts),
     measuredByOutcomeAndFirstCheck,
+    slowestFailureByFirstCheck,
     outcomeStandardizedMeanMs: standardized.means,
     outcomeStandardizedWeightSupport: standardized.support,
     outcomeStandardizedFailureDelay: failureMeans ? {
