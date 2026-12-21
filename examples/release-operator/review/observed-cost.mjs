@@ -152,7 +152,7 @@ export function replay(checkpoint) {
   const generationById = generation === undefined ? undefined : new Map(
     receipts.map((row, index) => [row?.id, generation - receipts.length + index + 1])
   );
-  return replayReceipts(receipts, -1, generation !== undefined && lastSlot !== undefined, generationById);
+  return replayReceipts(receipts, -1, {singleRetainedHistory: generation !== undefined && lastSlot !== undefined, generationById});
 }
 
 // With fixed durations, a failing second check can report sooner if moved first.
@@ -313,10 +313,29 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
   }
 }
 
+function* generationIntervals(receipts, generations) {
+  if (!generations) return;
+  // Slot and receipt indices start at zero. The first committed receipt is generation one.
+  let previousAnchor = {index: -1, generation: 0, slot: -1};
+  for (const [index, row] of receipts.entries()) {
+    const generation = generations.get(row.id);
+    if (generation === undefined) continue;
+    const slot = Number(row.id.slice(6));
+    // Each observed receipt between anchors already consumes one generation,
+    // including partial records outside the requested window.
+    const unseen = generation - previousAnchor.generation - (index - previousAnchor.index);
+    // At most one audit can commit per slot. Equal anchor distances in
+    // generation and slot therefore prove every intervening slot committed.
+    const skippedSlots = (slot - generation) - (previousAnchor.slot - previousAnchor.generation);
+    yield {left: previousAnchor.slot, right: slot, unseen, skippedSlots};
+    previousAnchor = {index, generation, slot};
+  }
+}
+
 // Compare consecutive retained records before filtering. A missing startup
 // or a change of plan breaks the comparison. A slot gap gives only a net
 // change between endpoints, never a measurement of a single interval.
-function guestStartupChanges(receipts) {
+function guestStartupChanges(receipts, generations) {
   const group = () => ({pairs: 0, largestIncrease: null, largestDecrease: null});
   const result = {adjacent: group(), acrossGaps: group()};
   for (let i = 1; i < receipts.length; i++) {
@@ -335,10 +354,28 @@ function guestStartupChanges(receipts) {
     if (deltaMs < (bucket.largestDecrease?.deltaMs ?? 0))
       bucket.largestDecrease = {from, to, deltaMs};
   }
+  // Only the extrema need context. Bound omitted commits from the enclosing
+  // ledger interval without enumerating slots or assigning them durations.
+  for (const change of [result.acrossGaps.largestIncrease, result.acrossGaps.largestDecrease]) {
+    if (!change) continue;
+    const from = Number(change.from.slice(6)), to = Number(change.to.slice(6));
+    const missing = to - from - 1;
+    change.missingSlots = missing;
+    change.missingCommittedCountBounds = {lower: 0, upper: missing};
+    for (const {left, right, unseen, skippedSlots} of generationIntervals(receipts, generations)) {
+      if (left <= from && right >= to) {
+        change.missingCommittedCountBounds = {
+          lower: Math.max(0, missing - skippedSlots), upper: Math.min(missing, unseen)
+        };
+        break;
+      }
+    }
+  }
   return result;
 }
 
-function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = false, generationById) {
+function replayReceipts(receipts, previousSlot = -1,
+    {singleRetainedHistory = false, generationById, startupGenerations = generationById} = {}) {
   const byFirstCheck = emptyOrderCoverage();
   const reportingDurations = [];
   const unpairedFirstFailureDurations = [];
@@ -721,7 +758,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
     const count = startup.length;
-    error.guestStartupChanges = guestStartupChanges(receipts);
+    error.guestStartupChanges = guestStartupChanges(receipts, startupGenerations);
     error.guestStartupWithoutFullBoot = {
       cases: count,
       medianMs: count ? (startup[Math.floor((count - 1) / 2)].bootMs + startup[Math.floor(count / 2)].bootMs) / 2 : null,
@@ -892,20 +929,9 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const missingCommittedSlots = [];
   let excessMissingSlots = 0;
   let minimumMissingCommits = 0;
-  // Slot and receipt indices start at zero. The first committed receipt is generation one.
-  let previousAnchor = {index: -1, generation: 0, slot: -1};
-  for (const [index, row] of receipts.entries()) {
-    const generation = generations.get(row.id);
-    if (generation === undefined) continue;
-    const slot = Number(row.id.slice(6));
-    // Each observed receipt between anchors already consumes one generation,
-    // including partial records outside the requested window.
-    const unseen = generation - previousAnchor.generation - (index - previousAnchor.index);
-    // At most one audit can commit per slot. Equal anchor distances in
-    // generation and slot therefore prove every intervening slot committed.
-    const skippedSlots = (slot - generation) - (previousAnchor.slot - previousAnchor.generation);
-    const start = Math.max(firstSlot, previousAnchor.slot + 1);
-    const end = Math.min(lastSlot, slot - 1);
+  for (const {left, right, unseen, skippedSlots} of generationIntervals(receipts, generations)) {
+    const start = Math.max(firstSlot, left + 1);
+    const end = Math.min(lastSlot, right - 1);
     let missing = 0;
     for (let gap = start; gap <= end; gap++) {
       if (bySlot.has(gap)) continue;
@@ -917,7 +943,6 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     // missing slots must have committed receipts.
     minimumMissingCommits += Math.max(0, missing - skippedSlots);
     excessMissingSlots += Math.max(0, missing - unseen);
-    previousAnchor = {index, generation, slot};
   }
 
   const byFirstCheck = emptyOrderCoverage();
@@ -1039,7 +1064,7 @@ export function replayHistoryWithReceipts(snapshots, validateSample, trainingCas
   const receipts = uniqueReceipts(snapshots, trainingCases, generationById);
   if (!receipts.length) throw Error("Expected at least one retained audit receipt");
   validateSample?.(receipts);
-  return {receipts, generationById, score: replayReceipts(receipts, previousSlot)};
+  return {receipts, generationById, score: replayReceipts(receipts, previousSlot, {startupGenerations: generationById})};
 }
 
 export function replayHistory(snapshots) {

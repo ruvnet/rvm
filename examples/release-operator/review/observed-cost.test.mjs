@@ -2477,7 +2477,8 @@ test("startup changes distinguish adjacent slots from gaps without bridging inco
       largestIncrease: {from: "audit-13", to: "audit-14", deltaMs: 100},
       largestDecrease: {from: "audit-12", to: "audit-13", deltaMs: -4219}},
     acrossGaps: {pairs: 1,
-      largestIncrease: {from: "audit-1", to: "audit-12", deltaMs: 7490},
+      largestIncrease: {from: "audit-1", to: "audit-12", deltaMs: 7490,
+        missingSlots: 10, missingCommittedCountBounds: {lower: 0, upper: 10}},
       largestDecrease: null}
   });
   const middle = rows[2].evidence;
@@ -2490,4 +2491,46 @@ test("startup changes distinguish adjacent slots from gaps without bridging inco
   delete middle.boot.bootMs;
   assert.equal(changes().adjacent.pairs, 1);
   assert.equal(changes().acrossGaps.pairs, 1);
+});
+
+test("the same startup gap can span zero, one or an uncertain number of missing commits", () => {
+  function row(slot, ms) {
+    const r = {...receipt("archive", true, true), id: "audit-" + slot};
+    delete r.evidence.boot.elapsedMs;
+    r.evidence.boot.bootMs = ms;
+    return r;
+  }
+  const early = {schema: 1, generation: 1, lastSlot: 1, receipts: [row(1, 1500)]};
+  const late = {schema: 1, generation: 65, lastSlot: 75,
+    receipts: Array.from({length: 64}, (_, i) => row(12 + i, 8990))};
+  function check(snapshots, lower, upper, from = 1) {
+    const expected = {lower, upper};
+    assert.deepEqual(receiptWindowCoverage(snapshots, from, 12).missingCommittedCountBounds, expected);
+    assert.throws(() => replayHistory(snapshots), error => {
+      assert.equal(error.coverage.complete, 0);
+      assert.equal(error.observedDelayMs, undefined);
+      assert.deepEqual(error.guestStartupChanges.acrossGaps.largestIncrease, {
+        from: "audit-" + from, to: "audit-12", deltaMs: 7490,
+        missingSlots: 11 - from, missingCommittedCountBounds: expected
+      });
+      return true;
+    });
+  }
+  check([late, early, late], 0, 0);
+  late.generation++;
+  check([late, early], 1, 1);
+  // One omitted commit could fall on either side of a partial snapshot.
+  late.generation++;
+  check([late, {schema: 1, receipts: [row(4, 1500)]}, early], 0, 1, 4);
+  delete late.generation;
+  check([early, late], 0, 10);
+  const completeLedger = {schema: 1, generation: 2, lastSlot: 12,
+    receipts: [row(1, 8990), row(12, 1500)]};
+  assert.throws(() => replay(completeLedger), error => {
+    assert.deepEqual(error.guestStartupChanges.acrossGaps.largestDecrease, {
+      from: "audit-1", to: "audit-12", deltaMs: -7490, missingSlots: 10,
+      missingCommittedCountBounds: {lower: 0, upper: 0}
+    });
+    return true;
+  });
 });
