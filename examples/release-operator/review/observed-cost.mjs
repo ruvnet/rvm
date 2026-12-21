@@ -223,8 +223,10 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
         generation - generationById?.get(row.id) <= width);
       return {count, known: firstKnown < 0 ? [] : recent.slice(firstKnown)};
     }
-    if (!admitted && e.order[0] === "boot") {
-      if (previousWindow(3).known.filter(row => !row.evidence.archive.ok && row.evidence.boot.ok).length >= 2)
+    if (!admitted) {
+      const bootFirst = e.order[0] === "boot";
+      const hasReversal = rows => rows.filter(row => !row.evidence.archive.ok && row.evidence.boot.ok).length >= 2;
+      if (bootFirst && hasReversal(previousWindow(3).known))
         throw Error("Incumbent boot-first order contradicts recent archive-only failures");
       // The pinned learner needs three boot-only failures in training and two
       // in holdout. Give every unseen predecessor the most favorable outcome.
@@ -238,13 +240,16 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
         else cohort.penalty += evidence.boot.ok ? 5 : 4;
       }
       const unseen = count - known.length;
-      if (training.bootOnly + holdout.bootOnly + unseen < 5)
+      if (bootFirst && training.bootOnly + holdout.bootOnly + unseen < 5)
         throw Error("Incumbent boot-first order requires five boot-only failures");
       // Each additional boot-only failure can help just one cohort. The
       // pinned learner requires a strict cost improvement in each.
       const deficit = cohort => Math.max(0, Math.max(cohort.minimum, cohort.penalty + 1) - cohort.bootOnly);
-      if (deficit(training) + deficit(holdout) > unseen)
+      const missing = deficit(training) + deficit(holdout);
+      if (bootFirst && missing > unseen)
         throw Error("Incumbent boot-first order contradicts cohort outcomes");
+      if (!bootFirst && unseen === 0 && missing === 0 && !hasReversal(known.slice(-3)))
+        throw Error("Incumbent archive-first order contradicts complete boot-favoring history");
     }
     if (admitted) {
       const width = fieldWindows[candidate % 5];

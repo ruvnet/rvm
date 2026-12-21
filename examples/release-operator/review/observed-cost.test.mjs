@@ -1171,6 +1171,25 @@ test("incumbent boot first needs room for five boot-only failures in its prior h
 
 });
 
+test("incumbent archive first must agree with a complete boot-favoring history", () => {
+  const row = {...receipt("archive", true, true), id: "audit-100"};
+  row.evidence.review = fixtureReview(row, "release.boot");
+  row.evidence.delivery = {status: "baseline", digest: "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"};
+  const bootOnly = new Set([36, 37, 38, 40, 41]); // Two holdout and three training failures.
+  const rows = Array.from({length: 64}, (_, i) => ({
+    ...receipt("archive", true, !bootOnly.has(36 + i)), id: "audit-" + (36 + i)
+  }));
+  const score = history => replayWindow([{schema: 1, receipts: history}, {schema: 1, receipts: [row]}], 100, 100);
+  assert.throws(() => score(rows), /incumbent archive-first/i);
+  assert.equal(score(rows.slice(1)).cases, 1);
+  rows[0] = {...receipt("archive", true, true), id: "audit-36"};
+  assert.equal(score(rows).cases, 1);
+
+  // Both cohorts favor boot even after two recent archive-only failures.
+  const reversal = rows.map(({id}, i) => ({...receipt("archive", i < 62, i >= 62), id}));
+  assert.equal(score(reversal).cases, 1);
+});
+
 test("field policy replay requires the candidate ID and exact manifest digest", () => {
   const row = receipt("archive", true, true);
   row.evidence.review = fixtureReview(row, "release.boot");
