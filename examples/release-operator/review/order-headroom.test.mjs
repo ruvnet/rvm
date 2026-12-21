@@ -1453,3 +1453,28 @@ test("equal loss streaks keep the earliest and a full holdout streak needs no om
   assert.deepEqual(allLosses.worstJointLossStreak, expected);
   assert.equal(allLosses.worstJointRunOmission, undefined);
 });
+
+test("one joint failure run can determine the frozen order even when no single receipt does", () => {
+  const rows = [1, 2, 5].map(slot => ({...fixture("boot", false, slot === 5).receipts[0], id: "audit-" + slot}));
+  for (const row of rows) row.evidence.archive.elapsedMs = 7;
+  const training = {schema: 1, receipts: rows};
+  const holdout = fixture("archive", false, true);
+  holdout.receipts[0].id = "audit-6";
+  for (const run of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = () => run([training, training], [holdout], freezeFixedOrder([training]));
+    const result = report();
+    assert.equal(result.selected, "bootFirst");
+    assert.equal(result.worstTrainingOmission.selectedAfterOmission, "bootFirst");
+    assert.deepEqual(result.worstTrainingJointRunOmission, {
+      first: "audit-1", last: "audit-2", omittedCases: 2, remainingCases: 1,
+      remainingSavedMs: -3, selectedAfterOmission: "archiveFirst", holdoutDelayMs: 12
+    });
+    assert.equal(result.selectedDelayMs, 15);
+    rows[2].evidence.archive.ok = true;
+    assert.equal(report().worstTrainingJointRunOmission.selectedAfterOmission, "archiveFirst");
+    rows[2].evidence.archive.ok = false;
+    rows[1].id = "audit-3";
+    assert.equal(report().worstTrainingJointRunOmission, undefined);
+    rows[1].id = "audit-2";
+  }
+});

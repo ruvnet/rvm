@@ -400,11 +400,14 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     else trainingOrderEvidence.tied++;
   }
   const worstTrainingOmission = leaveOneOutSavings(trainingReceipts, trainingSavings);
-  if (worstTrainingOmission) {
-    const margin = worstTrainingOmission.remainingSavedMs;
+  // Adjacent failures can jointly drive the freeze even when each alone is dispensable.
+  const worstTrainingJointRunOmission = worstJointRunOmission(trainingReceipts, trainingSavings);
+  for (const omission of [worstTrainingOmission, worstTrainingJointRunOmission]) {
+    if (!omission) continue;
+    const margin = omission.remainingSavedMs;
     // The frozen selector chooses archive first on a tie.
     const keepSelected = margin > 0 || (margin === 0 && first === "archive");
-    worstTrainingOmission.selectedAfterOmission = keepSelected ? selected : alternate + "First";
+    omission.selectedAfterOmission = keepSelected ? selected : alternate + "First";
   }
   // Use the same training outcomes and tie rule, but choose this comparator
   // using only the original v1 costs. Both orders are fixed before holdout.
@@ -434,6 +437,10 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   const holdoutStart = holdout.receipts[0].id;
   const missingHoldoutSlotRanges = holdout.score.missingSlotRanges ?? [];
   const comparison = summarize(holdout);
+  if (worstTrainingJointRunOmission) {
+    const {selectedAfterOmission} = worstTrainingJointRunOmission;
+    worstTrainingJointRunOmission.holdoutDelayMs = comparison.fixedOrderDelayMs[selectedAfterOmission];
+  }
   // When both checks fail, the first completed check determines reporting delay.
   const jointFailureSelectedDurations = [], jointFailureRecordedDurations = [];
   const jointFailureDeltas = [];
@@ -559,6 +566,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     trainingInputsSha256,
     holdoutInputsSha256, ...ledger,
     trainingCases, trainingOrderEvidence, worstTrainingOmission, holdoutCases: comparison.cases,
+    ...(worstTrainingJointRunOmission && {worstTrainingJointRunOmission}),
     ...(excludingProvenOverlap ? {startedBeforeTrainingCompletion, excludingProvenOverlap} : {}),
     ...(missingHoldoutSlotRanges.length ? {missingHoldoutSlotRanges} : {}),
     selectedDelayMs, selectedV1ModeledDelayMs, v1TrainingComparator,
