@@ -739,9 +739,15 @@ export function validatePooledHistory(receipts, generationById) {
       previousSlotOffset = slotOffset;
       // Each intervening receipt consumes one generation. When all are
       // accounted for, even nonconsecutive slots have exact generations.
-      if (declared === minimumGeneration) {
-        for (let i = previousAnchor + 1; i < index; i++)
-          knownGenerations.set(receipts[i].id, declared - (index - i));
+      const allGenerationsObserved = declared === minimumGeneration;
+      let nextSlot = Number(receipt.id.slice(6));
+      for (let i = index - 1; i > previousAnchor; i--) {
+        const slot = Number(receipts[i].id.slice(6));
+        // Even with missing generations elsewhere, adjacent occupied slots
+        // immediately before the anchor are exact ledger predecessors.
+        if (!allGenerationsObserved && nextSlot - slot !== 1) break;
+        knownGenerations.set(receipts[i].id, declared - (index - i));
+        nextSlot = slot;
       }
       previousAnchor = index;
     }

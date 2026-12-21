@@ -1204,6 +1204,16 @@ test("replay rejects an admitted digest while its failure is provably retained",
   assert.throws(() => replayWindow([laterSnapshot, firstSnapshot], 200, 200), /retained failure or rollback/);
   // At generation 66 the failure has fallen outside the retention window.
   assert.equal(replayWindow([{...laterSnapshot, generation: 129}, firstSnapshot], 200, 200).cases, 1);
+  // The occupied slot immediately before a known generation is its predecessor.
+  // Slot 199 is 198 slots after the failure, but only 64 generations later.
+  const beforeAnchor = {schema: 1, receipts: [make(199, "canary", true)]};
+  const plainAnchor = structuredClone(laterSnapshot);
+  plainAnchor.receipts[0] = {...receipt("archive", true, true), id: "audit-200"};
+  plainAnchor.generation = 129;
+  const predecessors = [plainAnchor, firstSnapshot, beforeAnchor];
+  assert.throws(() => replayWindow(predecessors, 199, 199), /retained failure or rollback/);
+  plainAnchor.generation++;
+  assert.equal(replayWindow(predecessors, 199, 199).cases, 1);
   distant.evidence.delivery.digest = "cd".repeat(32);
   distant.evidence.delivery.status = "canary"; // First appearance of a different manifest.
   assert.equal(replay(retained).cases, 2);
