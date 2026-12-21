@@ -378,6 +378,7 @@ function replayReceipts(receipts, previousSlot = -1,
     {singleRetainedHistory = false, generationById, startupGenerations = generationById} = {}) {
   const byFirstCheck = emptyOrderCoverage();
   const reportingDurations = [];
+  const reportingIntervals = [];
   const unpairedFirstFailureDurations = [];
   let unpairedFirstFailureModeledMs = 0;
   let v1ModeledDelayMs = 0, previous = previousSlot;
@@ -623,6 +624,9 @@ function replayReceipts(receipts, previousSlot = -1,
       Math.min(maxDurationMs, sumPairedDeltas([slotElapsedMs + 1, -otherLower, ...reviewTerms.map(ms => -ms)]));
     const firstUpper = e[first].elapsedMs ?? remainingProbeMs(nextLower);
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
+    const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
+    const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
+    reportingIntervals.push({reportingLower, reportingUpper, modeledDelay});
     // Distance from the v1 cost to the feasible full boot duration interval.
     const measuredBootLower = e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0);
     if (measuredBootLower > v1Costs.boot) v1BootUnderestimatedCases.lower++;
@@ -670,8 +674,6 @@ function replayReceipts(receipts, previousSlot = -1,
       }
       // With fixed durations, moving a failing second check forward can save time
       // only if the first check took time. An unknown duration may be positive.
-      const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
-      const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
       incompleteReportingLowerTerms.push(firstLower);
       if (e[first].ok) incompleteReportingLowerTerms.push(nextLower);
       if (reportingUpper === intervalUpper) {
@@ -725,6 +727,15 @@ function replayReceipts(receipts, previousSlot = -1,
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    // Nearest rank is monotone in each receipt. Rank the endpoints separately
+    // because different audits can determine the two bounds. Use the same
+    // retained sample for v1, even when only one diagnostic was timed.
+    const rank = Math.ceil(95 * receipts.length / 100);
+    const p95 = key => reportingIntervals.map(row => row[key]).sort((a, b) => a - b)[rank - 1];
+    error.retainedReportingDelayP95 = {
+      cases: receipts.length, rank, lowerMs: p95("reportingLower"),
+      upperMs: p95("reportingUpper"), v1ModeledMs: p95("modeledDelay")
+    };
     // Compare each full measurement with v1 on exactly the same receipts.
     // Different diagnostics can have different samples when pairs are incomplete.
     error.measuredDiagnosticCosts = {};
@@ -1131,6 +1142,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         widestSavingsInterval: error.widestSavingsInterval,
         widestRegressionInterval: error.widestRegressionInterval,
         widestReportingDelayInterval: error.widestReportingDelayInterval,
+        retainedReportingDelayP95: error.retainedReportingDelayP95,
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,

@@ -355,6 +355,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         widestSavingsInterval: error.widestSavingsInterval,
         widestRegressionInterval: error.widestRegressionInterval,
         widestReportingDelayInterval: error.widestReportingDelayInterval,
+        retainedReportingDelayP95: error.retainedReportingDelayP95,
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,

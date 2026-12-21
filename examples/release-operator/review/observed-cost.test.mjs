@@ -2534,3 +2534,36 @@ test("the same startup gap can span zero, one or an uncertain number of missing 
     return true;
   });
 });
+
+test("retained reporting p95 ranks all receipts and stops at the first failure", () => {
+  const rows = Array.from({length: 20}, (_, i) => {
+    const row = {...receipt("archive", true, true), id: "audit-" + (i + 1)};
+    row.evidence.archive.elapsedMs = 4;
+    row.evidence.boot.elapsedMs = 6;
+    return row;
+  });
+  const failed = rows[18], slow = rows[19];
+  failed.evidence.archive = {ok: false, elapsedMs: 100};
+  failed.evidence.boot = {ok: true, bootMs: 9000};
+  slow.evidence.boot = {ok: true, bootMs: 151};
+  const check = (lowerMs, upperMs) => {
+    const snapshot = {schema: 1, receipts: rows};
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.coverage.complete, 18);
+      assert.equal(error.observedDelayMs, undefined);
+      assert.deepEqual(error.retainedReportingDelayP95,
+        {cases: 20, rank: 19, lowerMs, upperMs, v1ModeledMs: 29});
+      return true;
+    });
+  };
+  // The 9 s startup runs after the failure. Only the other slow row exceeds 100 ms.
+  check(100, 100);
+  delete failed.evidence.archive.elapsedMs;
+  failed.verifiedAt = new Date(19 * 21600000 + 9079).toISOString();
+  // Reserve at least 8999.5 ms for boot within the exclusive 9080 ms budget.
+  check(10, 80.5);
+  delete failed.verifiedAt;
+  failed.evidence.archive = {ok: true, elapsedMs: 1};
+  slow.verifiedAt = new Date(20 * 21600000 + 200).toISOString();
+  check(154.5, 201);
+});
