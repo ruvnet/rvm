@@ -727,7 +727,9 @@ export function validatePooledHistory(receipts, generationById) {
   // Every unique receipt consumes one generation, including receipts from partial snapshots.
   let minimumGeneration = 1;
   let previousSlotOffset;
-  for (const receipt of receipts) {
+  let previousAnchor = -1;
+  const knownGenerations = new Map(generationById);
+  for (const [index, receipt] of receipts.entries()) {
     const declared = generationById.get(receipt.id);
     if (declared !== undefined) {
       // With at most one audit per slot, slot minus generation cannot decrease.
@@ -735,12 +737,19 @@ export function validatePooledHistory(receipts, generationById) {
       if (previousSlotOffset !== undefined && slotOffset < previousSlotOffset)
         throw Error("Checkpoint generation advanced faster than elapsed audit slots");
       previousSlotOffset = slotOffset;
+      // Each intervening receipt consumes one generation. When all are
+      // accounted for, even nonconsecutive slots have exact generations.
+      if (declared === minimumGeneration) {
+        for (let i = previousAnchor + 1; i < index; i++)
+          knownGenerations.set(receipts[i].id, declared - (index - i));
+      }
+      previousAnchor = index;
     }
     const generation = declared ?? minimumGeneration;
     if (generation < minimumGeneration) throw Error("Conflicting checkpoint generation order");
     minimumGeneration = generation + 1;
   }
-  validateDeliveryHistory(receipts, false, generationById);
+  validateDeliveryHistory(receipts, false, knownGenerations);
 }
 
 function validateWindow(firstSlot, lastSlot) {

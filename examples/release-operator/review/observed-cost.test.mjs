@@ -2306,3 +2306,23 @@ test("consecutive slots extend a known generation into partial timing snapshots"
   middle.evidence.review = fixtureReview(middle, "release.boot");
   assert.equal(replayWindow([partial, origin], 70002, 70002).cases, 1);
 });
+
+test("a fully accounted generation gap excludes an unseen canary across missed slots", () => {
+  const row = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const origin = {schema: 1, generation: 1, lastSlot: 70000, receipts: [row(70000)]};
+  const active = row(70006);
+  active.evidence.delivery = {status: "active", candidate: 3, digest: "ab".repeat(32)};
+  active.evidence.review = fixtureReview(active, "release.boot");
+  const partial = {schema: 1, receipts: [active]};
+  const later = {schema: 1, generation: 66, lastSlot: 70163,
+    receipts: Array.from({length: 64}, (_, i) => row(70100 + i))};
+  const score = () => replayWindow([later, partial, origin, partial], 70006, 70006);
+  // The later checkpoint starts at generation three. The only intervening
+  // receipt must be generation two even though the wall clock skipped slots.
+  assert.throws(score, /active.*prior/);
+  later.generation++;
+  assert.equal(score().cases, 1); // One unseen generation could contain a canary.
+  later.generation--;
+  active.evidence.delivery.status = "canary";
+  assert.equal(score().cases, 1);
+});
