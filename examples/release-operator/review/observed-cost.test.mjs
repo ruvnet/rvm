@@ -1144,6 +1144,22 @@ test("incumbent replay respects two recent archive-only failures across partial 
   assert.equal(score().cases, 1);
 });
 
+test("incumbent boot first needs room for five boot-only failures in its prior history", () => {
+  const row = {...receipt("boot", true, true), id: "audit-100"};
+  const review = fixtureReview(row, "release.boot");
+  const log = ReceiptLog.fromJSON({receipts: review.steps});
+  log.append({runId: row.id, step: "admit-reorder", agent: "autogenous-wasm",
+    model: "deterministic", costUsd: 0, latencyMs: 1, input: {}, output: {admissible: true}, verdict: "pass"});
+  row.evidence.review = {...review, steps: log.entries()};
+  row.evidence.delivery = {status: "baseline", digest: "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"};
+  const clean = Array.from({length: 60}, (_, i) => ({...receipt("archive", true, true), id: "audit-" + (40 + i)}));
+  const score = rows => replayWindow([{schema: 1, receipts: rows}, {schema: 1, receipts: [row]}], 100, 100);
+  assert.throws(() => score(clean), /five boot-only failures/);
+  // Five unobserved predecessors could supply the required training and holdout cases.
+  assert.equal(score(clean.slice(1)).cases, 1);
+  assert.throws(() => replay({schema: 1, generation: 1, lastSlot: 100, receipts: [row]}), /five boot-only failures/);
+});
+
 test("field policy replay requires the candidate ID and exact manifest digest", () => {
   const row = receipt("archive", true, true);
   row.evidence.review = fixtureReview(row, "release.boot");

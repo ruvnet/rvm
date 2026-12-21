@@ -213,22 +213,29 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
     const admitted = status === "canary" || status === "active";
     const retained = entry => entry && (singleRetainedHistory || slot - entry.slot <= 64 ||
       (generation !== undefined && entry.generation !== undefined && generation - entry.generation <= 64));
-    const width = admitted ? fieldWindows[candidate % 5] : 3;
-    const previousCount = generation === undefined ? width : Math.min(width, generation - 1);
-    // One commit per slot bounds the age of sparse observations even across a gap.
-    const start = Math.max(0, index - previousCount);
-    const recent = receipts.slice(start, index);
-    // If an older observation is in the window, every intervening receipt is too.
-    const firstKnown = recent.findIndex((row, offset) =>
-      singleRetainedHistory || index - (start + offset) < consecutive || slot - Number(row.id.slice(6)) <= width ||
-      generation - generationById?.get(row.id) <= width);
-    const known = firstKnown < 0 ? [] : recent.slice(firstKnown);
-    // The pinned incumbent always restores archive first after two archive-only
-    // failures among its last three receipts, including on fallback delivery.
-    if (!admitted && e.order[0] === "boot" &&
-        known.filter(row => !row.evidence.archive.ok && row.evidence.boot.ok).length >= 2)
-      throw Error("Incumbent boot-first order contradicts recent archive-only failures");
+    function previousWindow(width) {
+      const count = generation === undefined ? width : Math.min(width, generation - 1);
+      const start = Math.max(0, index - count);
+      const recent = receipts.slice(start, index);
+      // A receipt known to be inside the window also places all later receipts inside it.
+      const firstKnown = recent.findIndex((row, offset) =>
+        singleRetainedHistory || index - (start + offset) < consecutive || slot - Number(row.id.slice(6)) <= width ||
+        generation - generationById?.get(row.id) <= width);
+      return {count, known: firstKnown < 0 ? [] : recent.slice(firstKnown)};
+    }
+    if (!admitted && e.order[0] === "boot") {
+      if (previousWindow(3).known.filter(row => !row.evidence.archive.ok && row.evidence.boot.ok).length >= 2)
+        throw Error("Incumbent boot-first order contradicts recent archive-only failures");
+      // The pinned learner needs three boot-only failures in training and two
+      // in holdout. Give every unseen predecessor the most favorable outcome.
+      const {count, known} = previousWindow(64);
+      const bootOnly = known.filter(row => row.evidence.archive.ok && !row.evidence.boot.ok).length;
+      if (bootOnly + count - known.length < 5)
+        throw Error("Incumbent boot-first order requires five boot-only failures");
+    }
     if (admitted) {
+      const width = fieldWindows[candidate % 5];
+      const {count: previousCount, known} = previousWindow(width);
       if (candidateByDigest.has(digest) && candidateByDigest.get(digest) !== candidate)
         throw Error("Conflicting candidates for one recorded field manifest");
       // Missed audit slots do not evict a receipt. A later admission still sees
