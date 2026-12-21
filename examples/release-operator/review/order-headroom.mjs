@@ -314,28 +314,45 @@ function leaveOneOutSavings(receipts, savings) {
   };
 }
 
-// Sensitivity to omitting one maximal sequence of joint failures in adjacent slots.
-// Adjacency is observable even when the underlying cause of the failures is unknown.
-function worstJointRunOmission(receipts, savings) {
-  const failedBoth = ({evidence}) => !evidence.archive.ok && !evidence.boot.ok;
-  let worst;
+// A gap or a nonqualifying outcome ends the run. Adjacent failures need
+// not share a cause. Compare original terms so rounded totals cannot hide a tie.
+function largestJointRun(receipts, savings, lossesOnly) {
+  function qualifies(index) {
+    const {archive, boot} = receipts[index].evidence;
+    return !archive.ok && !boot.ok && (!lossesOnly || sumPairedDeltas(savings[index]) < 0);
+  }
+  let largest;
   let start = 0;
   while (start < receipts.length) {
+    if (!qualifies(start)) {
+      start++;
+      continue;
+    }
     let end = start + 1;
-    if (failedBoth(receipts[start])) {
-      while (end < receipts.length && failedBoth(receipts[end]) &&
-          Number(receipts[end].id.slice(6)) - Number(receipts[end - 1].id.slice(6)) === 1) end++;
-      const omittedCases = end - start;
-      if (omittedCases >= 2 && omittedCases < receipts.length) {
-        const terms = savings.slice(start, end).flat();
-        // Compare paired terms directly; earliest run wins an exact tie.
-        if (!worst || sumPairedDeltas([...terms, ...worst.terms.map(ms => -ms)]) > 0)
-          worst = {start, end, terms};
-      }
+    while (end < receipts.length && qualifies(end) &&
+        Number(receipts[end].id.slice(6)) - Number(receipts[end - 1].id.slice(6)) === 1) end++;
+    if (end - start >= 2) {
+      const terms = savings.slice(start, end).flat();
+      const difference = largest ? sumPairedDeltas([...terms, ...largest.terms.map(ms => -ms)]) : 0;
+      if (!largest || (lossesOnly ? difference < 0 : difference > 0))
+        largest = {start, end, terms};
     }
     start = end;
   }
-  if (!worst) return undefined;
+  return largest;
+}
+
+function worstJointLossStreak(receipts, savings) {
+  const run = largestJointRun(receipts, savings, true);
+  if (!run) return undefined;
+  return {first: receipts[run.start].id, last: receipts[run.end - 1].id,
+    cases: run.end - run.start, extraMs: -sumPairedDeltas(run.terms)};
+}
+
+// Sensitivity to omitting one maximal sequence of joint failures in adjacent slots.
+function worstJointRunOmission(receipts, savings) {
+  const worst = largestJointRun(receipts, savings, false);
+  if (!worst || worst.end - worst.start === receipts.length) return undefined;
   const omittedCases = worst.end - worst.start;
   return {first: receipts[worst.start].id, last: receipts[worst.end - 1].id,
     omittedCases, remainingCases: receipts.length - omittedCases,
@@ -485,7 +502,9 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
   const jointOmission = worstJointRunOmission(holdout.receipts, v1Savings);
+  const lossStreak = worstJointLossStreak(holdout.receipts, v1Savings);
   const v1TrainingComparator = {
+    ...(lossStreak && {worstJointLossStreak: lossStreak}),
     ...(jointOmission && {worstJointRunOmission: jointOmission}),
     selected: v1Selection,
     measuredOrderCases,

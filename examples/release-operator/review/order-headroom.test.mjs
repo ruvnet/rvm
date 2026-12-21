@@ -1414,3 +1414,42 @@ test("equal mean delays can hide different slowest observed failure reports", ()
   assert.deepEqual(orderHeadroom({schema: 1, receipts: [rows[4]]}).slowestFailureByFirstCheck,
     {archive: null, boot: null});
 });
+
+test("a net gain can hide consecutive joint failure losses against frozen v1", () => {
+  const training = fixture("archive", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 2;
+  const rows = [20, 2, 1, 5, 3, 2].map((bootMs, index) => {
+    const row = fixture("archive", false, false).receipts[0];
+    row.id = "audit-" + (index + 2);
+    row.evidence.archive.elapsedMs = 5;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  const sample = {schema: 1, receipts: rows};
+  for (const run of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = () => run([training], [sample, sample], freezeFixedOrder([training])).v1TrainingComparator;
+    assert.equal(report().savedByMeasuredOrderMs, 3);
+    assert.deepEqual(report().worstJointLossStreak,
+      {first: "audit-3", last: "audit-4", cases: 2, extraMs: 7});
+    // A missing slot separates the larger losses. A tie breaks the streak too.
+    for (let i = 2; i < rows.length; i++) rows[i].id = "audit-" + (i + 3);
+    assert.deepEqual(report().worstJointLossStreak,
+      {first: "audit-7", last: "audit-8", cases: 2, extraMs: 5});
+    rows[4].evidence.archive.ok = true;
+    assert.equal(report().worstJointLossStreak, undefined);
+    rows[4].evidence.archive.ok = false;
+    for (let i = 2; i < rows.length; i++) rows[i].id = "audit-" + (i + 2);
+  }
+});
+
+test("equal loss streaks keep the earliest and a full holdout streak needs no omission", () => {
+  const training = fixture("boot", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 1;
+  const rows = [2, 3, 5, 6].map(slot => ({...fixture("archive", false, false).receipts[0], id: "audit-" + slot}));
+  const compare = receipts => fixedOrderHoldout([training], [{schema: 1, receipts}]).v1TrainingComparator;
+  const expected = {first: "audit-2", last: "audit-3", cases: 2, extraMs: 18};
+  assert.deepEqual(compare(rows).worstJointLossStreak, expected);
+  const allLosses = compare(rows.slice(0, 2));
+  assert.deepEqual(allLosses.worstJointLossStreak, expected);
+  assert.equal(allLosses.worstJointRunOmission, undefined);
+});
