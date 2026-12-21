@@ -524,11 +524,19 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     return {cases: indices.length, savedVsRecordedMs: total(savings), savedVsV1OrderMs: total(v1Savings)};
   }
   const indices = Array.from(holdout.receipts.keys());
+  // A joint failure sequence can span the split even if each side has
+  // only one such receipt. Keep both orders frozen. Adjacency alone does
+  // not establish a shared cause, so report this sensitivity separately.
+  const jointFailure = ({evidence}) => !evidence.archive.ok && !evidence.boot.ok;
+  let omittedCases = 0;
+  if (jointFailure(trainingReceipts.at(-1))) {
+    for (const row of holdout.receipts) {
+      if (!jointFailure(row) || Number(row.id.slice(6)) !== trainingEndSlot + omittedCases + 1) break;
+      omittedCases++;
+    }
+  }
   const afterTraining = indices.filter(i => Number(holdout.receipts[i].id.slice(6)) > finalCompletionSlot);
-  const afterTrainingJointFailures = afterTraining.filter(i => {
-    const {archive, boot} = holdout.receipts[i].evidence;
-    return !archive.ok && !boot.ok;
-  });
+  const afterTrainingJointFailures = afterTraining.filter(i => jointFailure(holdout.receipts[i]));
   function withRecordedDelay(indices) {
     const durations = indices.flatMap(i => {
       const evidence = holdout.receipts[i].evidence;
@@ -559,6 +567,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     : {};
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
+    ...(omittedCases && {excludingJointRunAtFreeze: {omittedCases, ...savingsFor(indices.slice(omittedCases))}}),
     slotsOpenedAfterTraining: afterTraining.map(i => holdout.receipts[i].id),
     afterTrainingJointFailureSavings: withRecordedDelay(afterTrainingJointFailures),
     afterTrainingSavings: withRecordedDelay(afterTraining),

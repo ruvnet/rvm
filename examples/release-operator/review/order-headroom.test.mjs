@@ -1478,3 +1478,31 @@ test("one joint failure run can determine the frozen order even when no single r
     rows[1].id = "audit-2";
   }
 });
+
+test("joint failures spanning the freeze can reverse the apparent holdout gain", () => {
+  const training = fixture("boot", false, false);
+  training.receipts[0].evidence.archive.elapsedMs = 1;
+  const first = structuredClone(training.receipts[0]);
+  first.id = "audit-2";
+  first.evidence.boot.elapsedMs = 20;
+  const next = {...fixture("boot", true, false).receipts[0], id: "audit-3"};
+  for (const run of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = (...receipts) => {
+      const sample = {schema: 1, receipts};
+      return run([training], [sample, sample], freezeFixedOrder([training]));
+    };
+    const result = report(first, next);
+    assert.equal(result.selected, "archiveFirst");
+    assert.equal(result.v1TrainingComparator.savedByMeasuredOrderMs, 7);
+    assert.deepEqual(result.excludingJointRunAtFreeze, {
+      omittedCases: 1, cases: 1, savedVsRecordedMs: -12, savedVsV1OrderMs: -12
+    });
+    const second = {...first, id: "audit-3"};
+    assert.deepEqual(report(first, second).excludingJointRunAtFreeze, {
+      omittedCases: 2, cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null
+    });
+    assert.equal(report(first, {...second, id: "audit-4"}).excludingJointRunAtFreeze.omittedCases, 1);
+    assert.equal(report(second).excludingJointRunAtFreeze, undefined);
+    assert.equal(report({...next, id: "audit-2"}, second).excludingJointRunAtFreeze, undefined);
+  }
+});
