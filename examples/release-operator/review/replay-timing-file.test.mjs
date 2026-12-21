@@ -193,10 +193,30 @@ test("partial recorded timing rows preserve coverage and the v1 comparator", () 
       archive: {cases: 1, observedMs: 7, v1ModeledMs: 24},
       boot: {cases: 1, observedMs: 11, v1ModeledMs: 5}
     });
+    assert.deepEqual(error.pairedArchiveMinusBoot, {cases: 0, observedMs: null, v1ModeledMs: null});
     assert.equal(error.v1ModeledDelayMs, 58);
     assert.equal(error.observedDelayMs, undefined);
     return true;
   });
+});
+
+test("compare archive minus boot on the same receipts despite selective missing timings", () => {
+  const receipts = [1, 2, 3].map(slot => ({id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true}}}));
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const timings = {model: "full-check-elapsed-ms-v1", checkpointSha256: createHash("sha256").update(bytes).digest("hex"),
+    rows: [{id: "audit-1", archiveElapsedMs: 7, bootElapsedMs: 11},
+      {id: "audit-2", archiveElapsedMs: 100}, {id: "audit-3", bootElapsedMs: 1}]};
+  const pair = [bytes, JSON.stringify(timings)];
+  for (const score of [() => replayTimingFile(...pair), () => replayTimingHistory([pair, pair])]) {
+    assert.throws(score, error => {
+      assert.equal(error.measuredDiagnosticCosts.archive.observedMs, 107);
+      assert.equal(error.measuredDiagnosticCosts.boot.observedMs, 12);
+      assert.deepEqual(error.pairedArchiveMinusBoot, {cases: 1, observedMs: -4, v1ModeledMs: 19});
+      assert.equal(error.coverage.complete, 1);
+      return true;
+    });
+  }
 });
 
 test("combine independent timing files bound to identical checkpoint bytes once", () => {

@@ -647,6 +647,17 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
         v1ModeledMs: durations.length ? durations.length * v1Costs[check] : null
       };
     }
+    // Use the intersection for a paired comparison; the marginal samples can differ.
+    const pairedTerms = [];
+    for (const {evidence: {archive, boot}} of receipts) {
+      if (archive.elapsedMs !== undefined && boot.elapsedMs !== undefined)
+        pairedTerms.push(archive.elapsedMs, -boot.elapsedMs);
+    }
+    error.pairedArchiveMinusBoot = {
+      cases: coverage.complete,
+      observedMs: coverage.complete ? sumPairedDeltas(pairedTerms) : null,
+      v1ModeledMs: coverage.complete ? coverage.complete * (v1Costs.archive - v1Costs.boot) : null
+    };
     const startup = receipts.filter(({evidence: {boot}}) =>
       boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
       .map(({id, evidence: {boot}}) => ({receiptId: id, bootMs: boot.bootMs}))
@@ -1066,6 +1077,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         measuredDiagnosticCosts: error.measuredDiagnosticCosts,
+        pairedArchiveMinusBoot: error.pairedArchiveMinusBoot,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,
         v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
