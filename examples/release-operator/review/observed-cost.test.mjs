@@ -2416,3 +2416,39 @@ test("a fully accounted generation gap excludes an unseen canary across missed s
   active.evidence.delivery.status = "canary";
   assert.equal(score().cases, 1);
 });
+
+test("rank incomplete delay bounds before rounding the error shown to the operator", () => {
+  const rows = [1, 2].map(slot => {
+    const row = {...receipt("archive", false, true), id: "audit-" + slot};
+    delete row.evidence.archive.elapsedMs;
+    row.verifiedAt = new Date(slot * 21600000 + 4).toISOString();
+    row.evidence.boot.elapsedMs = 0.1;
+    return row;
+  });
+  function witness(...sample) {
+    let result;
+    assert.throws(() => run(...sample), error => {
+      assert.equal(error.coverage.complete, 0);
+      result = error.largestV1ReportingDelayErrorLower;
+      return true;
+    });
+    return result;
+  }
+  // A longer second check leaves less time for the first failure.
+  rows[1].evidence.boot.elapsedMs = 0.1000000000000001;
+  assert.equal(witness(rows[0]).absoluteErrorLowerMs, witness(rows[1]).absoluteErrorLowerMs);
+  assert.equal(witness(...rows).receiptId, "audit-2");
+  // A rounded guest startup gives a lower bound on a successful boot.
+  for (const row of rows) {
+    delete row.verifiedAt;
+    delete row.evidence.boot.elapsedMs;
+    row.evidence.boot.bootMs = 5000;
+    row.evidence.archive.ok = true;
+    row.evidence.archive.elapsedMs = 0.1;
+  }
+  rows[1].evidence.archive.elapsedMs = 0.1000000000001;
+  assert.equal(witness(rows[0]).absoluteErrorLowerMs, witness(rows[1]).absoluteErrorLowerMs);
+  assert.equal(witness(...rows).receiptId, "audit-2");
+  rows[1].evidence.archive.elapsedMs = 0.1;
+  assert.equal(witness(...rows).receiptId, "audit-1");
+});

@@ -320,6 +320,8 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
   const archiveErrorLower = [];
   const bootErrorLower = [];
   const reportingErrorLower = [];
+  let largestErrorTerms = [];
+  let largestErrorLower = null;
   const reportingUnderestimates = {lower: 0, upper: 0};
   const v1BootUnderestimatedCases = {lower: 0, upper: 0};
   const incompleteReportingLowerTerms = [];
@@ -513,21 +515,31 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
     const firstLower = first === "boot" ? bootLower : archiveLower;
     const nextLower = second === "boot" ? bootLower : archiveLower;
     // A first failure fixes the reporting time even if the second timing is absent.
-    const delayDeltaLower = sumPairedDeltas([firstLower, e[first].ok ? nextLower : 0, -modeledDelay]);
+    const delayTerms = [firstLower, e[first].ok ? nextLower : 0, -modeledDelay];
+    const delayDeltaLower = sumPairedDeltas(delayTerms);
     const reportingTimeKnown = complete || (!e[first].ok && e[first].elapsedMs !== undefined);
-    // A deadline below v1 also proves an overestimate. After a first failure
-    // reserve the second probe's minimum duration: it still ran before the receipt.
+    let errorTerms = delayTerms;
     if (delayDeltaLower > 0) reportingUnderestimates.lower++;
     if (reportingTimeKnown) {
       if (delayDeltaLower > 0) reportingUnderestimates.upper++;
-      reportingErrorLower.push(Math.abs(delayDeltaLower));
+      if (delayDeltaLower < 0) errorTerms = delayTerms.map(ms => -ms);
     } else {
-      const overestimateLower = slotElapsedMs === undefined ? 0 : sumPairedDeltas([
+      // The exclusive deadline reserves the second probe even after a first failure.
+      const deadlineTerms = slotElapsedMs === undefined ? [] : [
         modeledDelay, -(slotElapsedMs + 1), ...reviewTerms, e[first].ok ? 0 : nextLower
-      ]);
-      // A deadline equal to v1 is exclusive, so it rules out an underestimate.
+      ];
+      const overestimateLower = sumPairedDeltas(deadlineTerms);
       if (slotElapsedMs === undefined || overestimateLower < 0) reportingUnderestimates.upper++;
-      reportingErrorLower.push(Math.max(0, delayDeltaLower, overestimateLower));
+      if (delayDeltaLower <= 0) errorTerms = overestimateLower > 0 ? deadlineTerms : [];
+    }
+    const absoluteErrorLowerMs = sumPairedDeltas(errorTerms);
+    reportingErrorLower.push(absoluteErrorLowerMs);
+    // Compare the original terms so display rounding cannot create a false tie.
+    // Chronological order keeps the earliest witness on an exact positive tie.
+    if (absoluteErrorLowerMs > 0 &&
+        sumPairedDeltas([...errorTerms, ...largestErrorTerms.map(ms => -ms)]) > 0) {
+      largestErrorTerms = errorTerms;
+      largestErrorLower = {receiptId: receipt.id, absoluteErrorLowerMs};
     }
     // Subtract the other probe and review together before rounding the budget.
     const remainingProbeMs = otherLower => slotElapsedMs === undefined ? maxDurationMs :
@@ -664,14 +676,7 @@ function replayReceipts(receipts, previousSlot = -1, singleRetainedHistory = fal
       .sort((a, b) => a.bootMs - b.bootMs);
     error.v1ReportingDelayUnderestimatedCases = reportingUnderestimates;
     error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
-    // Strict comparison keeps the earliest receipt on a tie and leaves an
-    // uninformative all-zero sample without a witness.
-    let largest = null;
-    for (const [index, absoluteErrorLowerMs] of reportingErrorLower.entries()) {
-      if (absoluteErrorLowerMs > (largest?.absoluteErrorLowerMs ?? 0))
-        largest = {receiptId: receipts[index].id, absoluteErrorLowerMs};
-    }
-    error.largestV1ReportingDelayErrorLower = largest;
+    error.largestV1ReportingDelayErrorLower = largestErrorLower;
     error.v1ReportingDelayMeanAbsoluteErrorLowerMs = sumPairedDeltas(reportingErrorLower) / receipts.length;
     error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
