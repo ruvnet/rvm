@@ -1158,6 +1158,17 @@ test("incumbent boot first needs room for five boot-only failures in its prior h
   // Five unobserved predecessors could supply the required training and holdout cases.
   assert.equal(score(clean.slice(1)).cases, 1);
   assert.throws(() => replay({schema: 1, generation: 1, lastSlot: 100, receipts: [row]}), /five boot-only failures/);
+  // Slots 38,40,41,42,43 are training cases; 36 and 37 are holdout.
+  const outcomes = (bootFailures, archiveFailures = []) => Array.from({length: 64}, (_, i) => {
+    const slot = 36 + i;
+    return {...receipt("archive", !archiveFailures.includes(slot), !bootFailures.includes(slot)), id: "audit-" + slot};
+  });
+  assert.throws(() => score(outcomes([38, 40, 41, 42, 43])), /cohort/);
+  assert.equal(score(outcomes([36, 37, 38, 40, 41])).cases, 1);
+  // Five training boot failures only tie the cost of one archive failure.
+  assert.throws(() => score(outcomes([36, 37, 38, 40, 41, 42, 43], [44])), /cohort/);
+  assert.equal(score(outcomes([36, 37, 38, 40, 41, 42, 43, 45], [44])).cases, 1);
+
 });
 
 test("field policy replay requires the candidate ID and exact manifest digest", () => {

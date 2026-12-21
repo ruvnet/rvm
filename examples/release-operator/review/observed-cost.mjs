@@ -229,9 +229,22 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
       // The pinned learner needs three boot-only failures in training and two
       // in holdout. Give every unseen predecessor the most favorable outcome.
       const {count, known} = previousWindow(64);
-      const bootOnly = known.filter(row => row.evidence.archive.ok && !row.evidence.boot.ok).length;
-      if (bootOnly + count - known.length < 5)
+      const training = {minimum: 3, bootOnly: 0, penalty: 0};
+      const holdout = {minimum: 2, bootOnly: 0, penalty: 0};
+      for (const {id, evidence} of known) {
+        if (evidence.archive.ok && evidence.boot.ok) continue;
+        const cohort = createHash("sha256").update(id).digest()[0] % 4 === 0 ? holdout : training;
+        if (evidence.archive.ok) cohort.bootOnly++;
+        else cohort.penalty += evidence.boot.ok ? 5 : 4;
+      }
+      const unseen = count - known.length;
+      if (training.bootOnly + holdout.bootOnly + unseen < 5)
         throw Error("Incumbent boot-first order requires five boot-only failures");
+      // Each additional boot-only failure can help just one cohort. The
+      // pinned learner requires a strict cost improvement in each.
+      const deficit = cohort => Math.max(0, Math.max(cohort.minimum, cohort.penalty + 1) - cohort.bootOnly);
+      if (deficit(training) + deficit(holdout) > unseen)
+        throw Error("Incumbent boot-first order contradicts cohort outcomes");
     }
     if (admitted) {
       const width = fieldWindows[candidate % 5];
