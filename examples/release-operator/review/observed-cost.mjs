@@ -196,8 +196,10 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
   let previousSlot;
   let consecutive = 0;
   for (const [index, receipt] of receipts.entries()) {
-    const generation = generationById?.get(receipt.id);
     const slot = Number(receipt.id.slice(6));
+    // There is no room for an intervening commit between consecutive occupied slots.
+    const generation = generationById?.get(receipt.id) ??
+      (previousGeneration !== undefined && slot === previousSlot + 1 ? previousGeneration + 1 : undefined);
     // The ledger commits at most once per slot. Either clock can prove adjacency.
     const adjacent = slot === previousSlot + 1 ||
       (generation !== undefined && generation === previousGeneration + 1);

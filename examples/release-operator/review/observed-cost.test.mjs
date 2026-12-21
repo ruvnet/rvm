@@ -2289,3 +2289,20 @@ test("missing checkpoint reports the failed input index without emitting a parti
     });
   }
 });
+
+test("consecutive slots extend a known generation into partial timing snapshots", () => {
+  const row = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const first = row(70000);
+  const middle = row(70001);
+  const active = row(70002);
+  active.evidence.delivery = {status: "active", candidate: 3, digest: "ab".repeat(32)};
+  active.evidence.review = fixtureReview(active, "release.boot");
+  const origin = {schema: 1, generation: 1, lastSlot: 70000, receipts: [first]};
+  const partial = {schema: 1, receipts: [middle, active]};
+  assert.throws(() => replayWindow([partial, origin], 70002, 70002), /active.*prior/);
+  // Removing the middle slot leaves room for a canary in the missing history.
+  assert.equal(replayWindow([origin, {schema: 1, receipts: [active]}], 70002, 70002).cases, 1);
+  middle.evidence.delivery = {...active.evidence.delivery, status: "canary"};
+  middle.evidence.review = fixtureReview(middle, "release.boot");
+  assert.equal(replayWindow([partial, origin], 70002, 70002).cases, 1);
+});
