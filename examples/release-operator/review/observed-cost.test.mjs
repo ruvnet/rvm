@@ -2271,3 +2271,21 @@ test("prioritize the missing timing that could reveal the largest swap penalty",
     check(null);
   }
 });
+
+test("missing checkpoint reports the failed input index without emitting a partial score", t => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-missing-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const valid = join(dir, "timed.json");
+  const absent = join(dir, "private-path.json");
+  writeFileSync(valid, JSON.stringify({schema: 1, receipts: [receipt("archive", true, true)]}));
+  const cli = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  for (const args of [[absent], [valid, absent], ["--window", "1", "2", valid, absent]]) {
+    const result = spawnSync(process.execPath, [cli, ...args], {encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.deepEqual(JSON.parse(result.stderr), {
+      error: "replay-input-unavailable", input: "checkpoint",
+      inputIndex: args.includes(valid) ? 1 : 0, code: "ENOENT"
+    });
+  }
+});

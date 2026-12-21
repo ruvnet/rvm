@@ -929,7 +929,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const hashes = [];
   function* snapshots() {
     for (const path of paths) {
-      const bytes = readFileSync(path);
+      let bytes;
+      try {
+        bytes = readFileSync(path);
+      } catch (error) {
+        error.invalidInput = {error: "replay-input-unavailable", input: "checkpoint",
+          inputIndex: hashes.length, code: error.code};
+        throw error;
+      }
       hashes.push(createHash("sha256").update(bytes).digest("hex"));
       let snapshot;
       try {
