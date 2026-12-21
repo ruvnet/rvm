@@ -14,9 +14,9 @@ function digest(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function parseBoundSource(bytes, input, source) {
+function parseBoundSource(bytes, input, source, roundedBootRows) {
   try {
-    return parseReplaySource(bytes);
+    return parseReplaySource(bytes, roundedBootRows);
   } catch (error) {
     if (error.durationAboveLimit) {
       error.durationAboveLimit = {...error.durationAboveLimit, input, ...source};
@@ -55,7 +55,8 @@ function validateRows(rows, input, minimum, source) {
 
 function readTimingPair(timingBytes, source) {
   const {checkpointSha256} = source;
-  const timings = parseBoundSource(timingBytes, "timings", source);
+  const roundedBootRows = new WeakSet();
+  const timings = parseBoundSource(timingBytes, "timings", source, roundedBootRows);
   const expectedModel = "full-check-elapsed-ms-v1";
   if (timings?.model !== expectedModel) {
     const error = Error("Unsupported timing model");
@@ -70,7 +71,7 @@ function readTimingPair(timingBytes, source) {
     throw error;
   }
   validateRows(timings.rows, "timings", 0, source);
-  return {rows: timings.rows, source};
+  return {rows: timings.rows, source, roundedBootRows};
 }
 
 function parseCheckpoint(bytes, source) {
@@ -94,7 +95,7 @@ function parseCheckpoint(bytes, source) {
   return checkpoint;
 }
 
-function attachTimings(checkpoint, {rows, source}, timingOrigins) {
+function attachTimings(checkpoint, {rows, source, roundedBootRows}, timingOrigins) {
   const byId = new Map();
   for (const [rowIndex, row] of rows.entries()) {
     if (typeof row?.id !== "string") {
@@ -143,7 +144,8 @@ function attachTimings(checkpoint, {rows, source}, timingOrigins) {
         throw error;
       }
       // The workbench rounds its nested startup interval to the nearest millisecond.
-      if (check === "boot" && Number.isSafeInteger(result.bootMs) && duration < result.bootMs - 0.5) {
+      if (check === "boot" && Number.isSafeInteger(result.bootMs) &&
+          (duration < result.bootMs - 0.5 || (duration === result.bootMs - 0.5 && roundedBootRows.has(row)))) {
         const error = Error("Full boot duration is inconsistent with recorded guest startup");
         error.bootTimingMismatch = {...source, receiptIndex, rowIndex, bootMs: result.bootMs, suppliedMs: duration};
         throw error;

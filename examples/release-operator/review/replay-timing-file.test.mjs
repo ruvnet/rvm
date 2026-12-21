@@ -936,3 +936,29 @@ test("missing replay inputs identify the pair and any available checkpoint bytes
     assert.deepEqual(JSON.parse(run.stderr), {error: "replay-input-unavailable", code: "ENOENT", ...detail});
   }
 });
+
+test("a full boot duration cannot round up into the guest startup interval", () => {
+  for (const embedded of [true, false]) {
+    for (const [literal, valid] of [
+      ["1199.49999999999999", false], ["119949999999999999e-14", false],
+      ["1199.5", true], ["119950e-2", true], ["1199.50000000000001", true]
+    ]) {
+      const boot = {ok: true, bootMs: 1200};
+      const row = {id: "audit-1", archiveElapsedMs: 10};
+      if (embedded) boot.elapsedMs = 1199.5;
+      else row.bootElapsedMs = 1199.5;
+      const checkpoint = JSON.stringify({schema: 1, receipts: [{
+        id: row.id, mode: "audit", actualMoneyMovedCents: 0,
+        evidence: {order: ["boot", "archive"], archive: {ok: true}, boot}
+      }]}).replace("1199.5", literal);
+      const timing = JSON.stringify({model: "full-check-elapsed-ms-v1",
+        checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"), rows: [row]
+      }).replace('"bootElapsedMs":1199.5', '"bootElapsedMs":' + literal);
+      for (const run of [() => replayTimingFile(checkpoint, timing),
+                         () => replayTimingHistory([[checkpoint, timing]])]) {
+        if (valid) assert.equal(run().observedDelayMs, 1209.5);
+        else assert.throws(run, /inconsistent with recorded guest startup/);
+      }
+    }
+  }
+});

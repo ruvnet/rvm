@@ -16,7 +16,8 @@ const integerEvidence = new Map([
   ["bytes", "archive byte count"], ["bootMs", "guest startup time"]
 ]);
 
-export function parseReplaySource(bytes) {
+export function parseReplaySource(bytes, roundedBootRows = new WeakSet()) {
+  const roundedEmbeddedDurations = new WeakSet();
   const source = typeof bytes === "string" ? bytes : utf8.decode(bytes);
   const roundedSchemas = new WeakSet();
   const roundedVersions = new WeakSet();
@@ -27,6 +28,16 @@ export function parseReplaySource(bytes) {
       const mantissa = context.source.split(/[eE]/, 1)[0];
       if (mantissa.replace(".", "").replace(/^0+|0+$/g, "") !== "1")
         (key === "schema" ? roundedSchemas : roundedVersions).add(this);
+    }
+    // A full check just below the guest startup floor can round up to
+    // the same half millisecond. At that boundary the decimal orders match,
+    // so compare significant digits before losing the original JSON token.
+    if ((key === "elapsedMs" || key === "bootElapsedMs") &&
+        value > 0 && value <= maxDurationMs && value % 1 === 0.5) {
+      const mantissa = context.source.split(/[eE]/, 1)[0];
+      const digits = mantissa.replace(".", "").replace(/^0+|0+$/g, "");
+      if (digits < String(value * 10))
+        (key === "elapsedMs" ? roundedEmbeddedDurations : roundedBootRows).add(this);
     }
     // Values rounding to the cap have the same decimal order of magnitude.
     // Compare their significant digits to distinguish either side of the limit.
@@ -84,6 +95,10 @@ export function parseReplaySource(bytes) {
   if (Array.isArray(parsed?.receipts)) {
     if (roundedSchemas.has(parsed)) throw Error("Fractional checkpoint schema");
     for (const receipt of parsed.receipts) {
+      const boot = receipt?.evidence?.boot;
+      if (roundedEmbeddedDurations.has(boot) && Number.isSafeInteger(boot.bootMs) &&
+          boot.elapsedMs === boot.bootMs - 0.5)
+        throw Error("Full boot duration is inconsistent with recorded guest startup");
       if (roundedVersions.has(receipt)) throw Error("Unsupported audit receipt version");
       if (roundedVersions.has(receipt?.evidence?.review)) throw Error("Unsupported diagnostic review version");
     }
