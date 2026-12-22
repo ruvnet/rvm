@@ -984,6 +984,29 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   return coverageForReceipts(receipts, firstSlot, lastSlot, generations);
 }
 
+// With fixed durations, switching to the second check first can only save
+// time if it failed. When both failed, it must finish strictly sooner.
+function swapBenefit(row, slot, first, second) {
+  const {evidence} = row;
+  if (evidence[second].ok) return {guaranteed: false, possible: false};
+  const firstLower = first === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
+  const firstUpper = evidence[first].elapsedMs ?? maxDurationMs;
+  const secondLower = second === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
+  const secondUpper = evidence[second].elapsedMs ?? maxDurationMs;
+  let guaranteed = firstLower > (evidence[first].ok ? 0 : secondUpper);
+  let possible = firstUpper > (evidence[first].ok ? 0 : secondLower);
+  if (!evidence[first].ok && row.verifiedAt !== undefined) {
+    // A tie at either lower bound requires both sequential checks to fit
+    // before the exclusive end of the recorded completion millisecond.
+    const end = Date.parse(row.verifiedAt) - slot * 21600000 + 1;
+    const review = evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [];
+    const tieFits = duration => sumPairedDeltas([duration, duration, ...review, -end]) < 0;
+    guaranteed ||= !tieFits(firstLower);
+    possible &&= tieFits(secondLower);
+  }
+  return {guaranteed, possible};
+}
+
 function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row]));
   const slotsWithoutCommittedReceipt = [];
@@ -1012,6 +1035,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const jointFailureCases = {recorded: 0, timed: 0};
   const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []};
   const beneficialSwapCountBounds = {lower: 0, upper: 0};
+  const committedHarmfulSwapCountBounds = {lower: 0, upper: 0};
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
   const expected = lastSlot - firstSlot + 1;
   const missingSlots = [];
@@ -1028,30 +1052,17 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     }
     const evidence = row.evidence;
     const [first, second] = evidence.order;
-    // With fixed durations a swap saves time only when the second check failed.
-    // For joint failures the first duration must strictly exceed the second.
-    if (!evidence[second].ok) {
-      const firstLower = first === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
-      const firstUpper = evidence[first].elapsedMs ?? maxDurationMs;
-      const secondLower = second === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
-      const secondUpper = evidence[second].elapsedMs ?? maxDurationMs;
-      let guaranteed = firstLower > (evidence[first].ok ? 0 : secondUpper);
-      let possible = firstUpper > (evidence[first].ok ? 0 : secondLower);
-      if (!evidence[first].ok && row.verifiedAt !== undefined) {
-        // A tie at either lower bound requires both sequential checks to fit
-        // before the exclusive end of the recorded completion millisecond.
-        const end = Date.parse(row.verifiedAt) - slot * 21600000 + 1;
-        const review = evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [];
-        const tieFits = duration => sumPairedDeltas([duration, duration, ...review, -end]) < 0;
-        guaranteed ||= !tieFits(firstLower);
-        possible &&= tieFits(secondLower);
-      }
-      if (guaranteed) beneficialSwapCountBounds.lower++;
-      if (possible) beneficialSwapCountBounds.upper++;
-      // With both timings present the bounds agree. Only these observed slots
-      // need more timing evidence to decide the direction of a swap.
-      if (possible && !guaranteed) swapBenefitSlots.unresolvedWithMissingTiming.push(slot);
-    }
+    const benefit = swapBenefit(row, slot, first, second);
+    if (benefit.guaranteed) beneficialSwapCountBounds.lower++;
+    if (benefit.possible) beneficialSwapCountBounds.upper++;
+    if (benefit.possible && !benefit.guaranteed)
+      swapBenefitSlots.unresolvedWithMissingTiming.push(slot);
+
+    // A strict loss is a strict benefit in the reverse comparison. Ties
+    // count in neither direction, so subtracting wins would overstate harm.
+    const harm = swapBenefit(row, slot, second, first);
+    if (harm.guaranteed) committedHarmfulSwapCountBounds.lower++;
+    if (harm.possible) committedHarmfulSwapCountBounds.upper++;
     const group = byFirstCheck[first];
     group.recorded++;
     const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
@@ -1093,11 +1104,14 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     lower: minimumMissingCommits,
     upper: missingSlots.length - excessMissingSlots
   };
+  // These are separate worst cases. A missing audit can contribute to
+  // either upper bound, but cannot be a win and a loss at the same time.
+  committedHarmfulSwapCountBounds.upper += missingCommittedCountBounds.upper;
   const committedBeneficialSwapCountBounds = {
     lower: beneficialSwapCountBounds.lower,
     upper: beneficialSwapCountBounds.upper - excessMissingSlots
   };
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingReportingDelayTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingCoverageByOutcome, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingReportingDelayTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingCoverageByOutcome, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds, committedHarmfulSwapCountBounds};
 }
 
 // An explicit window can be scored only when every requested slot is observed.

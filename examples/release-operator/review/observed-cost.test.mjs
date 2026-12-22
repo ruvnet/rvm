@@ -23,6 +23,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
+    committedHarmfulSwapCountBounds: {lower: 0, upper: 3},
     slotsWithoutCommittedReceipt: [], missingCommittedSlots: [],
     missingCommittedCountBounds: {lower: 0, upper: 3},
     timingPairs: {both: 1, archiveOnly: 0, bootOnly: 1, neither: 0},
@@ -48,6 +49,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
+    committedHarmfulSwapCountBounds: {lower: 0, upper: 3},
     slotsWithoutCommittedReceipt: [], missingCommittedSlots: [],
     missingCommittedCountBounds: {lower: 0, upper: 3},
     timingCoverageByOutcome: {
@@ -1671,11 +1673,13 @@ test("a generation gap limits beneficial swaps even when the missing audit slot 
   const coverage = receiptWindowCoverage([late, early], 11, 14);
   assert.deepEqual(coverage.beneficialSwapCountBounds, {lower: 0, upper: 4});
   assert.deepEqual(coverage.committedBeneficialSwapCountBounds, {lower: 0, upper: 1});
+  assert.deepEqual(coverage.committedHarmfulSwapCountBounds, {lower: 0, upper: 1});
   assert.deepEqual(coverage.slotsWithoutCommittedReceipt, []);
   // A partial snapshot locates generation 2 outside the narrower scoring window.
   const partial = {schema: 1, receipts: [at(14)]};
   const resolved = receiptWindowCoverage([late, partial, early, partial], 11, 13);
   assert.deepEqual(resolved.committedBeneficialSwapCountBounds, {lower: 0, upper: 0});
+  assert.deepEqual(resolved.committedHarmfulSwapCountBounds, {lower: 0, upper: 0});
   assert.deepEqual(resolved.slotsWithoutCommittedReceipt, [11, 12, 13]);
 });
 
@@ -2743,4 +2747,29 @@ test("nineteen successful audits can hide the only failure from aggregate p95", 
       {cases: 1, rank: 1, lowerMs: 976, observedMs: null});
     return true;
   });
+});
+
+test("a window with no beneficial swaps can still contain forced regressions", () => {
+  const rows = [
+    receipt("archive", true, true),
+    receipt("archive", false, true),
+    receipt("boot", false, false),
+    receipt("archive", false, false)
+  ].map((row, i) => ({...row, id: "audit-" + (i + 1)}));
+  // Moving a passing boot ahead of an archive failure adds at least 9.5 ms.
+  rows[1].evidence.boot = {ok: true, bootMs: 10};
+  // The failing boot must have taken less than 10 ms. Archive took exactly 10.
+  rows[2].verifiedAt = new Date(3 * 21600000 + 19).toISOString();
+  rows[2].evidence.archive.elapsedMs = 10;
+  delete rows[2].evidence.boot.elapsedMs;
+  rows[3].evidence.boot.elapsedMs = rows[3].evidence.archive.elapsedMs;
+  const history = [rows, rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const read = () => receiptWindowCoverage(history, 1, 4);
+  assert.deepEqual(read().committedBeneficialSwapCountBounds, {lower: 0, upper: 0});
+  assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 2, upper: 2});
+  rows[2].verifiedAt = new Date(3 * 21600000 + 20).toISOString();
+  assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 1, upper: 2});
+  rows[1].evidence.boot = {ok: true, elapsedMs: 0};
+  assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 0, upper: 1});
+  assert.throws(() => replayHistory(history), /paired check durations/);
 });
