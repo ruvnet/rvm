@@ -2830,3 +2830,39 @@ test("startup comparisons stop at a Debian version change and resume within the 
   assert.equal(changes().adjacent.pairs, 0);
   assert.equal(changes().acrossGaps.pairs, 1);
 });
+
+test("ledger completion times cannot go backwards across partial snapshots", () => {
+  const rows = [1, 2, 3].map(slot => {
+    const row = {...receipt("archive", true, true), id: "audit-" + slot};
+    row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 0;
+    return row;
+  });
+  // Each completion fits its own slot. The middle row has no timestamp.
+  const end = 3 * 21600000 + 100;
+  rows[0].verifiedAt = new Date(end).toISOString();
+  rows[2].verifiedAt = new Date(end - 1).toISOString();
+  const full = {schema: 1, generation: 3, lastSlot: 3, receipts: rows};
+  // The same timestamps are possible in an unanchored research sample.
+  assert.equal(replay({schema: 1, receipts: rows}).cases, 3);
+  const early = {schema: 1, generation: 1, lastSlot: 1, receipts: [rows[0]]};
+  const late = {schema: 1, generation: 65, lastSlot: 65, receipts: [
+    ...rows.slice(1), ...Array.from({length: 62}, (_, i) =>
+      ({...receipt("archive", true, true), id: "audit-" + (i + 4)}))
+  ]};
+  const history = [late, early, late];
+  const conflict = error => {
+    assert.deepEqual(error.timingInterval, {
+      reason: "completion-order", previousReceiptId: "audit-1", receiptId: "audit-3"
+    });
+    return true;
+  };
+  for (const check of [() => replay(full), () => replayHistory(history),
+                       () => receiptWindowCoverage(history, 2, 3), () => replayWindow(history, 3, 3)])
+    assert.throws(check, conflict);
+  // Millisecond resolution permits a tie. Pool by slot, not by file order.
+  rows[2].verifiedAt = rows[0].verifiedAt;
+  assert.equal(replay(full).cases, 3);
+  assert.equal(replayHistory(history).cases, 65);
+  rows[2].verifiedAt = new Date(end + 1).toISOString();
+  assert.equal(replayHistory(history).cases, 65);
+});

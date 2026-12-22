@@ -313,6 +313,25 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
   }
 }
 
+// Each ledger generation consumes the prior checkpoint before probing.
+// Unanchored research samples can overlap, so slot order alone is insufficient.
+// A backwards clock makes the timeline unreliable for replay. Compare known
+// completions in ledger order, allowing ties at the recorded resolution.
+function validateCompletionOrder(receipts, generationById) {
+  if (!generationById?.size) return;
+  let previous;
+  for (const {id, verifiedAt} of receipts) {
+    if (verifiedAt === undefined || !generationById.has(id)) continue;
+    const time = Date.parse(verifiedAt);
+    if (previous && time < previous.time) {
+      const error = Error("Audit completion precedes an earlier ledger entry");
+      error.timingInterval = {reason: "completion-order", previousReceiptId: previous.id, receiptId: id};
+      throw error;
+    }
+    previous = {id, time};
+  }
+}
+
 function* generationIntervals(receipts, generations) {
   if (!generations) return;
   // Slot and receipt indices start at zero. The first committed receipt is generation one.
@@ -727,6 +746,7 @@ function replayReceipts(receipts, previousSlot = -1,
     if (e[first].ok) reportingDurations.push(e[second].elapsedMs);
   }
   const observedDelayMs = sumPairedDeltas(reportingDurations);
+  validateCompletionOrder(receipts, generationById);
   validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
   // Rank the same receipts independently for each metric. The v1 percentile
   // need not come from the audit that determines the observed percentile.
@@ -961,6 +981,7 @@ export function validatePooledHistory(receipts, generationById) {
     if (generation < minimumGeneration) throw Error("Conflicting checkpoint generation order");
     minimumGeneration = generation + 1;
   }
+  validateCompletionOrder(receipts, generationById);
   validateDeliveryHistory(receipts, false, knownGenerations);
 }
 
