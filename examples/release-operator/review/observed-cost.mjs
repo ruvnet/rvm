@@ -317,27 +317,26 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
 // Unanchored research samples can overlap, so slot order alone is insufficient.
 // A backwards clock makes the timeline unreliable for replay. Compare known
 // completions in ledger order, allowing ties at the recorded resolution.
-function validateCompletionOrder(receipts, generationById, jointStartDelays) {
-  if (!generationById?.size) return;
+function completionTracker(generationById, startDelays) {
   let previous, anchor;
   // Keep elapsed terms separate from epoch milliseconds. Rounding each
   // completion independently would give each audit another millisecond.
   const work = [];
-  for (const {id, verifiedAt, evidence} of receipts) {
-    if (!generationById.has(id)) continue;
+  return ({id, verifiedAt, evidence}) => {
+    if (!generationById.has(id)) return;
     const start = Number(id.slice(6)) * 21600000;
     if (!anchor || sumPairedDeltas([...work, anchor.time - start]) <= 0) {
       anchor = {id, time: start};
       work.length = 0;
-    } else if (jointStartDelays && verifiedAt !== undefined && !evidence.archive.ok && !evidence.boot.ok) {
+    } else if (verifiedAt !== undefined) {
       // Preserve the terms of the earliest start relative to this slot.
       // The current review and both probes still need to fit after it.
-      jointStartDelays.set(id, [anchor.time - start, ...work]);
+      startDelays.set(id, [anchor.time - start, ...work]);
     }
     if (evidence.review?.version === 1)
       for (const step of evidence.review.steps) work.push(step.latencyMs);
     work.push(evidence.archive.elapsedMs ?? 0, bootDurationLowerMs(evidence.boot));
-    if (verifiedAt === undefined) continue;
+    if (verifiedAt === undefined) return;
     const time = Date.parse(verifiedAt);
     if (previous && time < previous.time) {
       const error = Error("Audit completion precedes an earlier ledger entry");
@@ -356,7 +355,7 @@ function validateCompletionOrder(receipts, generationById, jointStartDelays) {
       anchor = previous;
       work.length = 0;
     }
-  }
+  };
 }
 
 function* generationIntervals(receipts, generations) {
@@ -423,7 +422,10 @@ function guestStartupChanges(receipts, generations) {
 }
 
 function replayReceipts(receipts, previousSlot = -1,
-    {singleRetainedHistory = false, generationById, startupGenerations = generationById} = {}) {
+    {singleRetainedHistory = false, generationById, startupGenerations = generationById, startDelays = new Map()} = {}) {
+  // A pooled replay already has the full ledger context, including rows
+  // outside a scoring window. A single checkpoint builds it as rows validate.
+  const trackCompletion = generationById && completionTracker(generationById, startDelays);
   const byFirstCheck = emptyOrderCoverage();
   const reportingDurations = [];
   const reportingIntervals = [];
@@ -631,6 +633,14 @@ function replayReceipts(receipts, previousSlot = -1,
     if ((internalV1 || Object.hasOwn(e, "passed")) && e.passed !== (e.archive.ok && e.boot.ok))
       throw Error("Recorded verdict disagrees with diagnostic outcomes");
     const [first, second] = e.order;
+    trackCompletion?.(receipt);
+    // Preserve the slot-only validation above and charge earlier work once
+    // against every bound on the time available to the current probes.
+    const startDelay = startDelays.get(receipt.id);
+    const occupiedTerms = startDelay ? [...startDelay, ...reviewTerms] : reviewTerms;
+    const availableTerms = slotElapsedMs === undefined ? [] :
+      [slotElapsedMs + 1, ...occupiedTerms.map(ms => -ms)];
+    if (startDelay) intervalUpper = sumPairedDeltas(availableTerms);
     // Count actual outcomes even when the elapsed time for a check is missing.
     const outcome = e[first].ok
       ? (e[second].ok ? "bothPassed" : "onlySecondFailed")
@@ -654,7 +664,7 @@ function replayReceipts(receipts, previousSlot = -1,
     } else {
       // The exclusive deadline reserves the second probe even after a first failure.
       const deadlineTerms = slotElapsedMs === undefined ? [] : [
-        modeledDelay, -(slotElapsedMs + 1), ...reviewTerms, e[first].ok ? 0 : nextLower
+        modeledDelay, -(slotElapsedMs + 1), ...occupiedTerms, e[first].ok ? 0 : nextLower
       ];
       const overestimateLower = sumPairedDeltas(deadlineTerms);
       if (slotElapsedMs === undefined || overestimateLower < 0) reportingUnderestimates.upper++;
@@ -675,7 +685,7 @@ function replayReceipts(receipts, previousSlot = -1,
     }
     // Subtract the other probe and review together before rounding the budget.
     const remainingProbeMs = otherLower => slotElapsedMs === undefined ? maxDurationMs :
-      Math.min(maxDurationMs, sumPairedDeltas([slotElapsedMs + 1, -otherLower, ...reviewTerms.map(ms => -ms)]));
+      Math.min(maxDurationMs, sumPairedDeltas([...availableTerms, -otherLower]));
     const firstUpper = e[first].elapsedMs ?? remainingProbeMs(nextLower);
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
     const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
@@ -688,7 +698,7 @@ function replayReceipts(receipts, previousSlot = -1,
     const upperMinusV1 = (check, otherLower) => e[check].elapsedMs !== undefined
       ? e[check].elapsedMs - v1Costs[check]
       : slotElapsedMs === undefined ? maxDurationMs - v1Costs[check] : sumPairedDeltas([
-        slotElapsedMs + 1, -otherLower, -v1Costs[check], ...reviewTerms.map(ms => -ms)
+        ...availableTerms, -otherLower, -v1Costs[check]
       ]);
     const bootUpperMinusV1 = upperMinusV1("boot", archiveLower);
     archiveErrorLower.push(Math.max(0, archiveLower - v1Costs.archive, -upperMinusV1("archive", bootLower)));
@@ -777,7 +787,6 @@ function replayReceipts(receipts, previousSlot = -1,
     if (e[first].ok) reportingDurations.push(e[second].elapsedMs);
   }
   const observedDelayMs = sumPairedDeltas(reportingDurations);
-  validateCompletionOrder(receipts, generationById);
   validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
   // Rank the same receipts independently for each metric. The v1 percentile
   // need not come from the audit that determines the observed percentile.
@@ -959,7 +968,7 @@ export function recordSnapshotGenerations(snapshot, generationById) {
   }
 }
 
-function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map(), jointStartDelays) {
+function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map(), startDelays) {
   if (!Number.isSafeInteger(trainingCases) || trainingCases < 0 || trainingCases > 360)
     throw Error("Invalid training case count");
   if (typeof snapshots === "string") throw Error("Expected a collection of audit snapshots");
@@ -976,11 +985,11 @@ function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map()
     }
   }
   const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
-  validatePooledHistory(receipts, generationById, jointStartDelays);
+  validatePooledHistory(receipts, generationById, startDelays);
   return receipts;
 }
 
-export function validatePooledHistory(receipts, generationById, jointStartDelays) {
+export function validatePooledHistory(receipts, generationById, startDelays = new Map()) {
   // Every unique receipt consumes one generation, including receipts from partial snapshots.
   let minimumGeneration = 1;
   let previousSlotOffset;
@@ -1020,7 +1029,8 @@ export function validatePooledHistory(receipts, generationById, jointStartDelays
   }
   // Include work from partial rows whose ledger position the pool proves.
   // Keep inferred generations out of the original checkpoint claims.
-  validateCompletionOrder(receipts, knownGenerations, jointStartDelays);
+  const trackCompletion = completionTracker(knownGenerations, startDelays);
+  for (const receipt of receipts) trackCompletion(receipt);
   validateDeliveryHistory(receipts, false, knownGenerations);
 }
 
@@ -1042,9 +1052,9 @@ export function parseWindowSlots(first, last) {
 export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   validateWindow(firstSlot, lastSlot);
   const generations = new Map();
-  const jointStartDelays = new Map();
-  const receipts = uniqueReceipts(snapshots, 0, generations, jointStartDelays);
-  return coverageForReceipts(receipts, firstSlot, lastSlot, generations, jointStartDelays);
+  const startDelays = new Map();
+  const receipts = uniqueReceipts(snapshots, 0, generations, startDelays);
+  return coverageForReceipts(receipts, firstSlot, lastSlot, generations, startDelays);
 }
 
 // With fixed durations, switching to the second check first can only save
@@ -1070,7 +1080,7 @@ function swapBenefit(row, slot, first, second, startDelay = []) {
   return {guaranteed, possible};
 }
 
-function coverageForReceipts(receipts, firstSlot, lastSlot, generations, jointStartDelays) {
+function coverageForReceipts(receipts, firstSlot, lastSlot, generations, startDelays) {
   const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row]));
   const slotsWithoutCommittedReceipt = [];
   const missingCommittedSlots = [];
@@ -1116,7 +1126,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, jointSt
     }
     const evidence = row.evidence;
     const [first, second] = evidence.order;
-    const startDelay = jointStartDelays?.get(row.id);
+    const startDelay = startDelays?.get(row.id);
     const benefit = swapBenefit(row, slot, first, second, startDelay);
     if (benefit.guaranteed) beneficialSwapCountBounds.lower++;
     if (benefit.possible) beneficialSwapCountBounds.upper++;
@@ -1191,7 +1201,8 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, jointSt
 export function replayWindow(snapshots, firstSlot, lastSlot) {
   validateWindow(firstSlot, lastSlot);
   const generations = new Map();
-  const history = uniqueReceipts(snapshots, 0, generations);
+  const startDelays = new Map();
+  const history = uniqueReceipts(snapshots, 0, generations, startDelays);
   const receipts = history.filter(receipt => {
     const slot = Number(receipt.id.slice(6));
     return slot >= firstSlot && slot <= lastSlot;
@@ -1199,20 +1210,21 @@ export function replayWindow(snapshots, firstSlot, lastSlot) {
   const expected = lastSlot - firstSlot + 1;
   if (receipts.length !== expected) {
     const {missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots,
-      timingPairs, failingCases} = coverageForReceipts(history, firstSlot, lastSlot, generations);
+      timingPairs, failingCases} = coverageForReceipts(history, firstSlot, lastSlot, generations, startDelays);
     const error = Error("Missing audit receipts within the requested scoring window");
     error.incompleteWindow = {firstSlot, lastSlot, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots,
       timingPairs, failingCases};
     throw error;
   }
-  return {firstSlot, lastSlot, ...replayReceipts(receipts)};
+  return {firstSlot, lastSlot, ...replayReceipts(receipts, -1, {startDelays})};
 }
 
 export function replayHistoryWithReceipts(snapshots, validateSample, trainingCases, previousSlot, generationById = new Map()) {
-  const receipts = uniqueReceipts(snapshots, trainingCases, generationById);
+  const startDelays = new Map();
+  const receipts = uniqueReceipts(snapshots, trainingCases, generationById, startDelays);
   if (!receipts.length) throw Error("Expected at least one retained audit receipt");
   validateSample?.(receipts);
-  return {receipts, generationById, score: replayReceipts(receipts, previousSlot, {startupGenerations: generationById})};
+  return {receipts, generationById, score: replayReceipts(receipts, previousSlot, {startupGenerations: generationById, startDelays})};
 }
 
 export function replayHistory(snapshots) {

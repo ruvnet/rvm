@@ -3015,3 +3015,38 @@ test("a late ledger completion can rule out a tie on the next joint failure", ()
   delete anchor.generation;
   assert.deepEqual(read().recordedJointFailureV1Reversals, unresolved);
 });
+
+test("time occupied by an earlier audit cannot inflate the replay gain ceiling", () => {
+  const prior = receipt("archive", true, true);
+  const current = {...receipt("archive", true, false), id: "audit-2"};
+  const start = 2 * 21600000 + 100;
+  prior.verifiedAt = new Date(start).toISOString();
+  current.verifiedAt = new Date(start + 11).toISOString();
+  delete current.evidence.archive.elapsedMs;
+  current.evidence.boot.elapsedMs = 10;
+  const checkpoint = {schema: 1, generation: 2, lastSlot: 2, receipts: [prior, current]};
+  const anchor = {schema: 1, generation: 1, lastSlot: 1, receipts: [prior]};
+  const partial = {schema: 1, receipts: [current]};
+  const pooled = [partial, anchor, partial];
+  // Less than 12 ms remains for both checks. Moving boot first can
+  // save at most 2 ms, even with the earlier audit outside the window.
+  const bounded = priorMs => error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.equal(error.retainedFixedDurationSavingsUpperMs, 2);
+    assert.equal(error.retainedReportingDelayUpperMs, priorMs + 12);
+    assert.equal(error.retainedFixedDurationGainUpperFraction, 2 / (priorMs + 12));
+    assert.equal(error.v1FailureDelayAbsoluteErrorP95.lowerMs, 17);
+    assert.equal(error.v1FailureDelayAbsoluteErrorP95.observedMs, null);
+    return true;
+  };
+  assert.throws(() => replay(checkpoint), bounded(59));
+  assert.throws(() => replayHistory(pooled), bounded(59));
+  assert.throws(() => replayWindow(pooled, 2, 2), bounded(0));
+  // Without proven ledger order only the slot opening constrains the start.
+  assert.throws(() => replayWindow([partial], 2, 2),
+    error => error.retainedFixedDurationGainUpperFraction === 102 / 112);
+  current.evidence.archive.elapsedMs = 1.5;
+  const score = replayWindow(pooled, 2, 2);
+  assert.equal(score.observedDelayMs, 11.5);
+  assert.equal(score.v1ModeledDelayMs, 29);
+});
