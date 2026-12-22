@@ -3050,3 +3050,42 @@ test("time occupied by an earlier audit cannot inflate the replay gain ceiling",
   assert.equal(score.observedDelayMs, 11.5);
   assert.equal(score.v1ModeledDelayMs, 29);
 });
+
+test("a later ledger completion reserves its own work before bounding an untimed receipt", () => {
+  const at = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const first = at(1), middle = at(2), last = at(3);
+  const start = 3 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  middle.evidence.boot = {ok: false, elapsedMs: 10};
+  delete middle.evidence.archive.elapsedMs;
+  last.verifiedAt = new Date(start + 70).toISOString();
+  const full = {schema: 1, generation: 3, lastSlot: 3, receipts: [first, middle, last]};
+  const anchor = {schema: 1, generation: 1, lastSlot: 1, receipts: [first]};
+  const partial = {schema: 1, receipts: [middle, last]};
+  const pool = [partial, anchor, partial];
+  // The outer timestamps allow less than 71 ms. The last pair takes
+  // 59 ms, leaving less than 2 ms for archive before the 10 ms boot.
+  const check = otherMs => error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.equal(error.retainedFixedDurationSavingsUpperMs, 2);
+    assert.equal(error.retainedReportingDelayUpperMs, otherMs + 12);
+    assert.equal(error.retainedFixedDurationGainUpperFraction, 2 / (otherMs + 12));
+    return true;
+  };
+  assert.throws(() => replay(full), check(118));
+  assert.throws(() => replayHistory(pool), check(118));
+  assert.throws(() => replayWindow(pool, 2, 2), check(0));
+  // A later receipt cannot tighten the bound without proof of ledger order.
+  assert.throws(() => replayWindow([partial], 2, 2),
+    error => error.retainedFixedDurationSavingsUpperMs === 86400000);
+  middle.evidence.archive.ok = false;
+  assert.deepEqual(receiptWindowCoverage(pool, 2, 2).recordedJointFailureV1Reversals,
+    {lower: 1, upper: 1, unresolvedSlots: []});
+  last.verifiedAt = new Date(start + 79).toISOString();
+  assert.deepEqual(receiptWindowCoverage(pool, 2, 2).recordedJointFailureV1Reversals,
+    {lower: 0, upper: 1, unresolvedSlots: [2]});
+  // A tighter timestamp on the middle row still takes precedence.
+  middle.verifiedAt = new Date(start + 19).toISOString();
+  assert.deepEqual(receiptWindowCoverage(pool, 2, 2).recordedJointFailureV1Reversals,
+    {lower: 1, upper: 1, unresolvedSlots: []});
+});
