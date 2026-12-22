@@ -3355,3 +3355,40 @@ test("a missing boot cannot erase error on an already reported archive failure",
   check(106, 3.75, 3);
   check(111, 2, 0.5);
 });
+
+test("startup p95 sensitivity omits comparable adjacent pairs, never a gap or a full boot", () => {
+  const rows = Array.from({length: 22}, (_, i) => {
+    const slot = i < 20 ? i + 1 : i + 4;
+    const row = {...receipt("archive", true, true), id: "audit-" + slot};
+    row.evidence.boot = {ok: true, debianVersion: "13.7", bootMs: i < 20 ? i + 1 : i === 20 ? 8990 : 4771};
+    return row;
+  });
+  const sample = (receipts = rows) => {
+    const snapshot = {schema: 1, receipts};
+    let result;
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      result = error;
+      return true;
+    });
+    return result;
+  };
+  const original = sample();
+  assert.equal(original.guestStartupWithoutFullBoot.p95Ms, 4771);
+  assert.deepEqual(original.guestStartupP95LeavePairOut, {
+    pairs: 20, changedPairs: 1, remainingCases: 20, rank: 19,
+    minimum: {from: "audit-24", to: "audit-25", p95Ms: 19},
+    maximum: {from: "audit-1", to: "audit-2", p95Ms: 4771}
+  });
+  assert.equal(sample(rows.slice(-2)).guestStartupP95LeavePairOut, null);
+  const tail = rows.slice(-3);
+  tail[2].evidence.boot.debianVersion = "13.8";
+  assert.equal(sample(tail).guestStartupP95LeavePairOut, null);
+  tail[2].evidence.boot.debianVersion = "13.7";
+  tail[2].evidence.boot.elapsedMs = 4800;
+  const partial = sample().guestStartupP95LeavePairOut;
+  assert.equal(partial.pairs, 19);
+  assert.equal(partial.changedPairs, 19);
+  assert.equal(partial.remainingCases, 19);
+  assert.equal(partial.minimum.p95Ms, 8990);
+});

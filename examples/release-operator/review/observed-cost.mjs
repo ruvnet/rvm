@@ -418,9 +418,7 @@ function* generationIntervals(receipts, generations) {
 // or a change of plan or reported Debian version breaks the comparison.
 // A slot gap gives only a net change between endpoints, never a measurement
 // of a single interval.
-function guestStartupChanges(receipts, generations) {
-  const group = () => ({pairs: 0, largestIncrease: null, largestDecrease: null});
-  const result = {adjacent: group(), acrossGaps: group()};
+function* guestStartupPairs(receipts) {
   for (let i = 1; i < receipts.length; i++) {
     const {id: from, evidence: a} = receipts[i - 1];
     const {id: to, evidence: b} = receipts[i];
@@ -430,9 +428,42 @@ function guestStartupChanges(receipts, generations) {
         a.order[0] !== b.order[0] || a.delivery?.digest !== b.delivery?.digest ||
         a.delivery?.status !== b.delivery?.status) continue;
     const adjacent = Number(to.slice(6)) - Number(from.slice(6)) === 1;
+    yield {from, to, adjacent, deltaMs: b.boot.bootMs - a.boot.bootMs};
+  }
+}
+
+// Sensitivity of the retained guest startup sample only. Removing both
+// observations in a slow pair can expose dependence that single omissions miss.
+function startupP95LeavePairOut(receipts, sorted) {
+  const remainingCases = sorted.length - 2;
+  if (remainingCases < 1) return null;
+  const rank = Math.ceil(95 * remainingCases / 100);
+  const positions = new Map(sorted.map(({receiptId}, i) => [receiptId, i]));
+  const originalP95 = sorted[Math.ceil(95 * sorted.length / 100) - 1].bootMs;
+  let pairs = 0, changedPairs = 0, minimum = null, maximum = null;
+  for (const {from, to, adjacent} of guestStartupPairs(receipts)) {
+    if (!adjacent || !positions.has(from) || !positions.has(to)) continue;
+    pairs++;
+    // Skip the lower index first. Its removal can move the second
+    // omitted observation onto the cut, including when durations tie.
+    const a = positions.get(from), b = positions.get(to);
+    let index = rank - 1;
+    if (Math.min(a, b) <= index) index++;
+    if (Math.max(a, b) <= index) index++;
+    const p95Ms = sorted[index].bootMs;
+    if (p95Ms !== originalP95) changedPairs++;
+    if (!minimum || p95Ms < minimum.p95Ms) minimum = {from, to, p95Ms};
+    if (!maximum || p95Ms > maximum.p95Ms) maximum = {from, to, p95Ms};
+  }
+  return pairs ? {pairs, changedPairs, remainingCases, rank, minimum, maximum} : null;
+}
+
+function guestStartupChanges(receipts, generations) {
+  const group = () => ({pairs: 0, largestIncrease: null, largestDecrease: null});
+  const result = {adjacent: group(), acrossGaps: group()};
+  for (const {from, to, adjacent, deltaMs} of guestStartupPairs(receipts)) {
     const bucket = adjacent ? result.adjacent : result.acrossGaps;
     bucket.pairs++;
-    const deltaMs = b.boot.bootMs - a.boot.bootMs;
     if (deltaMs > (bucket.largestIncrease?.deltaMs ?? 0))
       bucket.largestIncrease = {from, to, deltaMs};
     if (deltaMs < (bucket.largestDecrease?.deltaMs ?? 0))
@@ -1007,6 +1038,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.v1BootMeanAbsoluteErrorLowerMs = bootErrorLower.mean(receipts.length);
     const count = startup.length;
     error.guestStartupChanges = guestStartupChanges(receipts, startupGenerations);
+    error.guestStartupP95LeavePairOut = startupP95LeavePairOut(receipts, startup);
     error.guestStartupWithoutFullBoot = {
       cases: count,
       medianMs: count ? (startup[Math.floor((count - 1) / 2)].bootMs + startup[Math.floor(count / 2)].bootMs) / 2 : null,
@@ -1474,6 +1506,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
         guestStartupChanges: error.guestStartupChanges,
+        guestStartupP95LeavePairOut: error.guestStartupP95LeavePairOut,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
         v1ReportingDelayUnderestimatedCases: error.v1ReportingDelayUnderestimatedCases,
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
