@@ -389,7 +389,9 @@ function recordLedgerLimits(receipts, generationById, ledgerLimits) {
     if (budget?.anchor !== startAnchor) {
       const minimum = [...earlier, ...laterWork];
       const slack = sumPairedDeltas([deadline + 1 - startAnchor.time, ...minimum.map(ms => -ms)]);
-      budget = {anchor: startAnchor, slack: Math.max(0, slack)};
+      budget = {anchor: startAnchor, slack: Math.max(0, slack),
+        // Keep the unrounded terms for strict comparisons with a tie.
+        minimum, duration: deadline + 1 - startAnchor.time};
     }
     ledgerLimits.set(id, {elapsedMs: deadline - start, reserved, budget});
   }
@@ -1143,7 +1145,43 @@ function swapBenefit(row, slot, first, second, limit) {
     guaranteed ||= !tieFits(firstLower);
     possible &&= tieFits(secondLower);
   }
-  return {guaranteed, possible};
+  return {guaranteed, possible, firstLower, secondLower};
+}
+
+// A joint failure can change the count only by reaching a tie or crossing
+// it. Count the cheapest gaps that fit together before the exclusive end.
+// Each metric is a separate worst case. Individual slots stay unresolved.
+function countSwaps(bounds, swap, budget, groups) {
+  if (swap.guaranteed) bounds.lower++;
+  if (swap.possible) bounds.upper++;
+  if (!budget || swap.guaranteed || !swap.possible) return;
+  const {firstLower, secondLower} = swap;
+  if (firstLower === secondLower) return;
+  if (!groups.has(budget)) groups.set(budget, new Map());
+  const counts = groups.get(budget);
+  if (!counts.has(bounds)) counts.set(bounds, {avoid: [], achieve: []});
+  const {avoid, achieve} = counts.get(bounds);
+  if (firstLower > secondLower) avoid.push([firstLower, -secondLower]);
+  else achieve.push([secondLower, -firstLower]);
+}
+
+function constrainSwapCounts(groups) {
+  for (const [budget, counts] of groups) {
+    function excluded(gaps) {
+      if (gaps.length < 2) return 0;
+      gaps.sort(([a, b], [c, d]) => sumPairedDeltas([a, b, -c, -d]));
+      const used = [...budget.minimum, -budget.duration];
+      for (const [index, gap] of gaps.entries()) {
+        used.push(...gap);
+        if (sumPairedDeltas(used) >= 0) return gaps.length - index;
+      }
+      return 0;
+    }
+    for (const [bounds, {avoid, achieve}] of counts) {
+      bounds.lower += excluded(avoid);
+      bounds.upper -= excluded(achieve);
+    }
+  }
 }
 
 function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerLimits) {
@@ -1174,6 +1212,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
   const jointFailureCases = {recorded: 0, timed: 0};
   const reversals = {lower: 0, upper: 0, unresolvedSlots: []};
   const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []};
+  const swapGroups = new Map();
   const beneficialSwapCountBounds = {lower: 0, upper: 0};
   const committedHarmfulSwapCountBounds = {lower: 0, upper: 0};
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
@@ -1194,16 +1233,15 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
     const [first, second] = evidence.order;
     const limit = ledgerLimits.get(row.id);
     const benefit = swapBenefit(row, slot, first, second, limit);
-    if (benefit.guaranteed) beneficialSwapCountBounds.lower++;
-    if (benefit.possible) beneficialSwapCountBounds.upper++;
+    const jointBudget = !evidence.archive.ok && !evidence.boot.ok ? limit?.budget : undefined;
+    countSwaps(beneficialSwapCountBounds, benefit, jointBudget, swapGroups);
     if (benefit.possible && !benefit.guaranteed)
       swapBenefitSlots.unresolvedWithMissingTiming.push(slot);
 
     // A strict loss is a strict benefit in the reverse comparison. Ties
     // count in neither direction, so subtracting wins would overstate harm.
     const harm = swapBenefit(row, slot, second, first, limit);
-    if (harm.guaranteed) committedHarmfulSwapCountBounds.lower++;
-    if (harm.possible) committedHarmfulSwapCountBounds.upper++;
+    countSwaps(committedHarmfulSwapCountBounds, harm, jointBudget, swapGroups);
     const group = byFirstCheck[first];
     group.recorded++;
     const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
@@ -1223,8 +1261,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
       // which check ran first. A tie is not a reversal. Exclude missing rows.
       const reversal = v1ReportingDelayMs(evidence, first) < v1ReportingDelayMs(evidence, second)
         ? benefit : harm;
-      if (reversal.guaranteed) reversals.lower++;
-      if (reversal.possible) reversals.upper++;
+      countSwaps(reversals, reversal, jointBudget, swapGroups);
       if (reversal.possible && !reversal.guaranteed) reversals.unresolvedSlots.push(slot);
       jointFailureCases.recorded++;
       if (archiveTimed && bootTimed) jointFailureCases.timed++;
@@ -1246,6 +1283,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
+  constrainSwapCounts(swapGroups);
   // Unobserved slots may contain beneficial swaps, except where the ledger
   // proves no audit was committed. Neither bound estimates elapsed time.
   const missingCommittedCountBounds = {

@@ -3143,3 +3143,57 @@ test("separate completion intervals keep independent budgets for the cost of swa
     return true;
   });
 });
+
+test("shared completion time bounds simultaneous swaps without guessing which row wins", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [first, a, b, last] = receipts;
+  const start = 4 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  // Under 99 ms total, with 59 ms for the last audit and 20 ms for
+  // two measured failures. Two 10 ms ties cannot both fit.
+  last.verifiedAt = new Date(start + 98).toISOString();
+  const checkpoint = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  const read = () => receiptWindowCoverage([checkpoint, checkpoint], 2, 3);
+  for (const row of [a, b]) {
+    row.evidence.archive = {ok: false};
+    row.evidence.boot = {ok: false, elapsedMs: 10};
+  }
+  const capped = {lower: 0, upper: 1};
+  const forced = {lower: 1, upper: 2};
+  const result = read();
+  assert.deepEqual(result.beneficialSwapCountBounds, capped);
+  assert.deepEqual(result.committedBeneficialSwapCountBounds, capped);
+  assert.deepEqual(result.committedHarmfulSwapCountBounds, forced);
+  assert.deepEqual(result.recordedJointFailureV1Reversals, {...forced, unresolvedSlots: [2, 3]});
+  assert.deepEqual(result.swapBenefitSlots.unresolvedWithMissingTiming, [2, 3]);
+  for (const row of [a, b]) {
+    row.evidence.archive = {ok: false, elapsedMs: 10};
+    row.evidence.boot = {ok: false};
+  }
+  assert.deepEqual(read().committedBeneficialSwapCountBounds, forced);
+  assert.deepEqual(read().committedHarmfulSwapCountBounds, capped);
+  assert.deepEqual(read().recordedJointFailureV1Reversals, {...capped, unresolvedSlots: [2, 3]});
+  last.verifiedAt = new Date(start + 99).toISOString();
+  assert.deepEqual(read().beneficialSwapCountBounds, {lower: 0, upper: 2});
+  assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 0, upper: 2});
+});
+
+test("the cheapest feasible swaps can occur after the most expensive one", () => {
+  const receipts = [1, 2, 3, 4, 5].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const start = 5 * 21600000 + 100;
+  receipts[0].verifiedAt = new Date(start).toISOString();
+  receipts[4].verifiedAt = new Date(start + 84).toISOString();
+  for (const [i, elapsedMs] of [9, 3, 4].entries()) {
+    receipts[i + 1].evidence.archive = {ok: false};
+    receipts[i + 1].evidence.boot = {ok: false, elapsedMs};
+  }
+  // The remaining 10 ms can cover both 3 and 4, or just 9.
+  const snapshot = {schema: 1, generation: 5, lastSlot: 5, receipts};
+  const read = () => receiptWindowCoverage([snapshot], 2, 4);
+  assert.deepEqual(read().beneficialSwapCountBounds, {lower: 0, upper: 2});
+  assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 1, upper: 3});
+  // A strict 7 ms limit no longer accommodates both smaller gaps.
+  receipts[4].verifiedAt = new Date(start + 81).toISOString();
+  assert.deepEqual(read().beneficialSwapCountBounds, {lower: 0, upper: 1});
+  assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 2, upper: 3});
+});
