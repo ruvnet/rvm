@@ -1033,6 +1033,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
   const timingCoverageByOutcome = emptyOutcomeCoverage();
   const failingCases = {recorded: 0, timed: 0};
   const jointFailureCases = {recorded: 0, timed: 0};
+  const reversals = {lower: 0, upper: 0, unresolvedSlots: []};
   const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []};
   const beneficialSwapCountBounds = {lower: 0, upper: 0};
   const committedHarmfulSwapCountBounds = {lower: 0, upper: 0};
@@ -1078,6 +1079,13 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     if (!archiveTimed && !evidence.boot.ok) missingOrderDifferenceTimingSlots.archive.push(slot);
     if (!bootTimed && !evidence.archive.ok) missingOrderDifferenceTimingSlots.boot.push(slot);
     if (!evidence.archive.ok && !evidence.boot.ok) {
+      // Compare the order v1 prefers with its opposite, independent of
+      // which check ran first. A tie is not a reversal. Exclude missing rows.
+      const reversal = v1ReportingDelayMs(evidence, first) < v1ReportingDelayMs(evidence, second)
+        ? benefit : harm;
+      if (reversal.guaranteed) reversals.lower++;
+      if (reversal.possible) reversals.upper++;
+      if (reversal.possible && !reversal.guaranteed) reversals.unresolvedSlots.push(slot);
       jointFailureCases.recorded++;
       if (archiveTimed && bootTimed) jointFailureCases.timed++;
     }
@@ -1111,7 +1119,8 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     lower: beneficialSwapCountBounds.lower,
     upper: beneficialSwapCountBounds.upper - excessMissingSlots
   };
-  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingReportingDelayTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingCoverageByOutcome, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds, committedHarmfulSwapCountBounds};
+  return {firstSlot, lastSlot, expected, recorded: expected - missingSlots.length, missingSlots, slotsWithoutCommittedReceipt, missingCommittedSlots, missingCommittedCountBounds, missingTimingSlots, missingReportingDelayTimingSlots, missingOrderDifferenceTimingSlots, byFirstCheck, timingCoverageByOutcome, timingPairs, failingCases, jointFailureCases, swapBenefitSlots, beneficialSwapCountBounds, committedBeneficialSwapCountBounds, committedHarmfulSwapCountBounds,
+    recordedJointFailureV1Reversals: jointFailureCases.recorded ? reversals : null};
 }
 
 // An explicit window can be scored only when every requested slot is observed.

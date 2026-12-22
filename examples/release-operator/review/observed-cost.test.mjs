@@ -1,4 +1,4 @@
-import {fixedOrderHoldout, rollingFixedOrderHoldout, freezeFixedOrder} from "./order-headroom.mjs";
+import {orderHeadroomHistory, fixedOrderHoldout, rollingFixedOrderHoldout, freezeFixedOrder} from "./order-headroom.mjs";
 import { ReceiptLog } from "@metaharness/harness";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -20,6 +20,7 @@ test("a declared audit window exposes absent leading and trailing slots", () => 
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     jointFailureCases: {recorded: 0, timed: 0},
+    recordedJointFailureV1Reversals: null,
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
@@ -46,6 +47,7 @@ test("a window without snapshots reports every slot missing and cannot be scored
     missingOrderDifferenceTimingSlots: {archive: [], boot: []},
     failingCases: {recorded: 0, timed: 0},
     jointFailureCases: {recorded: 0, timed: 0},
+    recordedJointFailureV1Reversals: null,
     swapBenefitSlots: {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []},
     beneficialSwapCountBounds: {lower: 0, upper: 3},
     committedBeneficialSwapCountBounds: {lower: 0, upper: 3},
@@ -2772,4 +2774,29 @@ test("a window with no beneficial swaps can still contain forced regressions", (
   rows[1].evidence.boot = {ok: true, elapsedMs: 0};
   assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 0, upper: 1});
   assert.throws(() => replayHistory(history), /paired check durations/);
+});
+
+test("one known duration can prove v1 reversals in either recorded order", () => {
+  const rows = ["archive", "boot", "archive", "boot"].map((first, i) => {
+    const row = receipt(first, false, false);
+    row.id = "audit-" + (i + 1);
+    // The first two deadlines exclude a 10 + 10 ms tie. The third permits it.
+    row.verifiedAt = new Date((i + 1) * 21600000 + (i < 2 ? 19 : 20)).toISOString();
+    row.evidence.boot.elapsedMs = 10;
+    delete row.evidence.archive.elapsedMs;
+    return row;
+  });
+  rows[3].evidence.archive.elapsedMs = 10;
+  const history = [rows, rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  const read = () => receiptWindowCoverage(history, 1, 5).recordedJointFailureV1Reversals;
+  assert.deepEqual(read(), {lower: 2, upper: 3, unresolvedSlots: [3]});
+  assert.throws(() => replayHistory(history), /paired check durations/);
+
+  for (const row of rows.slice(0, 2)) row.evidence.archive.elapsedMs = 9;
+  for (const elapsed of [9, 10, 10.5]) {
+    rows[2].evidence.archive.elapsedMs = elapsed;
+    const exact = orderHeadroomHistory(history).jointFailureV1Order.reversed;
+    assert.equal(exact, elapsed < 10 ? 3 : 2);
+    assert.deepEqual(read(), {lower: exact, upper: exact, unresolvedSlots: []});
+  }
 });
