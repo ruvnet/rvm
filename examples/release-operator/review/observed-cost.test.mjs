@@ -107,6 +107,7 @@ test("a rolling history can span the full 90 day trial", () => {
   assert.throws(() => replay(snapshot(rows.slice(0, 65))), /64/);
   assert.deepEqual(replayHistory(history), {
     model: "observed-cost-replay-v1", cases: 360,
+    reportingDelayP95: {rank: 342, observedMs: 13.25, v1ModeledMs: 24},
     observedDelayMs: 360 * 13.25, v1ModeledDelayMs: 360 * 24
   });
   assert.throws(() => replayHistory([...history, snapshot(rows.slice(360))]), /360/);
@@ -180,7 +181,10 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     const row=receipt(first,a,b);
     const observed = first==="archive" && !a ? 13.25 : first==="boot" && !b ? 45.75 : 59;
     const model = first==="archive" && !a ? 24 : first==="boot" && !b ? 5 : 29;
-    assert.deepEqual(run(row),{model:"observed-cost-replay-v1",cases:1,observedDelayMs:observed,v1ModeledDelayMs:model});
+    assert.deepEqual(run(row), {
+      model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
+      reportingDelayP95: {rank: 1, observedMs: observed, v1ModeledMs: model}
+    });
   }
 });
 test("partial and duplicate datasets cannot produce a score",()=>{
@@ -2648,4 +2652,33 @@ test("p95 recovery budgets match exhaustive subsets even when single recoveries 
     ]);
     return true;
   });
+});
+
+test("complete reporting p95 ranks observed and v1 delays independently on unique audits", () => {
+  // Eighteen boot failures report at 6 ms (v1 5). The last two trade places
+  // between measured and modeled order. An expensive second probe after a
+  // failure must never contribute to the recorded reporting delay.
+  const rows = Array.from({length: 20}, (_, i) => {
+    const row = i < 18 ? receipt("boot", true, false) : receipt("archive", i === 19, true);
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = i < 18 ? 600 : i === 18 ? 32 : 7;
+    row.evidence.boot.elapsedMs = i < 18 ? 6 : i === 18 ? 600 : 5;
+    return row;
+  });
+  const history = [rows.slice(0, 19), rows.slice(17)].map(receipts => ({schema: 1, receipts}));
+  delete rows[18].evidence.boot.elapsedMs;
+  assert.throws(() => replayHistory(history), error => {
+    assert.deepEqual(error.retainedReportingDelayP95,
+      {cases: 20, rank: 19, lowerMs: 12, upperMs: 12, v1ModeledMs: 24});
+    assert.equal(error.reportingDelayP95, undefined);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  rows[18].evidence.boot.elapsedMs = 600;
+  const score = replayHistory(history);
+  assert.equal(score.observedDelayMs, 152);
+  assert.equal(score.v1ModeledDelayMs, 143);
+  assert.deepEqual(score.reportingDelayP95, {rank: 19, observedMs: 12, v1ModeledMs: 24});
+  assert.deepEqual(replayWindow(history, 19, 20).reportingDelayP95,
+    {rank: 2, observedMs: 32, v1ModeledMs: 29});
 });

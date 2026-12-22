@@ -724,20 +724,20 @@ function replayReceipts(receipts, previousSlot = -1,
   }
   const observedDelayMs = sumPairedDeltas(reportingDurations);
   validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
+  // Rank the same receipts independently for each metric. The v1 percentile
+  // need not come from the audit that determines the observed percentile.
+  const rank = Math.ceil(95 * receipts.length / 100);
+  const ranked = key => reportingIntervals.map(row => row[key]).sort((a, b) => a - b);
+  const v1ModeledMs = ranked("modeledDelay")[rank - 1];
+  const lowerMs = ranked("reportingLower")[rank - 1];
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
-    // Nearest rank is monotone in each receipt. Rank the endpoints separately
-    // because different audits can determine the two bounds. Use the same
-    // retained sample for v1, even when only one diagnostic was timed.
-    const rank = Math.ceil(95 * receipts.length / 100);
-    const ranked = key => reportingIntervals.map(row => row[key]).sort((a, b) => a - b);
+    // Nearest rank is monotone, so rank the two endpoints separately.
     const upperBounds = ranked("reportingUpper");
     const upperMs = upperBounds[rank - 1];
-    const lowerMs = ranked("reportingLower")[rank - 1];
     error.retainedReportingDelayP95 = {
-      cases: receipts.length, rank, lowerMs,
-      upperMs, v1ModeledMs: ranked("modeledDelay")[rank - 1]
+      cases: receipts.length, rank, lowerMs, upperMs, v1ModeledMs
     };
     // For a candidate bound, at least rank floors must fit below or at it.
     // With k recoveries, rank - k current upper bounds must also fit. These
@@ -860,6 +860,8 @@ function replayReceipts(receipts, previousSlot = -1,
     throw error;
   }
   return {model:"observed-cost-replay-v1", cases:receipts.length,
+    // With both full durations present every lower endpoint is exact.
+    reportingDelayP95: {rank, observedMs: lowerMs, v1ModeledMs},
     observedDelayMs, v1ModeledDelayMs, ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
