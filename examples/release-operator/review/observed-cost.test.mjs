@@ -3266,3 +3266,34 @@ test("a receipt between ledger anchors consumes time even when its generation is
     return true;
   });
 });
+
+test("joint failures share the time available to erase hindsight savings", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [first, a, b, last] = receipts;
+  const start = 4 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  last.verifiedAt = new Date(start + 92).toISOString();
+  for (const row of [a, b]) {
+    row.evidence.archive = {ok: false, elapsedMs: 10};
+    row.evidence.boot = {ok: false};
+  }
+  const checkpoint = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  const check = (saving, delay) => error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.equal(error.retainedFixedDurationSavingsLowerMs, saving);
+    assert.equal(error.retainedFixedDurationGainLowerFraction, saving / delay);
+    return true;
+  };
+  // Less than 93 ms minus the last 59 ms and two 10 ms archives leaves
+  // less than 14 ms for both boots. Neither row alone guarantees savings.
+  const window = () => replayWindow([checkpoint, checkpoint], 2, 3);
+  assert.throws(window, check(6, 20));
+  assert.throws(() => replayWindow([checkpoint], 2, 2), check(0, 10));
+  assert.throws(() => replay(checkpoint), check(6, 138));
+  assert.throws(() => replayHistory([checkpoint]), check(6, 138));
+  last.verifiedAt = new Date(start + 98).toISOString();
+  assert.throws(window, check(0, 20));
+  // A measured boot locks in its own saving, even with ample spare time.
+  a.evidence.boot.elapsedMs = 2;
+  assert.throws(window, check(8, 20));
+});

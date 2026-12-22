@@ -856,7 +856,14 @@ function replayReceipts(receipts, previousSlot = -1,
         // Input is chronological. Keep the earliest receipt on an equal width.
         if (widthMs > (widestSavingsInterval?.widthMs ?? 0))
           widestSavingsInterval = {id: receipt.id, widthMs};
-        incompleteLowerSavings.push(lower);
+        if (limit?.budget && firstLower > secondLower && secondUpper > secondLower) {
+          // Each extra ms of a second failure erases at most one ms of
+          // hindsight savings, stopping at a tie. Deduct the shared slack
+          // only once across all joint failures in this interval.
+          incompleteLowerSavings.push(firstLower, -secondLower);
+          bounds.add(limit.budget, incompleteLowerSavings,
+            [Math.min(firstLower, secondUpper), -secondLower], [], -1);
+        } else incompleteLowerSavings.push(lower);
         timingPriorityIds.push(receipt.id);
         bounds.add(limit?.budget, incompleteUpperSavings, [upper], [Math.max(0, firstLower - secondLower)]);
       }
