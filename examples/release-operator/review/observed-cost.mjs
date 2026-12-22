@@ -486,6 +486,35 @@ function sharedTimeBounds() {
   return {add, flush};
 }
 
+// Unknown durations can close a shortfall against v1 by at most the
+// remaining time in their common ledger interval. Keep this constraint
+// separate from individual errors used for ranking and attribution.
+function meanErrorFloor() {
+  const fixed = [];
+  const groups = new Map();
+  function add(budget, known, deltaTerms, floor) {
+    if (!budget || known || sumPairedDeltas(deltaTerms) >= 0) {
+      fixed.push(floor);
+      return;
+    }
+    if (!groups.has(budget)) groups.set(budget, {floors: [], deficit: []});
+    const group = groups.get(budget);
+    group.floors.push(floor);
+    group.deficit.push(...deltaTerms.map(ms => -ms));
+  }
+  function mean(count) {
+    const totals = [...fixed];
+    for (const [{minimum, duration}, {floors, deficit}] of groups) {
+      // Subtract the unrounded slack once. A tighter individual deadline
+      // still applies, so take the stronger bound without adding them.
+      totals.push(Math.max(sumPairedDeltas(floors),
+        sumPairedDeltas([...deficit, ...minimum, -duration])));
+    }
+    return sumPairedDeltas(totals) / count;
+  }
+  return {add, mean};
+}
+
 // Omit one paired error floor from the retained sample, keeping all timing
 // evidence fixed. At the reduced rank, only two adjacent values are possible.
 // Removing a value below or at the cut moves its successor into that place.
@@ -526,8 +555,9 @@ function replayReceipts(receipts, previousSlot = -1,
   let widestRegressionInterval = null;
   const minimumReportingDelayLowerTerms = [];
   const minimumReportingDelayUpperTerms = [];
-  const archiveErrorLower = [];
-  const bootErrorLower = [];
+  const archiveErrorLower = meanErrorFloor();
+  const bootErrorLower = meanErrorFloor();
+  const reportingMeanError = meanErrorFloor();
   const reportingErrorLower = [];
   const failureErrorLower = [];
   let allFailureDelaysKnown = true;
@@ -759,6 +789,7 @@ function replayReceipts(receipts, previousSlot = -1,
     }
     const absoluteErrorLowerMs = sumPairedDeltas(errorTerms);
     reportingErrorLower.push(absoluteErrorLowerMs);
+    reportingMeanError.add(limit?.budget, reportingTimeKnown, delayTerms, absoluteErrorLowerMs);
     if (outcome !== "bothPassed") {
       failureErrorLower.push(absoluteErrorLowerMs);
       if (!reportingTimeKnown) allFailureDelaysKnown = false;
@@ -788,9 +819,11 @@ function replayReceipts(receipts, previousSlot = -1,
         ...availableTerms, -otherLower, -v1Costs[check]
       ]);
     const bootUpperMinusV1 = upperMinusV1("boot", archiveLower);
-    archiveErrorLower.push(Math.max(0, archiveLower - v1Costs.archive, -upperMinusV1("archive", bootLower)));
+    archiveErrorLower.add(limit?.budget, e.archive.elapsedMs !== undefined, [archiveLower, -v1Costs.archive],
+      Math.max(0, archiveLower - v1Costs.archive, -upperMinusV1("archive", bootLower)));
     if (bootUpperMinusV1 > 0) v1BootUnderestimatedCases.upper++;
-    bootErrorLower.push(Math.max(0, measuredBootLower - v1Costs.boot, -bootUpperMinusV1));
+    bootErrorLower.add(limit?.budget, e.boot.elapsedMs !== undefined, [bootLower, -v1Costs.boot],
+      Math.max(0, measuredBootLower - v1Costs.boot, -bootUpperMinusV1));
     // Only a fixed order starting with the second diagnostic reorders this case.
     // Bound the time saved on a second failure, and charge time lost on a first failure.
     // Accumulate each term separately so subtraction cannot erase a small residual.
@@ -964,14 +997,14 @@ function replayReceipts(receipts, previousSlot = -1,
     error.v1ReportingDelayUnderestimatedCases = reportingUnderestimates;
     error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
     error.largestV1ReportingDelayErrorLower = largestErrorLower;
-    error.v1ReportingDelayMeanAbsoluteErrorLowerMs = sumPairedDeltas(reportingErrorLower) / receipts.length;
+    error.v1ReportingDelayMeanAbsoluteErrorLowerMs = reportingMeanError.mean(receipts.length);
     error.v1ReportingDelayAbsoluteErrorP95LowerMs = absoluteErrorP95LowerMs;
     error.v1ErrorP95LowerLeaveOneOut = leaveOneOutErrorP95(
       receipts, reportingErrorLower, sortedErrorFloors, absoluteErrorP95LowerMs
     );
     error.v1FailureDelayAbsoluteErrorP95 = v1FailureDelayAbsoluteErrorP95;
-    error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
-    error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
+    error.v1ArchiveMeanAbsoluteErrorLowerMs = archiveErrorLower.mean(receipts.length);
+    error.v1BootMeanAbsoluteErrorLowerMs = bootErrorLower.mean(receipts.length);
     const count = startup.length;
     error.guestStartupChanges = guestStartupChanges(receipts, startupGenerations);
     error.guestStartupWithoutFullBoot = {

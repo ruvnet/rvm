@@ -3297,3 +3297,61 @@ test("joint failures share the time available to erase hindsight savings", () =>
   a.evidence.boot.elapsedMs = 2;
   assert.throws(window, check(8, 20));
 });
+
+test("shared time constrains mean v1 error without assigning error to a receipt", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [first, a, b, last] = receipts;
+  const start = 4 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  const checkpoint = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  const pool = [checkpoint, checkpoint];
+  const window = () => replayWindow(pool, 2, 3);
+  for (const [missing, known, predicted] of [["archive", "boot", 24], ["boot", "archive", 5]]) {
+    for (const row of [a, b]) {
+      delete row.evidence[missing].elapsedMs;
+      row.evidence[known].elapsedMs = 29 - predicted;
+    }
+    // The final pair uses 59 ms. Either missing timing can equal its v1
+    // prediction alone, but together the two pairs have less than 54 ms.
+    last.verifiedAt = new Date(start + 112).toISOString();
+    assert.throws(window, error => {
+      assert.equal(error.observedDelayMs, undefined);
+      assert.equal(error.v1ReportingDelayMeanAbsoluteErrorLowerMs, 2);
+      assert.equal(error.v1ArchiveMeanAbsoluteErrorLowerMs, missing === "archive" ? 2 : 0);
+      assert.equal(error.v1BootMeanAbsoluteErrorLowerMs, missing === "boot" ? 2 : 0);
+      assert.equal(error.largestV1ReportingDelayErrorLower, null);
+      return true;
+    });
+    assert.throws(() => replayWindow(pool, 2, 2),
+      error => error.v1ReportingDelayMeanAbsoluteErrorLowerMs === 0);
+    // The two fully timed anchors each contribute 30 ms of absolute error.
+    for (const run of [() => replay(checkpoint), () => replayHistory(pool)])
+      assert.throws(run, error => error.v1ReportingDelayMeanAbsoluteErrorLowerMs === 16);
+    last.verifiedAt = new Date(start + 117).toISOString();
+    assert.throws(window, error => error.v1ReportingDelayMeanAbsoluteErrorLowerMs === 0);
+  }
+});
+
+test("a missing boot cannot erase error on an already reported archive failure", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [first, a, b, last] = receipts;
+  const start = 4 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  a.evidence.archive = {ok: false, elapsedMs: 20};
+  a.evidence.boot = {ok: true, bootMs: 3};
+  b.evidence.archive.elapsedMs = 24;
+  delete b.evidence.boot.elapsedMs;
+  const checkpoint = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  const check = (offset, reporting, boot) => {
+    last.verifiedAt = new Date(start + offset).toISOString();
+    assert.throws(() => replayWindow([checkpoint], 2, 3), error => {
+      assert.equal(error.v1ReportingDelayMeanAbsoluteErrorLowerMs, reporting);
+      assert.equal(error.v1BootMeanAbsoluteErrorLowerMs, boot);
+      return true;
+    });
+  };
+  // The boots share less than 4 ms. Guest startup reserves 2.5 ms of it.
+  // The first reporting error is fixed at 4 ms, the other at least 3.5 ms.
+  check(106, 3.75, 3);
+  check(111, 2, 0.5);
+});
