@@ -516,12 +516,15 @@ test("window command counts complementary timing files without scoring untimed a
     firstSlot: 2, lastSlot: 2, model: "observed-cost-replay-v1",
     reportingDelayP95: {rank: 1, observedMs: 5, v1ModeledMs: 24},
     v1ReportingDelayAbsoluteErrorP95Ms: 19,
+    v1FailureDelayAbsoluteErrorP95: {cases: 1, rank: 1, lowerMs: 19, observedMs: 19},
     cases: 1, observedDelayMs: 5, v1ModeledDelayMs: 24, sources
   });
   const incomplete = run("--score-window", "1", "2");
   assert.equal(incomplete.status, 1);
   assert.equal(incomplete.stdout, "");
   assert.deepEqual(JSON.parse(incomplete.stderr).sources, sources);
+  assert.deepEqual(JSON.parse(incomplete.stderr).v1FailureDelayAbsoluteErrorP95,
+    {cases: 2, rank: 2, lowerMs: 19, observedMs: null});
   const absent = run("--score-window", "1", "3");
   assert.equal(absent.status, 1);
   assert.equal(absent.stdout, "");

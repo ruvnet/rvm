@@ -398,6 +398,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const archiveErrorLower = [];
   const bootErrorLower = [];
   const reportingErrorLower = [];
+  const failureErrorLower = [];
   let largestErrorTerms = [];
   let largestErrorLower = null;
   const reportingUnderestimates = {lower: 0, upper: 0};
@@ -612,6 +613,7 @@ function replayReceipts(receipts, previousSlot = -1,
     }
     const absoluteErrorLowerMs = sumPairedDeltas(errorTerms);
     reportingErrorLower.push(absoluteErrorLowerMs);
+    if (outcome !== "bothPassed") failureErrorLower.push(absoluteErrorLowerMs);
     // Compare the original terms so display rounding cannot create a false tie.
     // Chronological order keeps the earliest witness on an exact positive tie.
     if (absoluteErrorLowerMs > 0 &&
@@ -734,6 +736,15 @@ function replayReceipts(receipts, previousSlot = -1,
   // marginal percentiles can conceal offsetting errors on different receipts.
   // Ranking the individual lower bounds is conservative until all pairs exist.
   const absoluteErrorP95LowerMs = reportingErrorLower.toSorted((a, b) => a - b)[rank - 1];
+  // Passing both checks makes the reporting delay independent of order.
+  // Rank failures separately, counting a joint failure once. No failures
+  // means no evidence about failure delay, even with complete timings.
+  const failureRank = Math.ceil(95 * failureErrorLower.length / 100);
+  const failureLowerMs = failureErrorLower.sort((a, b) => a - b)[failureRank - 1];
+  const v1FailureDelayAbsoluteErrorP95 = failureRank ? {
+    cases: failureErrorLower.length, rank: failureRank, lowerMs: failureLowerMs,
+    observedMs: coverage.complete === coverage.total ? failureLowerMs : null
+  } : null;
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
@@ -800,6 +811,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.largestV1ReportingDelayErrorLower = largestErrorLower;
     error.v1ReportingDelayMeanAbsoluteErrorLowerMs = sumPairedDeltas(reportingErrorLower) / receipts.length;
     error.v1ReportingDelayAbsoluteErrorP95LowerMs = absoluteErrorP95LowerMs;
+    error.v1FailureDelayAbsoluteErrorP95 = v1FailureDelayAbsoluteErrorP95;
     error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
     const count = startup.length;
@@ -868,6 +880,7 @@ function replayReceipts(receipts, previousSlot = -1,
     // With both full durations present every lower endpoint is exact.
     reportingDelayP95: {rank, observedMs: lowerMs, v1ModeledMs},
     v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,
+    v1FailureDelayAbsoluteErrorP95,
     observedDelayMs, v1ModeledDelayMs, ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
@@ -1198,6 +1211,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         largestV1ReportingDelayErrorLower: error.largestV1ReportingDelayErrorLower,
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
         v1ReportingDelayAbsoluteErrorP95LowerMs: error.v1ReportingDelayAbsoluteErrorP95LowerMs,
+        v1FailureDelayAbsoluteErrorP95: error.v1FailureDelayAbsoluteErrorP95,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         measuredDiagnosticCosts: error.measuredDiagnosticCosts,

@@ -109,6 +109,7 @@ test("a rolling history can span the full 90 day trial", () => {
     model: "observed-cost-replay-v1", cases: 360,
     reportingDelayP95: {rank: 342, observedMs: 13.25, v1ModeledMs: 24},
     v1ReportingDelayAbsoluteErrorP95Ms: 10.75,
+    v1FailureDelayAbsoluteErrorP95: {cases: 360, rank: 342, lowerMs: 10.75, observedMs: 10.75},
     observedDelayMs: 360 * 13.25, v1ModeledDelayMs: 360 * 24
   });
   assert.throws(() => replayHistory([...history, snapshot(rows.slice(360))]), /360/);
@@ -185,6 +186,9 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     assert.deepEqual(run(row), {
       model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
       v1ReportingDelayAbsoluteErrorP95Ms: Math.abs(observed - model),
+      v1FailureDelayAbsoluteErrorP95: a && b ? null : {
+        cases: 1, rank: 1, lowerMs: Math.abs(observed - model), observedMs: Math.abs(observed - model)
+      },
       reportingDelayP95: {rank: 1, observedMs: observed, v1ModeledMs: model}
     });
   }
@@ -2714,4 +2718,29 @@ test("matching totals and p95 can hide large paired reporting errors", () => {
   // With the failing check also missing, only one large error is certain.
   delete rows[19].evidence.boot.elapsedMs;
   checkBound(0);
+});
+
+test("nineteen successful audits can hide the only failure from aggregate p95", () => {
+  const rows = Array.from({length: 20}, (_, i) => {
+    const row = receipt("archive", true, i !== 19);
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = 24;
+    row.evidence.boot.elapsedMs = i === 19 ? 1005 : 5;
+    return row;
+  });
+  const history = [rows, rows.slice(18)].map(receipts => ({schema: 1, receipts}));
+  const score = replayHistory(history);
+  assert.equal(score.v1ReportingDelayAbsoluteErrorP95Ms, 0);
+  assert.deepEqual(score.v1FailureDelayAbsoluteErrorP95,
+    {cases: 1, rank: 1, lowerMs: 1000, observedMs: 1000});
+  assert.equal(replayWindow(history, 1, 19).v1FailureDelayAbsoluteErrorP95, null);
+
+  // Missing archive time cannot erase the 1005 ms already spent on boot.
+  delete rows[19].evidence.archive.elapsedMs;
+  assert.throws(() => replayHistory(history), error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.deepEqual(error.v1FailureDelayAbsoluteErrorP95,
+      {cases: 1, rank: 1, lowerMs: 976, observedMs: null});
+    return true;
+  });
 });
