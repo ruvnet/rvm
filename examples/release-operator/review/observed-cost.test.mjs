@@ -2963,3 +2963,28 @@ test("consecutive partial successors carry timing beyond the last checkpoint", (
   last.verifiedAt = new Date(start + 117).toISOString();
   assert.equal(replayHistory(history).cases, 3);
 });
+
+test("failure p95 requires all failure reporting times, even when pairs are incomplete", () => {
+  const pass = receipt("archive", true, true);
+  const joint = {...receipt("boot", false, false), id: "audit-2"};
+  const second = {...receipt("archive", true, false), id: "audit-3"};
+  const snapshot = {schema: 1, receipts: [pass, joint, second]};
+  delete pass.evidence.boot.elapsedMs;
+  const check = observedMs => error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.ok(error.coverage.complete < error.coverage.total);
+    assert.deepEqual(error.v1FailureDelayAbsoluteErrorP95,
+      {cases: 2, rank: 2, lowerMs: 40.75, observedMs});
+    return true;
+  };
+  // The passing row is outside the failure sample.
+  assert.throws(() => replay(snapshot), check(40.75));
+  // A first failure ends reporting before the second check.
+  delete joint.evidence.archive.elapsedMs;
+  assert.throws(() => replayHistory([snapshot, snapshot]), check(40.75));
+  assert.throws(() => replayWindow([snapshot], 2, 3), check(40.75));
+  // Even if the lower bound stays the same, an unknown second failure
+  // duration could move the percentile above the largest measured error.
+  delete second.evidence.boot.elapsedMs;
+  assert.throws(() => replay(snapshot), check(null));
+});

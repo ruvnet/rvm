@@ -443,6 +443,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const bootErrorLower = [];
   const reportingErrorLower = [];
   const failureErrorLower = [];
+  let allFailureDelaysKnown = true;
   let largestErrorTerms = [];
   let largestErrorLower = null;
   const reportingUnderestimates = {lower: 0, upper: 0};
@@ -657,7 +658,10 @@ function replayReceipts(receipts, previousSlot = -1,
     }
     const absoluteErrorLowerMs = sumPairedDeltas(errorTerms);
     reportingErrorLower.push(absoluteErrorLowerMs);
-    if (outcome !== "bothPassed") failureErrorLower.push(absoluteErrorLowerMs);
+    if (outcome !== "bothPassed") {
+      failureErrorLower.push(absoluteErrorLowerMs);
+      if (!reportingTimeKnown) allFailureDelaysKnown = false;
+    }
     // Compare the original terms so display rounding cannot create a false tie.
     // Chronological order keeps the earliest witness on an exact positive tie.
     if (absoluteErrorLowerMs > 0 &&
@@ -788,7 +792,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const failureLowerMs = failureErrorLower.sort((a, b) => a - b)[failureRank - 1];
   const v1FailureDelayAbsoluteErrorP95 = failureRank ? {
     cases: failureErrorLower.length, rank: failureRank, lowerMs: failureLowerMs,
-    observedMs: coverage.complete === coverage.total ? failureLowerMs : null
+    observedMs: allFailureDelaysKnown ? failureLowerMs : null
   } : null;
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
