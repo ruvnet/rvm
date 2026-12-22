@@ -333,8 +333,9 @@ function* generationIntervals(receipts, generations) {
 }
 
 // Compare consecutive retained records before filtering. A missing startup
-// or a change of plan breaks the comparison. A slot gap gives only a net
-// change between endpoints, never a measurement of a single interval.
+// or a change of plan or reported Debian version breaks the comparison.
+// A slot gap gives only a net change between endpoints, never a measurement
+// of a single interval.
 function guestStartupChanges(receipts, generations) {
   const group = () => ({pairs: 0, largestIncrease: null, largestDecrease: null});
   const result = {adjacent: group(), acrossGaps: group()};
@@ -343,6 +344,7 @@ function guestStartupChanges(receipts, generations) {
     const {id: to, evidence: b} = receipts[i];
     if (!a.boot.ok || !b.boot.ok || !Number.isSafeInteger(a.boot.bootMs) ||
         !Number.isSafeInteger(b.boot.bootMs) || a.archive.ok !== b.archive.ok ||
+        a.boot.debianVersion !== b.boot.debianVersion ||
         a.order[0] !== b.order[0] || a.delivery?.digest !== b.delivery?.digest ||
         a.delivery?.status !== b.delivery?.status) continue;
     const adjacent = Number(to.slice(6)) - Number(from.slice(6)) === 1;

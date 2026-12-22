@@ -2800,3 +2800,33 @@ test("one known duration can prove v1 reversals in either recorded order", () =>
     assert.deepEqual(read(), {lower: exact, upper: exact, unresolvedSlots: []});
   }
 });
+
+test("startup comparisons stop at a Debian version change and resume within the new version", () => {
+  const rows = [[1, "13.6", 100], [2, "13.7", 9000], [3, "13.7", 8995],
+                [5, "13.8", 200], [7, "13.8", 210]].map(([slot, debianVersion, bootMs]) => {
+    const row = {...receipt("archive", true, true), id: "audit-" + slot};
+    row.evidence.boot = {ok: true, debianVersion, bootMs};
+    return row;
+  });
+  const history = [rows.slice(2), rows.slice(0, 3)].map(receipts => ({schema: 1, receipts}));
+  const changes = () => {
+    let result;
+    assert.throws(() => replayHistory(history), error => {
+      assert.equal(error.coverage.complete, 0);
+      result = error.guestStartupChanges;
+      return true;
+    });
+    return result;
+  };
+  assert.deepEqual(changes(), {
+    adjacent: {pairs: 1, largestIncrease: null,
+      largestDecrease: {from: "audit-2", to: "audit-3", deltaMs: -5}},
+    acrossGaps: {pairs: 1, largestDecrease: null,
+      largestIncrease: {from: "audit-5", to: "audit-7", deltaMs: 10,
+        missingSlots: 1, missingCommittedCountBounds: {lower: 0, upper: 1}}}
+  });
+  // A partial record with no version cannot establish a match to a known one.
+  delete rows[2].evidence.boot.debianVersion;
+  assert.equal(changes().adjacent.pairs, 0);
+  assert.equal(changes().acrossGaps.pairs, 1);
+});
