@@ -999,6 +999,12 @@ export function validatePooledHistory(receipts, generationById) {
         nextSlot = slot;
       }
       previousAnchor = index;
+    } else if (index > 0) {
+      // An occupied next slot leaves no room for an intervening generation.
+      const previous = receipts[index - 1];
+      const previousGeneration = knownGenerations.get(previous.id);
+      if (previousGeneration !== undefined && Number(receipt.id.slice(6)) === Number(previous.id.slice(6)) + 1)
+        knownGenerations.set(receipt.id, previousGeneration + 1);
     }
     const generation = declared ?? minimumGeneration;
     if (generation < minimumGeneration) throw Error("Conflicting checkpoint generation order");

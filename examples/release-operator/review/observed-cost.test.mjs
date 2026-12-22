@@ -2933,3 +2933,33 @@ test("pooled timing validation includes a partial receipt with a proven generati
   assert.equal(score.observedDelayMs, 66 * 59);
   assert.equal(score.v1ModeledDelayMs, 66 * 29);
 });
+
+test("consecutive partial successors carry timing beyond the last checkpoint", () => {
+  const at = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const first = at(10), middle = at(11), last = at(12);
+  const start = 12 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  last.verifiedAt = new Date(start + 117).toISOString();
+  const anchor = {schema: 1, generation: 1, lastSlot: 10, receipts: [first]};
+  const partial = {schema: 1, receipts: [middle, last]};
+  const history = [partial, anchor, partial];
+  const overlap = error => {
+    assert.deepEqual(error.timingInterval, {
+      reason: "sequential-overlap", previousReceiptId: first.id, receiptId: last.id
+    });
+    return true;
+  };
+  assert.throws(() => replayHistory(history), overlap);
+  assert.throws(() => receiptWindowCoverage(history, 12, 12), overlap);
+  assert.throws(() => replayWindow(history, 12, 12), overlap);
+  last.verifiedAt = new Date(start + 118).toISOString();
+  const score = replayHistory(history);
+  assert.equal(score.cases, 3);
+  assert.equal(score.observedDelayMs, 177);
+  assert.equal(score.v1ModeledDelayMs, 87);
+  // A skipped slot after the anchor leaves the next generation uncertain.
+  first.id = "audit-9";
+  anchor.lastSlot = 9;
+  last.verifiedAt = new Date(start + 117).toISOString();
+  assert.equal(replayHistory(history).cases, 3);
+});
