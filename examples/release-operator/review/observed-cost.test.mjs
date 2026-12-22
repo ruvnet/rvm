@@ -2866,3 +2866,38 @@ test("ledger completion times cannot go backwards across partial snapshots", () 
   rows[2].verifiedAt = new Date(end + 1).toISOString();
   assert.equal(replayHistory(history).cases, 65);
 });
+
+test("successive ledger audits must fit their sequential work between completions", () => {
+  const rows = [1, 2, 3].map(slot => {
+    const row = {...receipt("archive", true, true), id: "audit-" + slot};
+    row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 0;
+    return row;
+  });
+  const checkpoint = {schema: 1, generation: 3, lastSlot: 3, receipts: rows};
+  const end = 3 * 21600000 + 100;
+  rows[0].verifiedAt = new Date(end).toISOString();
+  rows[2].verifiedAt = new Date(end + 3).toISOString();
+  rows[1].evidence.review = fixtureReview(rows[1], "release.boot"); // 2 ms
+  rows[1].evidence.archive.elapsedMs = 0.5;
+  rows[2].evidence.boot.elapsedMs = 1.5;
+  const overlap = error => {
+    assert.deepEqual(error.timingInterval, {
+      reason: "sequential-overlap", previousReceiptId: "audit-1", receiptId: "audit-3"
+    });
+    return true;
+  };
+  // Exactly 4 ms cannot fit before the exclusive end of the fourth millisecond.
+  assert.throws(() => replay(checkpoint), overlap);
+  assert.throws(() => replayWindow([checkpoint], 3, 3), overlap);
+  assert.equal(replay({schema: 1, receipts: rows}).cases, 3);
+  // The prior review and first probe still count if the middle time is known.
+  rows[1].verifiedAt = new Date(end + 2).toISOString();
+  assert.throws(() => replay(checkpoint), overlap);
+  rows[2].evidence.boot.elapsedMs = 1.5 - Number.EPSILON;
+  assert.equal(replay(checkpoint).cases, 3);
+  // Rounded guest startup alone proves a lower bound, never a complete score.
+  rows[2].evidence.boot = {ok: true, bootMs: 2};
+  assert.throws(() => replay(checkpoint), overlap);
+  rows[2].verifiedAt = new Date(end + 4).toISOString();
+  assert.throws(() => replay(checkpoint), /paired check durations/);
+});

@@ -319,16 +319,39 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
 // completions in ledger order, allowing ties at the recorded resolution.
 function validateCompletionOrder(receipts, generationById) {
   if (!generationById?.size) return;
-  let previous;
-  for (const {id, verifiedAt} of receipts) {
-    if (verifiedAt === undefined || !generationById.has(id)) continue;
+  let previous, anchor;
+  // Keep elapsed terms separate from epoch milliseconds. Rounding each
+  // completion independently would give each audit another millisecond.
+  const work = [];
+  for (const {id, verifiedAt, evidence} of receipts) {
+    if (!generationById.has(id)) continue;
+    const start = Number(id.slice(6)) * 21600000;
+    if (!anchor || sumPairedDeltas([...work, anchor.time - start]) <= 0) {
+      anchor = {id, time: start};
+      work.length = 0;
+    }
+    if (evidence.review?.version === 1)
+      for (const step of evidence.review.steps) work.push(step.latencyMs);
+    work.push(evidence.archive.elapsedMs ?? 0, bootDurationLowerMs(evidence.boot));
+    if (verifiedAt === undefined) continue;
     const time = Date.parse(verifiedAt);
     if (previous && time < previous.time) {
       const error = Error("Audit completion precedes an earlier ledger entry");
       error.timingInterval = {reason: "completion-order", previousReceiptId: previous.id, receiptId: id};
       throw error;
     }
+    // The true completion lies in [time, time + 1). Carry the later of
+    // the timestamp floor and earliest feasible completion to the next row.
+    if (sumPairedDeltas([...work, anchor.time - time, -1]) >= 0) {
+      const error = Error("Sequential audit work exceeds the completion interval");
+      error.timingInterval = {reason: "sequential-overlap", previousReceiptId: anchor.id, receiptId: id};
+      throw error;
+    }
     previous = {id, time};
+    if (sumPairedDeltas([...work, anchor.time - time]) <= 0) {
+      anchor = previous;
+      work.length = 0;
+    }
   }
 }
 
