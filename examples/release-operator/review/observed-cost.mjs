@@ -488,6 +488,24 @@ function sharedTimeBounds() {
   return {add, flush};
 }
 
+// Omit one paired error floor from the retained sample, keeping all timing
+// evidence fixed. At the reduced rank, only two adjacent values are possible.
+// Removing a value below or at the cut moves its successor into that place.
+// Equal neighbors make the choice irrelevant, including ties at the cut.
+function leaveOneOutErrorP95(receipts, floors, sorted, fullP95) {
+  const remainingCases = receipts.length - 1;
+  if (!remainingCases) return null;
+  const rank = Math.ceil(95 * remainingCases / 100);
+  const minimumMs = sorted[rank - 1];
+  const maximumMs = sorted[rank];
+  const changedByOmitting = [];
+  for (const [index, floor] of floors.entries()) {
+    const reducedP95 = floor <= minimumMs ? maximumMs : minimumMs;
+    if (reducedP95 !== fullP95) changedByOmitting.push(receipts[index].id);
+  }
+  return {remainingCases, rank, minimumMs, maximumMs, changedByOmitting};
+}
+
 function replayReceipts(receipts, previousSlot = -1,
     {singleRetainedHistory = false, generationById, startupGenerations = generationById, ledgerLimits = new Map()} = {}) {
   const validated = [];
@@ -866,7 +884,8 @@ function replayReceipts(receipts, previousSlot = -1,
   // Compare each receipt with its own v1 prediction before ranking. Matching
   // marginal percentiles can conceal offsetting errors on different receipts.
   // Ranking the individual lower bounds is conservative until all pairs exist.
-  const absoluteErrorP95LowerMs = reportingErrorLower.toSorted((a, b) => a - b)[rank - 1];
+  const sortedErrorFloors = reportingErrorLower.toSorted((a, b) => a - b);
+  const absoluteErrorP95LowerMs = sortedErrorFloors[rank - 1];
   // Passing both checks makes the reporting delay independent of order.
   // Rank failures separately, counting a joint failure once. No failures
   // means no evidence about failure delay, even with complete timings.
@@ -942,6 +961,9 @@ function replayReceipts(receipts, previousSlot = -1,
     error.largestV1ReportingDelayErrorLower = largestErrorLower;
     error.v1ReportingDelayMeanAbsoluteErrorLowerMs = sumPairedDeltas(reportingErrorLower) / receipts.length;
     error.v1ReportingDelayAbsoluteErrorP95LowerMs = absoluteErrorP95LowerMs;
+    error.v1ErrorP95LowerLeaveOneOut = leaveOneOutErrorP95(
+      receipts, reportingErrorLower, sortedErrorFloors, absoluteErrorP95LowerMs
+    );
     error.v1FailureDelayAbsoluteErrorP95 = v1FailureDelayAbsoluteErrorP95;
     error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
@@ -1414,6 +1436,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         largestV1ReportingDelayErrorLower: error.largestV1ReportingDelayErrorLower,
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
         v1ReportingDelayAbsoluteErrorP95LowerMs: error.v1ReportingDelayAbsoluteErrorP95LowerMs,
+        v1ErrorP95LowerLeaveOneOut: error.v1ErrorP95LowerLeaveOneOut,
         v1FailureDelayAbsoluteErrorP95: error.v1FailureDelayAbsoluteErrorP95,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,

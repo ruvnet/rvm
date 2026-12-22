@@ -3197,3 +3197,31 @@ test("the cheapest feasible swaps can occur after the most expensive one", () =>
   assert.deepEqual(read().beneficialSwapCountBounds, {lower: 0, upper: 1});
   assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 2, upper: 3});
 });
+
+test("a single omitted audit can move the p95 error floor in either direction", () => {
+  const rows = Array.from({length: 21}, (_, i) => {
+    const row = receipt("archive", false, true);
+    row.id = "audit-" + (i + 1);
+    // First failure sets the reporting delay. Missing boot prevents full replay.
+    row.evidence.archive.elapsedMs = 24 + i;
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  function check(receipts, expected) {
+    const snapshot = {schema: 1, receipts};
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      assert.equal(error.v1ReportingDelayAbsoluteErrorP95Ms, undefined);
+      assert.deepEqual(error.v1ErrorP95LowerLeaveOneOut, expected);
+      return true;
+    });
+  }
+  check(rows, {remainingCases: 20, rank: 19, minimumMs: 18, maximumMs: 19,
+    changedByOmitting: ["audit-20", "audit-21"]});
+  // At 20 cases p95 is second highest. At 19 it is the maximum.
+  check(rows.slice(0, 20), {remainingCases: 19, rank: 19, minimumMs: 18, maximumMs: 19,
+    changedByOmitting: rows.slice(0, 19).map(row => row.id)});
+  rows[19].evidence.archive.elapsedMs = rows[18].evidence.archive.elapsedMs;
+  check(rows, {remainingCases: 20, rank: 19, minimumMs: 18, maximumMs: 18, changedByOmitting: []});
+  check(rows.slice(0, 1), null);
+});
