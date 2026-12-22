@@ -323,14 +323,13 @@ function appendMinimumWork(terms, evidence) {
 
 // A backwards clock makes the timeline unreliable for replay. Compare known
 // completions in ledger order, allowing ties at the recorded resolution.
-function recordLedgerLimits(receipts, generationById, ledgerLimits) {
+function recordLedgerLimits(receipts, ledgerLimits) {
   const startDelays = new Map();
   let previous, anchor;
   // Keep elapsed terms separate from epoch milliseconds. Rounding each
   // completion independently would give each audit another millisecond.
   const work = [];
   for (const {id, verifiedAt, evidence} of receipts) {
-    if (!generationById.has(id)) continue;
     const start = Number(id.slice(6)) * 21600000;
     if (!anchor || sumPairedDeltas([...work, anchor.time - start]) <= 0) {
       anchor = {id, time: start};
@@ -365,7 +364,6 @@ function recordLedgerLimits(receipts, generationById, ledgerLimits) {
   const laterWork = [];
   for (let index = receipts.length - 1; index >= 0; index--) {
     const {id, verifiedAt, evidence} = receipts[index];
-    if (!generationById.has(id)) continue;
     if (verifiedAt !== undefined) {
       const time = Date.parse(verifiedAt);
       if (deadline === undefined || sumPairedDeltas([time - deadline, ...laterWork]) <= 0) {
@@ -719,7 +717,7 @@ function replayReceipts(receipts, previousSlot = -1,
     validated.push({receipt, complete, archiveLower, bootLower, reviewTerms, slotElapsedMs});
   }
   // Pooled windows already include constraints from outside the scoring range.
-  if (generationById) recordLedgerLimits(receipts, generationById, ledgerLimits);
+  if (generationById) recordLedgerLimits(receipts, ledgerLimits);
   for (const row of validated) {
     const {receipt, complete, archiveLower, bootLower, reviewTerms} = row;
     const e = receipt.evidence;
@@ -1118,9 +1116,15 @@ export function validatePooledHistory(receipts, generationById, ledgerLimits = n
     if (generation < minimumGeneration) throw Error("Conflicting checkpoint generation order");
     minimumGeneration = generation + 1;
   }
-  // Include work from partial rows whose ledger position the pool proves.
-  // Keep inferred generations out of the original checkpoint claims.
-  recordLedgerLimits(receipts, knownGenerations, ledgerLimits);
+  // Every receipt between known generations consumes a commit, even when
+  // gaps allow several generation numbers. Charge its work in slot order
+  // without assigning it a generation or constraining unanchored samples.
+  const anchored = row => knownGenerations.has(row.id);
+  const first = receipts.findIndex(anchored);
+  if (first !== -1) {
+    const last = receipts.findLastIndex(anchored);
+    recordLedgerLimits(receipts.slice(first, last + 1), ledgerLimits);
+  }
   validateDeliveryHistory(receipts, false, knownGenerations);
 }
 

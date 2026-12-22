@@ -3225,3 +3225,44 @@ test("a single omitted audit can move the p95 error floor in either direction", 
   check(rows, {remainingCases: 20, rank: 19, minimumMs: 18, maximumMs: 18, changedByOmitting: []});
   check(rows.slice(0, 1), null);
 });
+
+test("a receipt between ledger anchors consumes time even when its generation is ambiguous", () => {
+  const at = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const first = at(10), middle = at(12), last = at(15);
+  const start = 15 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  last.verifiedAt = new Date(start + 117).toISOString();
+  const early = {schema: 1, generation: 1, lastSlot: 10, receipts: [first]};
+  const partial = {schema: 1, receipts: [middle]};
+  const late = {schema: 1, generation: 67, lastSlot: 78,
+    receipts: [last, ...Array.from({length: 63}, (_, i) => at(16 + i))]};
+  // Generation 4 follows two intervening commits. Slot 12 could be
+  // generation 2 or 3. Either way it must finish before slot 15's work.
+  const history = [late, partial, early, partial];
+  const conflict = error => {
+    assert.deepEqual(error.timingInterval,
+      {reason: "sequential-overlap", previousReceiptId: first.id, receiptId: last.id});
+    return true;
+  };
+  assert.throws(() => replayHistory(history), conflict);
+  assert.throws(() => receiptWindowCoverage(history, 12, 12), conflict);
+  assert.throws(() => replayWindow(history, 15, 15), conflict);
+  // Without a later anchor a nonconsecutive research row can overlap.
+  assert.equal(replayHistory([early, partial, {schema: 1, receipts: [last]}]).cases, 3);
+  last.verifiedAt = new Date(start + 118).toISOString();
+  const replayed = replayHistory(history);
+  assert.equal(replayed.observedDelayMs, 66 * 59);
+  assert.equal(replayed.v1ModeledDelayMs, 66 * 29);
+  for (const slot of [11, 13]) {
+    assert.deepEqual(receiptWindowCoverage(history, slot, slot).missingCommittedCountBounds,
+      {lower: 0, upper: 1});
+  }
+  // The last audit still reserves 59 ms outside the selected window.
+  delete middle.evidence.archive.elapsedMs;
+  assert.throws(() => replayWindow(history, 12, 12), error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.equal(error.retainedReportingDelayLowerMs, 45.75);
+    assert.equal(error.retainedReportingDelayUpperMs, 60);
+    return true;
+  });
+});
