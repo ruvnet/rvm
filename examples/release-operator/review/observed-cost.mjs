@@ -1004,7 +1004,9 @@ export function validatePooledHistory(receipts, generationById) {
     if (generation < minimumGeneration) throw Error("Conflicting checkpoint generation order");
     minimumGeneration = generation + 1;
   }
-  validateCompletionOrder(receipts, generationById);
+  // Include work from partial rows whose ledger position the pool proves.
+  // Keep inferred generations out of the original checkpoint claims.
+  validateCompletionOrder(receipts, knownGenerations);
   validateDeliveryHistory(receipts, false, knownGenerations);
 }
 

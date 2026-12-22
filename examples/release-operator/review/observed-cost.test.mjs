@@ -2901,3 +2901,35 @@ test("successive ledger audits must fit their sequential work between completion
   rows[2].verifiedAt = new Date(end + 4).toISOString();
   assert.throws(() => replay(checkpoint), /paired check durations/);
 });
+
+test("pooled timing validation includes a partial receipt with a proven generation", () => {
+  const at = slot => ({...receipt("archive", true, true), id: "audit-" + slot});
+  const first = at(10), middle = at(12), last = at(15);
+  const start = 15 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  last.verifiedAt = new Date(start + 117).toISOString();
+  // The retained suffix starts at generation 3. The partial row must be
+  // generation 2 even though neither of its neighboring slots was recorded.
+  const early = {schema: 1, generation: 1, lastSlot: 10, receipts: [first]};
+  const partial = {schema: 1, receipts: [middle]};
+  const late = {schema: 1, generation: 66, lastSlot: 78,
+    receipts: [last, ...Array.from({length: 63}, (_, i) => at(16 + i))]};
+  const history = [late, partial, early, partial];
+  const conflict = error => {
+    assert.deepEqual(error.timingInterval, {
+      reason: "sequential-overlap", previousReceiptId: first.id, receiptId: last.id
+    });
+    return true;
+  };
+  // Two 59 ms pairs cannot fit strictly before the 118 ms boundary.
+  assert.equal(replayHistory([late, early]).cases, 65);
+  assert.throws(() => replayHistory(history), conflict);
+  assert.throws(() => replayWindow(history, 15, 15), conflict);
+  assert.throws(() => receiptWindowCoverage(history, 15, 15), conflict);
+  // One more millisecond permits both pairs. Overlap never counts the row twice.
+  last.verifiedAt = new Date(start + 118).toISOString();
+  const score = replayHistory(history);
+  assert.equal(score.cases, 66);
+  assert.equal(score.observedDelayMs, 66 * 59);
+  assert.equal(score.v1ModeledDelayMs, 66 * 29);
+});
