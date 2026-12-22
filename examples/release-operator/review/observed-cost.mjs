@@ -734,10 +734,24 @@ function replayReceipts(receipts, previousSlot = -1,
     const ranked = key => reportingIntervals.map(row => row[key]).sort((a, b) => a - b);
     const upperBounds = ranked("reportingUpper");
     const upperMs = upperBounds[rank - 1];
+    const lowerMs = ranked("reportingLower")[rank - 1];
     error.retainedReportingDelayP95 = {
-      cases: receipts.length, rank, lowerMs: ranked("reportingLower")[rank - 1],
+      cases: receipts.length, rank, lowerMs,
       upperMs, v1ModeledMs: ranked("modeledDelay")[rank - 1]
     };
+    // For a candidate bound, at least rank floors must fit below or at it.
+    // With k recoveries, rank - k current upper bounds must also fit. These
+    // conditions suffice: fill the remaining places from eligible floors.
+    // Report only improvements, assuming recovered times equal their floors.
+    error.p95UpperRecoveryByBudget = [];
+    let previousBest = upperMs;
+    for (let receiptsNeeded = 1; receiptsNeeded <= rank && previousBest > lowerMs; receiptsNeeded++) {
+      const bestUpperMs = Math.max(lowerMs, upperBounds[rank - receiptsNeeded - 1] ?? 0);
+      if (bestUpperMs < previousBest) {
+        error.p95UpperRecoveryByBudget.push({receiptsNeeded, bestUpperMs});
+        previousBest = bestUpperMs;
+      }
+    }
     // Recovering one receipt can move the rank down by at most one place.
     // Its own floor also limits that improvement. Keep all other bounds fixed.
     const previousUpper = upperBounds[rank - 2] ?? 0;
@@ -1159,6 +1173,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         widestReportingDelayInterval: error.widestReportingDelayInterval,
         retainedReportingDelayP95: error.retainedReportingDelayP95,
         p95UpperRecovery: error.p95UpperRecovery,
+        p95UpperRecoveryByBudget: error.p95UpperRecoveryByBudget,
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,

@@ -2605,3 +2605,47 @@ test("one recovered reporting time can lower p95 only across a rank boundary", (
   delete slow.evidence.archive.elapsedMs;
   check([{id: "audit-20", missing: ["archive", "boot"], bestUpperMs: 19.5}]);
 });
+
+test("p95 recovery budgets match exhaustive subsets even when single recoveries tie", () => {
+  // Six uncertain reporting times and 14 exact 10 ms receipts. Three deadlines
+  // tie at the top. One recovered time cannot change rank 19, but two can.
+  const intervals = [[80, 100], [15, 100], [20, 100], [40, 75], [35, 60], [25, 50]];
+  const rows = Array.from({length: 20}, (_, i) => {
+    const slot = i + 1;
+    const row = {...receipt("archive", true, true), id: "audit-" + slot};
+    if (i < intervals.length) {
+      const [lower, upper] = intervals[i];
+      row.evidence.archive.elapsedMs = lower;
+      delete row.evidence.boot.elapsedMs;
+      row.verifiedAt = new Date(slot * 21600000 + upper - 1).toISOString();
+    } else {
+      row.evidence.archive.elapsedMs = 4;
+      row.evidence.boot.elapsedMs = 6;
+    }
+    return row;
+  });
+  const best = Array(intervals.length + 1).fill(Infinity);
+  for (let mask = 0; mask < 2 ** intervals.length; mask++) {
+    let recovered = 0;
+    const bounds = intervals.map(([lower, upper], i) => {
+      if (!(mask & (1 << i))) return upper;
+      recovered++;
+      return lower;
+    });
+    const rank19 = [...bounds, ...Array(14).fill(10)].sort((a, b) => a - b)[18];
+    best[recovered] = Math.min(best[recovered], rank19);
+  }
+  assert.deepEqual(best, [100, 100, 75, 60, 50, 40, 40]);
+  const snapshot = {schema: 1, receipts: rows};
+  assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+    assert.deepEqual(error.p95UpperRecovery, []);
+    assert.equal(error.observedDelayMs, undefined);
+    assert.deepEqual(error.p95UpperRecoveryByBudget, [
+      {receiptsNeeded: 2, bestUpperMs: 75},
+      {receiptsNeeded: 3, bestUpperMs: 60},
+      {receiptsNeeded: 4, bestUpperMs: 50},
+      {receiptsNeeded: 5, bestUpperMs: 40}
+    ]);
+    return true;
+  });
+});
