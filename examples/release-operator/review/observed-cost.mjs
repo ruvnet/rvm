@@ -731,11 +731,26 @@ function replayReceipts(receipts, previousSlot = -1,
     // because different audits can determine the two bounds. Use the same
     // retained sample for v1, even when only one diagnostic was timed.
     const rank = Math.ceil(95 * receipts.length / 100);
-    const p95 = key => reportingIntervals.map(row => row[key]).sort((a, b) => a - b)[rank - 1];
+    const ranked = key => reportingIntervals.map(row => row[key]).sort((a, b) => a - b);
+    const upperBounds = ranked("reportingUpper");
+    const upperMs = upperBounds[rank - 1];
     error.retainedReportingDelayP95 = {
-      cases: receipts.length, rank, lowerMs: p95("reportingLower"),
-      upperMs: p95("reportingUpper"), v1ModeledMs: p95("modeledDelay")
+      cases: receipts.length, rank, lowerMs: ranked("reportingLower")[rank - 1],
+      upperMs, v1ModeledMs: ranked("modeledDelay")[rank - 1]
     };
+    // Recovering one receipt can move the rank down by at most one place.
+    // Its own floor also limits that improvement. Keep all other bounds fixed.
+    const previousUpper = upperBounds[rank - 2] ?? 0;
+    error.p95UpperRecovery = [];
+    for (const [index, {reportingLower, reportingUpper}] of reportingIntervals.entries()) {
+      const bestUpperMs = Math.max(previousUpper, reportingLower);
+      if (reportingUpper < upperMs || bestUpperMs >= upperMs) continue;
+      const {id, evidence} = receipts[index];
+      const [first] = evidence.order;
+      const contributing = evidence[first].ok ? evidence.order : [first];
+      const missing = contributing.filter(check => evidence[check].elapsedMs === undefined);
+      error.p95UpperRecovery.push({id, missing, bestUpperMs});
+    }
     // Compare each full measurement with v1 on exactly the same receipts.
     // Different diagnostics can have different samples when pairs are incomplete.
     error.measuredDiagnosticCosts = {};
@@ -1143,6 +1158,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         widestRegressionInterval: error.widestRegressionInterval,
         widestReportingDelayInterval: error.widestReportingDelayInterval,
         retainedReportingDelayP95: error.retainedReportingDelayP95,
+        p95UpperRecovery: error.p95UpperRecovery,
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,

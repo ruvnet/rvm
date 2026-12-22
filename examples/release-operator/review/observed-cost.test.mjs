@@ -2567,3 +2567,41 @@ test("retained reporting p95 ranks all receipts and stops at the first failure",
   slow.verifiedAt = new Date(20 * 21600000 + 200).toISOString();
   check(154.5, 201);
 });
+
+test("one recovered reporting time can lower p95 only across a rank boundary", () => {
+  const rows = Array.from({length: 20}, (_, i) => {
+    const row = {...receipt("archive", true, true), id: "audit-" + (i + 1)};
+    row.evidence.archive.elapsedMs = 4;
+    row.evidence.boot.elapsedMs = 6;
+    return row;
+  });
+  const failed = rows[18], slow = rows[19];
+  failed.evidence.archive = {ok: false};
+  failed.evidence.boot = {ok: true, bootMs: 10};
+  failed.verifiedAt = new Date(19 * 21600000 + 109).toISOString();
+  slow.evidence.boot = {ok: true, bootMs: 110};
+  slow.verifiedAt = new Date(20 * 21600000 + 199).toISOString();
+  const check = expected => {
+    const snapshot = {schema: 1, receipts: rows};
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      assert.deepEqual(error.p95UpperRecovery, expected);
+      return true;
+    });
+  };
+  // Audit 20 cannot drop below 113.5 ms. Audit 19 reports at the first failure.
+  const archive = {id: "audit-19", missing: ["archive"], bestUpperMs: 10};
+  check([archive]);
+  slow.evidence.boot.bootMs = 20;
+  check([archive, {id: "audit-20", missing: ["boot"], bestUpperMs: 23.5}]);
+  // A tie just below rank 19 keeps the upper bound fixed after any single recovery.
+  rows[17].evidence.archive.elapsedMs = 94.5;
+  check([]);
+  rows[17].evidence.archive.elapsedMs = 4;
+  failed.evidence.archive.elapsedMs = 7;
+  check([]);
+  // With one receipt the nearest rank is one and both missing checks contribute.
+  rows.splice(0, 19);
+  delete slow.evidence.archive.elapsedMs;
+  check([{id: "audit-20", missing: ["archive", "boot"], bestUpperMs: 19.5}]);
+});
