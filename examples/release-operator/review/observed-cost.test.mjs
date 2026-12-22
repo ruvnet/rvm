@@ -2988,3 +2988,30 @@ test("failure p95 requires all failure reporting times, even when pairs are inco
   delete second.evidence.boot.elapsedMs;
   assert.throws(() => replay(snapshot), check(null));
 });
+
+test("a late ledger completion can rule out a tie on the next joint failure", () => {
+  const prior = receipt("archive", true, true);
+  const joint = {...receipt("boot", false, false), id: "audit-2"};
+  const start = 2 * 21600000 + 100;
+  prior.verifiedAt = new Date(start).toISOString();
+  joint.verifiedAt = new Date(start + 19).toISOString();
+  joint.evidence.boot.elapsedMs = 10;
+  delete joint.evidence.archive.elapsedMs;
+  const anchor = {schema: 1, generation: 1, lastSlot: 1, receipts: [prior]};
+  const partial = {schema: 1, receipts: [joint]};
+  const read = () => receiptWindowCoverage([partial, anchor, partial], 2, 2);
+  // The earlier completion lies outside the requested window. Less than
+  // 20 ms remains for the two probes, so archive must be faster than boot.
+  assert.deepEqual(read().recordedJointFailureV1Reversals, {lower: 1, upper: 1, unresolvedSlots: []});
+  assert.deepEqual(read().committedBeneficialSwapCountBounds, {lower: 1, upper: 1});
+  assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 0, upper: 0});
+  assert.throws(() => replayWindow([anchor, partial], 2, 2), /paired check durations/);
+  joint.evidence.order.reverse();
+  assert.deepEqual(read().committedHarmfulSwapCountBounds, {lower: 1, upper: 1});
+  const unresolved = {lower: 0, upper: 1, unresolvedSlots: [2]};
+  joint.verifiedAt = new Date(start + 20).toISOString();
+  assert.deepEqual(read().recordedJointFailureV1Reversals, unresolved);
+  joint.verifiedAt = new Date(start + 19).toISOString();
+  delete anchor.generation;
+  assert.deepEqual(read().recordedJointFailureV1Reversals, unresolved);
+});

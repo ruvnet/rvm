@@ -317,7 +317,7 @@ export function validateDeliveryHistory(receipts, singleRetainedHistory = false,
 // Unanchored research samples can overlap, so slot order alone is insufficient.
 // A backwards clock makes the timeline unreliable for replay. Compare known
 // completions in ledger order, allowing ties at the recorded resolution.
-function validateCompletionOrder(receipts, generationById) {
+function validateCompletionOrder(receipts, generationById, jointStartDelays) {
   if (!generationById?.size) return;
   let previous, anchor;
   // Keep elapsed terms separate from epoch milliseconds. Rounding each
@@ -329,6 +329,10 @@ function validateCompletionOrder(receipts, generationById) {
     if (!anchor || sumPairedDeltas([...work, anchor.time - start]) <= 0) {
       anchor = {id, time: start};
       work.length = 0;
+    } else if (jointStartDelays && verifiedAt !== undefined && !evidence.archive.ok && !evidence.boot.ok) {
+      // Preserve the terms of the earliest start relative to this slot.
+      // The current review and both probes still need to fit after it.
+      jointStartDelays.set(id, [anchor.time - start, ...work]);
     }
     if (evidence.review?.version === 1)
       for (const step of evidence.review.steps) work.push(step.latencyMs);
@@ -955,7 +959,7 @@ export function recordSnapshotGenerations(snapshot, generationById) {
   }
 }
 
-function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map()) {
+function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map(), jointStartDelays) {
   if (!Number.isSafeInteger(trainingCases) || trainingCases < 0 || trainingCases > 360)
     throw Error("Invalid training case count");
   if (typeof snapshots === "string") throw Error("Expected a collection of audit snapshots");
@@ -972,11 +976,11 @@ function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map()
     }
   }
   const receipts = [...byId.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
-  validatePooledHistory(receipts, generationById);
+  validatePooledHistory(receipts, generationById, jointStartDelays);
   return receipts;
 }
 
-export function validatePooledHistory(receipts, generationById) {
+export function validatePooledHistory(receipts, generationById, jointStartDelays) {
   // Every unique receipt consumes one generation, including receipts from partial snapshots.
   let minimumGeneration = 1;
   let previousSlotOffset;
@@ -1016,7 +1020,7 @@ export function validatePooledHistory(receipts, generationById) {
   }
   // Include work from partial rows whose ledger position the pool proves.
   // Keep inferred generations out of the original checkpoint claims.
-  validateCompletionOrder(receipts, knownGenerations);
+  validateCompletionOrder(receipts, knownGenerations, jointStartDelays);
   validateDeliveryHistory(receipts, false, knownGenerations);
 }
 
@@ -1038,13 +1042,14 @@ export function parseWindowSlots(first, last) {
 export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
   validateWindow(firstSlot, lastSlot);
   const generations = new Map();
-  const receipts = uniqueReceipts(snapshots, 0, generations);
-  return coverageForReceipts(receipts, firstSlot, lastSlot, generations);
+  const jointStartDelays = new Map();
+  const receipts = uniqueReceipts(snapshots, 0, generations, jointStartDelays);
+  return coverageForReceipts(receipts, firstSlot, lastSlot, generations, jointStartDelays);
 }
 
 // With fixed durations, switching to the second check first can only save
 // time if it failed. When both failed, it must finish strictly sooner.
-function swapBenefit(row, slot, first, second) {
+function swapBenefit(row, slot, first, second, startDelay = []) {
   const {evidence} = row;
   if (evidence[second].ok) return {guaranteed: false, possible: false};
   const firstLower = first === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
@@ -1058,14 +1063,14 @@ function swapBenefit(row, slot, first, second) {
     // before the exclusive end of the recorded completion millisecond.
     const end = Date.parse(row.verifiedAt) - slot * 21600000 + 1;
     const review = evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [];
-    const tieFits = duration => sumPairedDeltas([duration, duration, ...review, -end]) < 0;
+    const tieFits = duration => sumPairedDeltas([...startDelay, duration, duration, ...review, -end]) < 0;
     guaranteed ||= !tieFits(firstLower);
     possible &&= tieFits(secondLower);
   }
   return {guaranteed, possible};
 }
 
-function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
+function coverageForReceipts(receipts, firstSlot, lastSlot, generations, jointStartDelays) {
   const bySlot = new Map(receipts.map(row => [Number(row.id.slice(6)), row]));
   const slotsWithoutCommittedReceipt = [];
   const missingCommittedSlots = [];
@@ -1111,7 +1116,8 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
     }
     const evidence = row.evidence;
     const [first, second] = evidence.order;
-    const benefit = swapBenefit(row, slot, first, second);
+    const startDelay = jointStartDelays?.get(row.id);
+    const benefit = swapBenefit(row, slot, first, second, startDelay);
     if (benefit.guaranteed) beneficialSwapCountBounds.lower++;
     if (benefit.possible) beneficialSwapCountBounds.upper++;
     if (benefit.possible && !benefit.guaranteed)
@@ -1119,7 +1125,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations) {
 
     // A strict loss is a strict benefit in the reverse comparison. Ties
     // count in neither direction, so subtracting wins would overstate harm.
-    const harm = swapBenefit(row, slot, second, first);
+    const harm = swapBenefit(row, slot, second, first, startDelay);
     if (harm.guaranteed) committedHarmfulSwapCountBounds.lower++;
     if (harm.possible) committedHarmfulSwapCountBounds.upper++;
     const group = byFirstCheck[first];
