@@ -730,6 +730,10 @@ function replayReceipts(receipts, previousSlot = -1,
   const ranked = key => reportingIntervals.map(row => row[key]).sort((a, b) => a - b);
   const v1ModeledMs = ranked("modeledDelay")[rank - 1];
   const lowerMs = ranked("reportingLower")[rank - 1];
+  // Compare each receipt with its own v1 prediction before ranking. Matching
+  // marginal percentiles can conceal offsetting errors on different receipts.
+  // Ranking the individual lower bounds is conservative until all pairs exist.
+  const absoluteErrorP95LowerMs = reportingErrorLower.toSorted((a, b) => a - b)[rank - 1];
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
@@ -795,6 +799,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
     error.largestV1ReportingDelayErrorLower = largestErrorLower;
     error.v1ReportingDelayMeanAbsoluteErrorLowerMs = sumPairedDeltas(reportingErrorLower) / receipts.length;
+    error.v1ReportingDelayAbsoluteErrorP95LowerMs = absoluteErrorP95LowerMs;
     error.v1ArchiveMeanAbsoluteErrorLowerMs = sumPairedDeltas(archiveErrorLower) / receipts.length;
     error.v1BootMeanAbsoluteErrorLowerMs = sumPairedDeltas(bootErrorLower) / receipts.length;
     const count = startup.length;
@@ -862,6 +867,7 @@ function replayReceipts(receipts, previousSlot = -1,
   return {model:"observed-cost-replay-v1", cases:receipts.length,
     // With both full durations present every lower endpoint is exact.
     reportingDelayP95: {rank, observedMs: lowerMs, v1ModeledMs},
+    v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,
     observedDelayMs, v1ModeledDelayMs, ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
@@ -1191,6 +1197,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
         largestV1ReportingDelayErrorLower: error.largestV1ReportingDelayErrorLower,
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
+        v1ReportingDelayAbsoluteErrorP95LowerMs: error.v1ReportingDelayAbsoluteErrorP95LowerMs,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         measuredDiagnosticCosts: error.measuredDiagnosticCosts,

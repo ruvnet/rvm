@@ -372,6 +372,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
         largestV1ReportingDelayErrorLower: error.largestV1ReportingDelayErrorLower,
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
+        v1ReportingDelayAbsoluteErrorP95LowerMs: error.v1ReportingDelayAbsoluteErrorP95LowerMs,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         measuredDiagnosticCosts: error.measuredDiagnosticCosts,

@@ -108,6 +108,7 @@ test("a rolling history can span the full 90 day trial", () => {
   assert.deepEqual(replayHistory(history), {
     model: "observed-cost-replay-v1", cases: 360,
     reportingDelayP95: {rank: 342, observedMs: 13.25, v1ModeledMs: 24},
+    v1ReportingDelayAbsoluteErrorP95Ms: 10.75,
     observedDelayMs: 360 * 13.25, v1ModeledDelayMs: 360 * 24
   });
   assert.throws(() => replayHistory([...history, snapshot(rows.slice(360))]), /360/);
@@ -183,6 +184,7 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     const model = first==="archive" && !a ? 24 : first==="boot" && !b ? 5 : 29;
     assert.deepEqual(run(row), {
       model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
+      v1ReportingDelayAbsoluteErrorP95Ms: Math.abs(observed - model),
       reportingDelayP95: {rank: 1, observedMs: observed, v1ModeledMs: model}
     });
   }
@@ -2681,4 +2683,35 @@ test("complete reporting p95 ranks observed and v1 delays independently on uniqu
   assert.deepEqual(score.reportingDelayP95, {rank: 19, observedMs: 12, v1ModeledMs: 24});
   assert.deepEqual(replayWindow(history, 19, 20).reportingDelayP95,
     {rank: 2, observedMs: 32, v1ModeledMs: 29});
+});
+
+test("matching totals and p95 can hide large paired reporting errors", () => {
+  // Eighteen exact samples plus two swapped first failure durations.
+  // Both distributions are identical, but two of twenty errors are 19 ms.
+  const rows = Array.from({length: 20}, (_, i) => {
+    const row = i === 19 ? receipt("boot", true, false) : receipt("archive", i < 18, true);
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = i === 18 ? 5 : 24;
+    row.evidence.boot.elapsedMs = i === 19 ? 24 : 5;
+    return row;
+  });
+  const history = [rows.slice(0, 19), rows.slice(17)].map(receipts => ({schema: 1, receipts}));
+  const score = replayHistory(history);
+  assert.equal(score.observedDelayMs, score.v1ModeledDelayMs);
+  assert.deepEqual(score.reportingDelayP95, {rank: 19, observedMs: 29, v1ModeledMs: 29});
+  assert.equal(score.v1ReportingDelayAbsoluteErrorP95Ms, 19);
+  assert.equal(replayWindow(history, 1, 18).v1ReportingDelayAbsoluteErrorP95Ms, 0);
+
+  const checkBound = expected => assert.throws(() => replayHistory(history), error => {
+    assert.equal(error.v1ReportingDelayAbsoluteErrorP95LowerMs, expected);
+    assert.equal(error.v1ReportingDelayAbsoluteErrorP95Ms, undefined);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  // A missing check after the first failure leaves its reporting error known.
+  delete rows[19].evidence.archive.elapsedMs;
+  checkBound(19);
+  // With the failing check also missing, only one large error is certain.
+  delete rows[19].evidence.boot.elapsedMs;
+  checkBound(0);
 });

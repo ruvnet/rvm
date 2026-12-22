@@ -515,6 +515,7 @@ test("window command counts complementary timing files without scoring untimed a
   assert.deepEqual(JSON.parse(scored.stdout), {
     firstSlot: 2, lastSlot: 2, model: "observed-cost-replay-v1",
     reportingDelayP95: {rank: 1, observedMs: 5, v1ModeledMs: 24},
+    v1ReportingDelayAbsoluteErrorP95Ms: 19,
     cases: 1, observedDelayMs: 5, v1ModeledDelayMs: 24, sources
   });
   const incomplete = run("--score-window", "1", "2");
