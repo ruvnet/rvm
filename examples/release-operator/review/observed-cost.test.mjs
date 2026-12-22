@@ -3089,3 +3089,57 @@ test("a later ledger completion reserves its own work before bounding an untimed
   assert.deepEqual(receiptWindowCoverage(pool, 2, 2).recordedJointFailureV1Reversals,
     {lower: 1, upper: 1, unresolvedSlots: []});
 });
+
+test("two missing durations cannot each consume the same ledger interval", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [first, a, b, last] = receipts;
+  const start = 4 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  last.verifiedAt = new Date(start + 84).toISOString();
+  // The last audit uses 59 of the available 85 ms. Both failures cost
+  // another 20 ms, leaving under 6 ms total for the two unknown archives.
+  for (const row of [a, b]) {
+    delete row.evidence.archive.elapsedMs;
+    row.evidence.boot = {ok: false, elapsedMs: 10};
+  }
+  const checkpoint = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  const check = otherMs => error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.equal(error.retainedFixedDurationSavingsUpperMs, 6);
+    assert.equal(error.incompleteFixedDurationSavingsUpperMs, 6);
+    assert.equal(error.retainedReportingDelayUpperMs, otherMs + 26);
+    assert.equal(error.retainedFixedDurationGainUpperFraction, 6 / (otherMs + 26));
+    assert.equal(error.fixedOrderSavingsUpperMs.bootFirst, 6);
+    return true;
+  };
+  assert.throws(() => replayWindow([checkpoint, checkpoint], 2, 3), check(0));
+  assert.throws(() => replay(checkpoint), check(118));
+  assert.throws(() => replayHistory([checkpoint]), check(118));
+
+  for (const row of [a, b]) row.evidence.archive.elapsedMs = 2.5;
+  const scored = replayWindow([checkpoint], 2, 3);
+  assert.equal(scored.observedDelayMs, 25);
+  assert.equal(scored.v1ModeledDelayMs, 58);
+});
+
+test("separate completion intervals keep independent budgets for the cost of swapping", () => {
+  const receipts = [1, 2, 3, 4, 5, 6, 7].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const start = 7 * 21600000 + 100;
+  // The first interval permits under 6 ms of additional work, the next
+  // under 8 ms. Both recorded orders already report at the first failure.
+  for (const [index, offset] of [[0, 0], [3, 84], [6, 170]])
+    receipts[index].verifiedAt = new Date(start + offset).toISOString();
+  for (const index of [1, 2, 4, 5]) {
+    const e = receipts[index].evidence;
+    e.archive = {ok: false, elapsedMs: 10};
+    delete e.boot.elapsedMs;
+  }
+  const checkpoint = {schema: 1, generation: 7, lastSlot: 7, receipts};
+  assert.throws(() => replayWindow([checkpoint], 2, 6), error => {
+    assert.equal(error.fixedOrderSavingsLowerMs.bootFirst, -14);
+    assert.equal(error.fixedOrderSavingsUpperMs.bootFirst, 0);
+    assert.equal(error.retainedReportingDelayUpperMs, 99);
+    assert.equal(error.retainedFixedDurationSavingsUpperMs, 0);
+    return true;
+  });
+});

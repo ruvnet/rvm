@@ -335,11 +335,8 @@ function recordLedgerLimits(receipts, generationById, ledgerLimits) {
     if (!anchor || sumPairedDeltas([...work, anchor.time - start]) <= 0) {
       anchor = {id, time: start};
       work.length = 0;
-    } else {
-      // Preserve the terms of the earliest start relative to this slot.
-      // The current review and both probes still need to fit after it.
-      startDelays.set(id, [anchor.time - start, ...work]);
     }
+    startDelays.set(id, {anchor, earlier: [...work]});
     appendMinimumWork(work, evidence);
     if (verifiedAt === undefined) continue;
     const time = Date.parse(verifiedAt);
@@ -364,7 +361,7 @@ function recordLedgerLimits(receipts, generationById, ledgerLimits) {
 
   // Walk back from the tightest known completion. Its exclusive millisecond
   // endpoint applies once to the whole sequence, including untimestamped rows.
-  let deadline;
+  let deadline, budget;
   const laterWork = [];
   for (let index = receipts.length - 1; index >= 0; index--) {
     const {id, verifiedAt, evidence} = receipts[index];
@@ -373,17 +370,28 @@ function recordLedgerLimits(receipts, generationById, ledgerLimits) {
       const time = Date.parse(verifiedAt);
       if (deadline === undefined || sumPairedDeltas([time - deadline, ...laterWork]) <= 0) {
         deadline = time;
+        budget = undefined;
         laterWork.length = 0;
       }
     }
     if (deadline === undefined) continue;
-    if (laterWork.length || startDelays.has(id)) {
-      ledgerLimits.set(id, {
-        elapsedMs: deadline - Number(id.slice(6)) * 21600000,
-        reserved: [...(startDelays.get(id) ?? []), ...laterWork]
-      });
+    const {anchor: startAnchor, earlier} = startDelays.get(id);
+    const start = Number(id.slice(6)) * 21600000;
+    if (!earlier.length && !laterWork.length && startAnchor.time === start) {
+      // An isolated receipt already has its own slot limit.
+      appendMinimumWork(laterWork, evidence);
+      continue;
     }
+    const reserved = [startAnchor.time - start, ...earlier, ...laterWork];
     appendMinimumWork(laterWork, evidence);
+    // Between the same start anchor and deadline every probe draws from
+    // one pool, including work outside the selected scoring window.
+    if (budget?.anchor !== startAnchor) {
+      const minimum = [...earlier, ...laterWork];
+      const slack = sumPairedDeltas([deadline + 1 - startAnchor.time, ...minimum.map(ms => -ms)]);
+      budget = {anchor: startAnchor, slack: Math.max(0, slack)};
+    }
+    ledgerLimits.set(id, {elapsedMs: deadline - start, reserved, budget});
   }
 }
 
@@ -450,6 +458,34 @@ function guestStartupChanges(receipts, generations) {
   return result;
 }
 
+// Each extra millisecond can increase a delay or saving by at most one
+// millisecond. Cap each aggregate separately, keeping tighter per-row limits.
+// For a negative contribution we bound its magnitude before negating it.
+function sharedTimeBounds() {
+  const groups = new Map();
+  function add(budget, output, upper, base, sign = 1) {
+    if (!budget) {
+      for (const ms of upper) output.push(sign * ms);
+      return;
+    }
+    if (!groups.has(budget)) groups.set(budget, new Map());
+    const metrics = groups.get(budget);
+    if (!metrics.has(output)) metrics.set(output, {upper: [], cap: [budget.slack], sign});
+    const metric = metrics.get(output);
+    metric.upper.push(...upper);
+    metric.cap.push(...base);
+  }
+  function flush() {
+    for (const metrics of groups.values()) {
+      for (const [output, {upper, cap, sign}] of metrics) {
+        const useCap = sumPairedDeltas([...upper, ...cap.map(ms => -ms)]) > 0;
+        for (const ms of useCap ? cap : upper) output.push(sign * ms);
+      }
+    }
+  }
+  return {add, flush};
+}
+
 function replayReceipts(receipts, previousSlot = -1,
     {singleRetainedHistory = false, generationById, startupGenerations = generationById, ledgerLimits = new Map()} = {}) {
   const validated = [];
@@ -486,6 +522,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const incompleteLowerSavings = [];
   const incompleteUpperSavings = [];
   const timedSavings = [];
+  const bounds = sharedTimeBounds();
   const lowerDeltas = {archiveFirst: [], bootFirst: []};
   const upperDeltas = {archiveFirst: [], bootFirst: []};
   for (const receipt of receipts) {
@@ -742,10 +779,10 @@ function replayReceipts(receipts, previousSlot = -1,
     const orderKey = second + "First";
     if (!e[second].ok) {
       lowerDeltas[orderKey].push(firstLower);
-      upperDeltas[orderKey].push(firstUpper);
+      bounds.add(limit?.budget, upperDeltas[orderKey], [firstUpper], [firstLower]);
     }
     if (!e[first].ok) {
-      lowerDeltas[orderKey].push(-nextUpper);
+      bounds.add(limit?.budget, lowerDeltas[orderKey], [nextUpper], [nextLower], -1);
       upperDeltas[orderKey].push(-nextLower);
     }
     // Even perfect ordering must incur the cheaper of the two reporting delays.
@@ -772,12 +809,9 @@ function replayReceipts(receipts, previousSlot = -1,
       // only if the first check took time. An unknown duration may be positive.
       incompleteReportingLowerTerms.push(firstLower);
       if (e[first].ok) incompleteReportingLowerTerms.push(nextLower);
-      if (reportingUpper === intervalUpper) {
-        incompleteReportingUpperTerms.push(intervalUpper);
-      } else {
-        incompleteReportingUpperTerms.push(firstUpper);
-        if (e[first].ok) incompleteReportingUpperTerms.push(nextUpper);
-      }
+      bounds.add(limit?.budget, incompleteReportingUpperTerms,
+        reportingUpper === intervalUpper ? [intervalUpper] : [firstUpper, e[first].ok ? nextUpper : 0],
+        [firstLower, e[first].ok ? nextLower : 0]);
       const reportingWidth = reportingUpper - reportingLower;
       if (reportingWidth > (widestReportingDelayInterval?.widthMs ?? 0))
         widestReportingDelayInterval = {id: receipt.id, widthMs: reportingWidth};
@@ -806,7 +840,7 @@ function replayReceipts(receipts, previousSlot = -1,
           widestSavingsInterval = {id: receipt.id, widthMs};
         incompleteLowerSavings.push(lower);
         timingPriorityIds.push(receipt.id);
-        incompleteUpperSavings.push(upper);
+        bounds.add(limit?.budget, incompleteUpperSavings, [upper], [Math.max(0, firstLower - secondLower)]);
       }
       continue;
     }
@@ -818,6 +852,7 @@ function replayReceipts(receipts, previousSlot = -1,
     reportingDurations.push(e[first].elapsedMs);
     if (e[first].ok) reportingDurations.push(e[second].elapsedMs);
   }
+  bounds.flush();
   const observedDelayMs = sumPairedDeltas(reportingDurations);
   validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
   // Rank the same receipts independently for each metric. The v1 percentile
