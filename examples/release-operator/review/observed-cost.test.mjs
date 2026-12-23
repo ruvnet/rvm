@@ -3489,3 +3489,38 @@ test("a failed first boot hides archive cost from reporting delay but not archiv
   assert.equal(result.observedDelayMs, 15);
   assert.equal(result.v1ModeledDelayMs, 15);
 });
+
+test("reporting p95 cannot spend a shared completion interval twice", () => {
+  const receipts = Array.from({length: 22}, (_, i) => {
+    const row = {...receipt("archive", true, true), id: "audit-" + (i + 1)};
+    row.evidence.archive.elapsedMs = 4;
+    row.evidence.boot.elapsedMs = 6;
+    return row;
+  });
+  const data = {schema: 1, generation: 22, lastSlot: 22, receipts};
+  const start = 22 * 21600000 + 100;
+  receipts[18].verifiedAt = new Date(start).toISOString();
+  // The two untimed boots share under 100 ms after reserving the two
+  // archives and the final 10 ms audit outside the selected window.
+  receipts[21].verifiedAt = new Date(start + 129).toISOString();
+  for (const row of receipts.slice(19, 21)) {
+    row.evidence.archive.elapsedMs = 10;
+    delete row.evidence.boot.elapsedMs;
+  }
+  const score = () => replayWindow([data, data], 2, 21);
+  const check = upperMs => error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.equal(error.retainedReportingDelayP95.rank, 19);
+    assert.equal(error.retainedReportingDelayP95.upperMs, upperMs);
+    return true;
+  };
+  assert.throws(score, check(60));
+  // Removing the earlier completion makes the two slot budgets independent.
+  delete receipts[18].verifiedAt;
+  assert.throws(score, check(21600000 + 100 + 130 - 10));
+  receipts[18].verifiedAt = new Date(start).toISOString();
+  receipts[19].evidence.boot.elapsedMs = 80;
+  assert.throws(score, check(30));
+  receipts[20].evidence.boot.elapsedMs = 19;
+  assert.deepEqual(score().reportingDelayP95, {rank: 19, observedMs: 29, v1ModeledMs: 29});
+});

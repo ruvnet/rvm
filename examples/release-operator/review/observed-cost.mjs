@@ -564,6 +564,35 @@ function leaveOneOutErrorP95(receipts, floors, sorted, fullP95) {
   return {remainingCases, rank, minimumMs, maximumMs, changedByOmitting};
 }
 
+// Bound order statistics within each shared deadline before pooling them.
+// If k delays exceed t, their sum exceeds k*t. Even the k largest floors
+// plus all slack in the group must then exceed k*t. Keep the independent
+// endpoint bound too, since known durations cannot consume extra slack.
+function sharedReportingUpper(intervals, rank) {
+  const groups = new Map();
+  const pooled = [];
+  for (const row of intervals) {
+    if (!row.budget || row.reportingLower === row.reportingUpper) {
+      pooled.push(row.reportingUpper);
+      continue;
+    }
+    if (!groups.has(row.budget)) groups.set(row.budget, []);
+    groups.get(row.budget).push(row);
+  }
+  for (const [budget, rows] of groups) {
+    const floors = rows.map(row => row.reportingLower).sort((a, b) => b - a);
+    const caps = rows.map(row => row.reportingUpper).sort((a, b) => b - a);
+    const terms = [budget.slack];
+    // Only the largest n - rank + 1 values in any group can affect this rank.
+    const count = Math.min(rows.length, intervals.length - rank + 1);
+    for (let i = 0; i < count; i++) {
+      terms.push(floors[i]);
+      pooled.push(Math.min(caps[i], sumPairedDeltas(terms) / (i + 1)));
+    }
+  }
+  return pooled.sort((a, b) => b - a)[intervals.length - rank];
+}
+
 function replayReceipts(receipts, previousSlot = -1,
     {singleRetainedHistory = false, generationById, startupGenerations = generationById, ledgerLimits = new Map()} = {}) {
   const validated = [];
@@ -848,7 +877,7 @@ function replayReceipts(receipts, previousSlot = -1,
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
     const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
     const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
-    reportingIntervals.push({reportingLower, reportingUpper, modeledDelay});
+    reportingIntervals.push({reportingLower, reportingUpper, modeledDelay, budget: limit?.budget});
     // Distance from the v1 cost to the feasible full boot duration interval.
     const measuredBootLower = e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0);
     // Compare the available time with v1 before rounding the remaining budget.
@@ -987,16 +1016,17 @@ function replayReceipts(receipts, previousSlot = -1,
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
-    // Nearest rank is monotone, so rank the two endpoints separately.
+    // Keep independent endpoints for the separate recovery scenarios.
     const upperBounds = ranked("reportingUpper");
-    const upperMs = upperBounds[rank - 1];
+    const upperMs = sharedReportingUpper(reportingIntervals, rank);
     error.retainedReportingDelayP95 = {
       cases: receipts.length, rank, lowerMs, upperMs, v1ModeledMs
     };
     // For a candidate bound, at least rank floors must fit below or at it.
     // With k recoveries, rank - k current upper bounds must also fit. These
     // conditions suffice: fill the remaining places from eligible floors.
-    // Report only improvements, assuming recovered times equal their floors.
+    // Report only improvements over the shared bound that the independent
+    // endpoints alone certify when recovered times equal their floors.
     error.p95UpperRecoveryByBudget = [];
     let previousBest = upperMs;
     for (let receiptsNeeded = 1; receiptsNeeded <= rank && previousBest > lowerMs; receiptsNeeded++) {
