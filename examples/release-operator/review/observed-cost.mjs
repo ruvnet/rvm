@@ -596,6 +596,7 @@ function replayReceipts(receipts, previousSlot = -1,
   let largestErrorLower = null;
   const underestimateGroups = new Map();
   const reportingUnderestimates = {lower: 0, upper: 0};
+  const v1ArchiveUnderestimatedCases = {lower: 0, upper: 0};
   const v1BootUnderestimatedCases = {lower: 0, upper: 0};
   const incompleteReportingLowerTerms = [];
   const incompleteReportingUpperTerms = [];
@@ -850,22 +851,27 @@ function replayReceipts(receipts, previousSlot = -1,
     reportingIntervals.push({reportingLower, reportingUpper, modeledDelay});
     // Distance from the v1 cost to the feasible full boot duration interval.
     const measuredBootLower = e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0);
-    if (measuredBootLower > v1Costs.boot) v1BootUnderestimatedCases.lower++;
     // Compare the available time with v1 before rounding the remaining budget.
     const upperMinusV1 = (check, otherLower) => e[check].elapsedMs !== undefined
       ? e[check].elapsedMs - v1Costs[check]
       : slotElapsedMs === undefined ? maxDurationMs - v1Costs[check] : sumPairedDeltas([
         ...availableTerms, -otherLower, -v1Costs[check]
       ]);
-    const bootUpperMinusV1 = upperMinusV1("boot", archiveLower);
-    archiveErrorLower.add(limit?.budget, e.archive.elapsedMs !== undefined, [archiveLower, -v1Costs.archive],
-      Math.max(0, archiveLower - v1Costs.archive, -upperMinusV1("archive", bootLower)));
-    if (bootUpperMinusV1 > 0) {
-      v1BootUnderestimatedCases.upper++;
-      if (limit?.budget && bootLower < v1Costs.boot)
-        countGaps(underestimateGroups, limit.budget, v1BootUnderestimatedCases)
-          .achieve.push([v1Costs.boot, -bootLower]);
+    // Both checks run even after a first failure. Count each separately
+    // from reporting delay and exclude ties with the fixed v1 cost.
+    function countUnderestimates(bounds, cost, minimum, measured, upperDelta) {
+      if (measured > cost) bounds.lower++;
+      if (upperDelta <= 0) return;
+      bounds.upper++;
+      if (limit?.budget && minimum < cost)
+        countGaps(underestimateGroups, limit.budget, bounds).achieve.push([cost, -minimum]);
     }
+    const archiveUpperMinusV1 = upperMinusV1("archive", bootLower);
+    const bootUpperMinusV1 = upperMinusV1("boot", archiveLower);
+    countUnderestimates(v1ArchiveUnderestimatedCases, v1Costs.archive, archiveLower, archiveLower, archiveUpperMinusV1);
+    countUnderestimates(v1BootUnderestimatedCases, v1Costs.boot, bootLower, measuredBootLower, bootUpperMinusV1);
+    archiveErrorLower.add(limit?.budget, e.archive.elapsedMs !== undefined, [archiveLower, -v1Costs.archive],
+      Math.max(0, archiveLower - v1Costs.archive, -archiveUpperMinusV1));
     bootErrorLower.add(limit?.budget, e.boot.elapsedMs !== undefined, [bootLower, -v1Costs.boot],
       Math.max(0, measuredBootLower - v1Costs.boot, -bootUpperMinusV1));
     // Only a fixed order starting with the second diagnostic reorders this case.
@@ -1040,6 +1046,7 @@ function replayReceipts(receipts, previousSlot = -1,
       .map(({id, evidence: {boot}}) => ({receiptId: id, bootMs: boot.bootMs}))
       .sort((a, b) => a.bootMs - b.bootMs);
     error.v1ReportingDelayUnderestimatedCases = reportingUnderestimates;
+    error.v1ArchiveUnderestimatedCases = v1ArchiveUnderestimatedCases;
     error.v1BootUnderestimatedCases = v1BootUnderestimatedCases;
     error.largestV1ReportingDelayErrorLower = largestErrorLower;
     error.v1ReportingDelayMeanAbsoluteErrorLowerMs = reportingMeanError.mean(receipts.length);
@@ -1529,6 +1536,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         guestStartupP95LeavePairOut: error.guestStartupP95LeavePairOut,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
         v1ReportingDelayUnderestimatedCases: error.v1ReportingDelayUnderestimatedCases,
+        v1ArchiveUnderestimatedCases: error.v1ArchiveUnderestimatedCases,
         v1BootUnderestimatedCases: error.v1BootUnderestimatedCases,
         largestV1ReportingDelayErrorLower: error.largestV1ReportingDelayErrorLower,
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,

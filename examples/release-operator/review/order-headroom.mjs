@@ -163,8 +163,10 @@ function summarize({ receipts, score }) {
   const failureMeans = failingCases
     ? standardizeObservedTimings({archiveFailedOnly, bootFailedOnly, bothFailed}, failingCases).means
     : null;
+  const underestimatedArchives = receipts.filter(({evidence}) => evidence.archive.elapsedMs > v1Costs.archive).length;
   const underestimatedBoots = receipts.filter(({evidence}) => evidence.boot.elapsedMs > v1Costs.boot).length;
   return {
+    v1ArchiveUnderestimatedCases: {lower: underestimatedArchives, upper: underestimatedArchives},
     v1BootUnderestimatedCases: {lower: underestimatedBoots, upper: underestimatedBoots},
     v1DiagnosticMeanAbsoluteErrorMs,
     measuredByFirstCheck: meanTimingsByFirstCheck(receipts),

@@ -3446,3 +3446,46 @@ test("the cheapest reporting gaps fit first even when the receipts arrive in rev
     });
   }
 });
+
+test("two untimed archives cannot both exceed 24 ms in a shared 48 ms budget", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const start = 4 * 21600000 + 100;
+  receipts[0].verifiedAt = new Date(start).toISOString();
+  for (const {evidence} of receipts.slice(1, 3)) {
+    evidence.boot.elapsedMs = 5;
+    delete evidence.archive.elapsedMs;
+  }
+  const data = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  for (const [budget, upper] of [[24, 0], [25, 1], [48, 1], [49, 2]]) {
+    receipts[3].verifiedAt = new Date(start + 59 + 10 + budget - 1).toISOString();
+    assert.throws(() => replayWindow([data, data], 2, 3), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      assert.deepEqual(error.v1ArchiveUnderestimatedCases, {lower: 0, upper});
+      assert.deepEqual(error.v1BootUnderestimatedCases, {lower: 0, upper: 0});
+      return true;
+    });
+  }
+});
+
+test("a failed first boot hides archive cost from reporting delay but not archive calibration", () => {
+  const receipts = [24, 25, 26].map((ms, i) => {
+    const row = {...receipt("boot", true, false), id: "audit-" + (i + 1)};
+    row.evidence.boot.elapsedMs = 5;
+    row.evidence.archive.elapsedMs = ms;
+    return row;
+  });
+  const summarize = () => orderHeadroomHistory([receipts.slice(0, 2), receipts.slice(1)]
+    .map(rows => ({schema: 1, receipts: rows})));
+  delete receipts[2].evidence.archive.elapsedMs;
+  assert.throws(summarize, error => {
+    assert.deepEqual(error.v1ArchiveUnderestimatedCases, {lower: 1, upper: 2});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  receipts[2].evidence.archive.elapsedMs = 26;
+  const result = summarize();
+  assert.deepEqual(result.v1ArchiveUnderestimatedCases, {lower: 2, upper: 2});
+  assert.deepEqual(result.v1ReportingDelayUnderestimatedCases, {lower: 0, upper: 0});
+  assert.equal(result.observedDelayMs, 15);
+  assert.equal(result.v1ModeledDelayMs, 15);
+});
