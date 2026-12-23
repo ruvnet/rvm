@@ -582,12 +582,21 @@ function sharedReportingUpper(intervals, rank) {
   for (const [budget, rows] of groups) {
     const floors = rows.map(row => row.reportingLower).sort((a, b) => b - a);
     const caps = rows.map(row => row.reportingUpper).sort((a, b) => b - a);
-    const terms = [budget.slack];
-    // Only the largest n - rank + 1 values in any group can affect this rank.
+    // To reach a common delay t, the k largest floors need the least
+    // extra time: sum(max(0, t - floor)). A floor above the tentative
+    // mean needs no slack and cannot donate its excess to another row.
+    // Adding smaller floors can only lower t, so exclusions are permanent.
+    let first = 0;
     const count = Math.min(rows.length, intervals.length - rank + 1);
     for (let i = 0; i < count; i++) {
-      terms.push(floors[i]);
-      pooled.push(Math.min(caps[i], sumPairedDeltas(terms) / (i + 1)));
+      let ceiling;
+      for (;;) {
+        const active = floors.slice(first, i + 1);
+        ceiling = sumPairedDeltas([budget.slack, ...active]) / active.length;
+        if (first === i || floors[first] <= ceiling) break;
+        first++;
+      }
+      pooled.push(Math.min(caps[i], ceiling));
     }
   }
   return pooled.sort((a, b) => b - a)[intervals.length - rank];

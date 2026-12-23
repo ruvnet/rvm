@@ -3524,3 +3524,37 @@ test("reporting p95 cannot spend a shared completion interval twice", () => {
   receipts[20].evidence.boot.elapsedMs = 19;
   assert.deepEqual(score().reportingDelayP95, {rank: 19, observedMs: 29, v1ModeledMs: 29});
 });
+
+test("a slow archive cannot lend its measured duration to other audits at p95", () => {
+  const receipts = Array.from({length: 42}, (_, i) => {
+    const row = {...receipt("archive", true, true), id: "audit-" + (i + 1)};
+    row.evidence.archive.elapsedMs = 4;
+    row.evidence.boot.elapsedMs = 6;
+    return row;
+  });
+  const data = {schema: 1, generation: 42, lastSlot: 42, receipts};
+  const start = 42 * 21600000 + 100;
+  receipts[37].verifiedAt = new Date(start).toISOString();
+  const tail = receipts.slice(38, 41);
+  const score = () => replayWindow([data, data], 2, 41);
+  // Rank 38 is the third largest delay. A 100 ms archive already
+  // exceeds 60 ms, so only the two 10 ms rows need the spare 100 ms.
+  for (const archives of [[100, 10, 10], [10, 100, 10], [10, 10, 100]]) {
+    tail.forEach(({evidence}, i) => {
+      evidence.archive.elapsedMs = archives[i];
+      delete evidence.boot.elapsedMs;
+    });
+    for (const [slack, upperMs] of [[100, 60], [180, 100], [183, 101]]) {
+      receipts[41].verifiedAt = new Date(start + 120 + 10 + slack - 1).toISOString();
+      assert.throws(score, error => {
+        assert.equal(error.observedDelayMs, undefined);
+        assert.deepEqual(error.retainedReportingDelayP95,
+          {cases: 40, rank: 38, lowerMs: 10, upperMs, v1ModeledMs: 29});
+        return true;
+      });
+    }
+  }
+  receipts[41].verifiedAt = new Date(start + 229).toISOString();
+  [49.75, 49.75, 0.25].forEach((ms, i) => { tail[i].evidence.boot.elapsedMs = ms; });
+  assert.deepEqual(score().reportingDelayP95, {rank: 38, observedMs: 59.75, v1ModeledMs: 29});
+});
