@@ -521,6 +521,13 @@ function sharedTimeBounds() {
   return {add, flush};
 }
 
+// A duration has zero weight in the fixed order difference when the other
+// check passes. Use the same rule for slot coverage and source-bound requests.
+function recordMissingOrderTimings(missing, key, evidence) {
+  if (!evidence.boot.ok && !Object.hasOwn(evidence.archive, "elapsedMs")) missing.archive.push(key);
+  if (!evidence.archive.ok && !Object.hasOwn(evidence.boot, "elapsedMs")) missing.boot.push(key);
+}
+
 // Boot first minus archive first. A duration cancels unless the other
 // check fails. Pool both recorded orders before charging shared slack.
 function fixedOrderInterval(rows, omitted) {
@@ -658,6 +665,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const coverage = { total: receipts.length, complete: 0, missingArchive: 0, missingBoot: 0 };
   const missingSlotRanges = [];
   const missingTimingIds = {archive: [], boot: []};
+  const missingOrderDifferenceTimingIds = {archive: [], boot: []};
   const outcomes = { bothPassed: 0, onlyFirstFailed: 0, onlySecondFailed: 0, bothFailed: 0 };
   const timedOutcomes = {...outcomes};
   const timingCoverageByOutcome = emptyOutcomeCoverage();
@@ -836,6 +844,7 @@ function replayReceipts(receipts, previousSlot = -1,
         continue;
       }
     }
+    recordMissingOrderTimings(missingOrderDifferenceTimingIds, receipt.id, e);
     // A rounded guest startup bounds full boot time even when the full timing is missing.
     const bootLower = bootDurationLowerMs(e.boot);
     const archiveLower = e.archive.elapsedMs ?? 0;
@@ -1174,6 +1183,7 @@ function replayReceipts(receipts, previousSlot = -1,
     };
     error.byFirstCheck = byFirstCheck;
     error.missingTimingIds = missingTimingIds;
+    error.missingOrderDifferenceTimingIds = missingOrderDifferenceTimingIds;
     error.v1ModeledDelayMs = v1ModeledDelayMs;
     error.outcomes = outcomes;
     error.timedOutcomes = timedOutcomes;
@@ -1476,9 +1486,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
     if (!Object.hasOwn(evidence[first], "elapsedMs")) missingReportingDelayTimingSlots[first].push(slot);
     if (evidence[first].ok && !Object.hasOwn(evidence[second], "elapsedMs"))
       missingReportingDelayTimingSlots[second].push(slot);
-    // A check's duration cancels between the two orders if the other check passes.
-    if (!archiveTimed && !evidence.boot.ok) missingOrderDifferenceTimingSlots.archive.push(slot);
-    if (!bootTimed && !evidence.archive.ok) missingOrderDifferenceTimingSlots.boot.push(slot);
+    recordMissingOrderTimings(missingOrderDifferenceTimingSlots, slot, evidence);
     if (!evidence.archive.ok && !evidence.boot.ok) {
       // Compare the order v1 prefers with its opposite, independent of
       // which check ran first. A tie is not a reversal. Exclude missing rows.
@@ -1644,6 +1652,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds,
         missingTimingRequests: missingTimingRequests(error.missingTimingIds, timingSources),
+        orderDifferenceTimingRequests: missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources),
         outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
         widestSavingsInterval: error.widestSavingsInterval,

@@ -1057,3 +1057,35 @@ test("a returned duration must agree with any source coordinates copied from its
     assert.deepEqual(JSON.parse(result.stderr), {error: "timing-source-mismatch", ...detail});
   }
 });
+
+test("request only missing durations with nonzero weight in the fixed order difference", () => {
+  const receipts = [[true, true], [false, true], [true, false], [false, false]].map(([archive, boot], i) => ({
+    id: "audit-" + (i + 1), mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: i % 2 ? ["boot", "archive"] : ["archive", "boot"], archive: {ok: archive}, boot: {ok: boot}}
+  }));
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+  const pair = rows => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})];
+  const known = pair([{id: "audit-3", archiveElapsedMs: 0}]);
+  const requests = [
+    {id: "audit-2", receiptIndex: 1, checkpointSha256, fields: ["bootElapsedMs"]},
+    {id: "audit-4", receiptIndex: 3, checkpointSha256, fields: ["archiveElapsedMs", "bootElapsedMs"]}
+  ];
+  for (const run of [() => replayTimingFile(...known), () => replayTimingHistory([pair([]), known, known])]) {
+    assert.throws(run, error => {
+      assert.equal(error.missingTimingRequests.length, 4);
+      assert.deepEqual(error.orderDifferenceTimingRequests, requests);
+      return true;
+    });
+  }
+  // Supplying just these synthetic measurements fixes the contrast at 9 - 0 + 3 - 6.
+  // Absolute latency still requires every pair.
+  const extra = pair([{...requests[0], bootElapsedMs: 9}, {...requests[1], archiveElapsedMs: 6, bootElapsedMs: 3}]);
+  assert.throws(() => replayTimingHistory([known, extra]), error => {
+    assert.deepEqual(error.orderDifferenceTimingRequests, []);
+    assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 6, upper: 6});
+    assert.equal(error.missingTimingRequests.length, 3);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+});
