@@ -959,6 +959,7 @@ test("a fixed order savings bound retains the residual across cancelling failure
   // Boot first saves exactly (tiny - large) + large, including the incomplete case.
   assert.throws(() => run(jointFailure, bootFailure), error => {
     assert.equal(error.fixedOrderSavingsUpperMs.bootFirst, tiny);
+    assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, {lower: -tiny, upper: -tiny});
     assert.equal(error.observedDelayMs, undefined);
     return true;
   });
@@ -3594,4 +3595,64 @@ test("raw replay locates missing full durations without an empty timing file", t
   assert.deepEqual(requests(a.path, b.path), [first, chosen]);
   assert.deepEqual(requests(b.path, a.path, b.path), [first, chosen]);
   assert.deepEqual(requests("--score-window", "2", "2", b.path, a.path), [chosen]);
+});
+
+test("comparing fixed orders spends a shared interval once across mixed recorded orders", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [first, a, b, last] = receipts;
+  const start = 4 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  first.evidence.archive.elapsedMs = 8;
+  first.evidence.boot.ok = false;
+  last.verifiedAt = new Date(start + 84).toISOString();
+  b.evidence.order = ["boot", "archive"];
+  for (const row of [a, b]) {
+    row.evidence.archive = {ok: false, elapsedMs: 10};
+    delete row.evidence.boot.elapsedMs;
+  }
+  const checkpoint = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  // Boot first saves 8 ms on the first audit. The two missing boots
+  // together cost under 85 - 59 - 20 = 6 ms, regardless of recorded order.
+  const check = error => {
+    assert.equal(error.fixedOrderSavingsUpperMs.archiveFirst - error.fixedOrderSavingsLowerMs.bootFirst, 4);
+    assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, {lower: -8, upper: -2});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  };
+  assert.throws(() => replay(checkpoint), check);
+  assert.throws(() => replayHistory([checkpoint, checkpoint]), check);
+  assert.throws(() => replayWindow([checkpoint], 2, 3), error => {
+    assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 0, upper: 6});
+    return true;
+  });
+  for (const row of [a, b]) row.evidence.boot.elapsedMs = 2.5;
+  const {fixedOrderDelayMs} = orderHeadroomHistory([checkpoint]);
+  assert.equal(fixedOrderDelayMs.bootFirst - fixedOrderDelayMs.archiveFirst, -3);
+});
+
+test("fixed order comparison bounds match the extremes of a common 10 ms interval", () => {
+  for (const first of ["archive", "boot"]) {
+    for (const archiveOK of [true, false]) {
+      for (const bootOK of [true, false]) {
+        const row = receipt(first, archiveOK, bootOK);
+        row.verifiedAt = new Date(21600000 + 9).toISOString();
+        delete row.evidence.archive.elapsedMs;
+        delete row.evidence.boot.elapsedMs;
+        if (bootOK) row.evidence.boot.bootMs = 4;
+        const floor = bootOK ? 3.5 : 0;
+        // Evaluate both orders at the vertices of the closed budget triangle.
+        // The exclusive deadline makes endpoints bounds, not measurements.
+        const differences = [[0, floor], [0, 10], [10 - floor, floor]].map(([archive, boot]) => {
+          const archiveFirst = archive + (archiveOK ? boot : 0);
+          const bootFirst = boot + (bootOK ? archive : 0);
+          return bootFirst - archiveFirst;
+        });
+        assert.throws(() => run(row), error => {
+          assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs,
+            {lower: Math.min(...differences), upper: Math.max(...differences)});
+          return true;
+        });
+      }
+    }
+  }
 });

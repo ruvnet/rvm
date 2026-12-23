@@ -646,6 +646,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const incompleteUpperSavings = [];
   const timedSavings = [];
   const bounds = sharedTimeBounds();
+  const bootMinusArchiveLower = [], bootMinusArchiveUpper = [];
   const lowerDeltas = {archiveFirst: [], bootFirst: []};
   const upperDeltas = {archiveFirst: [], bootFirst: []};
   for (const receipt of receipts) {
@@ -928,6 +929,20 @@ function replayReceipts(receipts, previousSlot = -1,
       bounds.add(limit?.budget, lowerDeltas[orderKey], [nextUpper], [nextLower], -1);
       upperDeltas[orderKey].push(-nextLower);
     }
+    // Compare the two fixed orders directly. Subtracting separate savings
+    // bounds can spend the same slack twice across opposite recorded orders.
+    // A duration cancels unless the other check fails. Both terms survive
+    // a joint failure, and neither term survives a double pass.
+    if (!e.archive.ok) {
+      const bootUpper = first === "boot" ? firstUpper : nextUpper;
+      bootMinusArchiveLower.push(bootLower);
+      bounds.add(limit?.budget, bootMinusArchiveUpper, [bootUpper], [bootLower]);
+    }
+    if (!e.boot.ok) {
+      const archiveUpper = first === "archive" ? firstUpper : nextUpper;
+      bounds.add(limit?.budget, bootMinusArchiveLower, [archiveUpper], [archiveLower], -1);
+      bootMinusArchiveUpper.push(-archiveLower);
+    }
     // Even perfect ordering must incur the cheaper of the two reporting delays.
     minimumReportingDelayLowerTerms.push(Math.min(
       firstLower + (e[first].ok ? nextLower : 0),
@@ -1109,6 +1124,10 @@ function replayReceipts(receipts, previousSlot = -1,
       // Nearest rank describes this retained sample. Stable sort preserves receipt order on ties.
       p95Ms: count ? startup[Math.ceil(95 * count / 100) - 1].bootMs : null,
       slowest: count ? startup.find(row => row.bootMs === startup.at(-1).bootMs) : null
+    };
+    error.fixedDurationBootFirstMinusArchiveFirstMs = {
+      lower: sumPairedDeltas(bootMinusArchiveLower),
+      upper: sumPairedDeltas(bootMinusArchiveUpper)
     };
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
@@ -1600,6 +1619,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
+        fixedDurationBootFirstMinusArchiveFirstMs: error.fixedDurationBootFirstMinusArchiveFirstMs,
         fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
         fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
