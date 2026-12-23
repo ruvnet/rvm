@@ -3392,3 +3392,57 @@ test("startup p95 sensitivity omits comparable adjacent pairs, never a gap or a 
   assert.equal(partial.remainingCases, 19);
   assert.equal(partial.minimum.p95Ms, 8990);
 });
+
+test("a shared deadline limits how many boot and reporting delays can exceed v1", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [first, a, b, last] = receipts;
+  const start = 4 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  for (const row of [a, b]) {
+    row.evidence.archive.elapsedMs = 24;
+    delete row.evidence.boot.elapsedMs;
+  }
+  const checkpoint = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  const pool = [checkpoint, checkpoint];
+  const window = () => replayWindow(pool, 2, 3);
+  const check = (lower, upper) => error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower, upper});
+    assert.deepEqual(error.v1BootUnderestimatedCases, {lower, upper});
+    return true;
+  };
+  // The last pair uses 59 ms and the two archives use 48 ms. Either
+  // boot could exceed 5 ms, but both boots must finish in under 10 ms.
+  last.verifiedAt = new Date(start + 116).toISOString();
+  assert.throws(window, check(0, 1));
+  for (const slot of [2, 3])
+    assert.throws(() => replayWindow(pool, slot, slot), check(0, 1));
+  assert.throws(() => replay(checkpoint), check(2, 3));
+  assert.throws(() => replayHistory(pool), check(2, 3));
+  last.verifiedAt = new Date(start + 117).toISOString();
+  assert.throws(window, check(0, 2));
+  a.evidence.boot.bootMs = 6;
+  assert.throws(window, check(1, 2));
+  a.evidence.boot.elapsedMs = 6;
+  assert.throws(window, check(1, 1));
+});
+
+test("the cheapest reporting gaps fit first even when the receipts arrive in reverse cost order", () => {
+  const receipts = [1, 2, 3, 4, 5].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const start = 5 * 21600000 + 100;
+  receipts[0].verifiedAt = new Date(start).toISOString();
+  // The three reporting gaps are 9, 5.75 and 4.25 ms. All boots remain unknown.
+  for (const [i, elapsedMs] of [20, 23.25, 24.75].entries()) {
+    receipts[i + 1].evidence.archive.elapsedMs = elapsedMs;
+    delete receipts[i + 1].evidence.boot.elapsedMs;
+  }
+  const checkpoint = {schema: 1, generation: 5, lastSlot: 5, receipts};
+  for (const [budget, reporting, boot] of [[10, 1, 1], [11, 2, 2], [16, 2, 3]]) {
+    receipts[4].verifiedAt = new Date(start + 59 + 68 + budget - 1).toISOString();
+    assert.throws(() => replayWindow([checkpoint], 2, 4), error => {
+      assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower: 0, upper: reporting});
+      assert.deepEqual(error.v1BootUnderestimatedCases, {lower: 0, upper: boot});
+      return true;
+    });
+  }
+});

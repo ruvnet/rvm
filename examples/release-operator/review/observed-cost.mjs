@@ -594,6 +594,7 @@ function replayReceipts(receipts, previousSlot = -1,
   let allFailureDelaysKnown = true;
   let largestErrorTerms = [];
   let largestErrorLower = null;
+  const underestimateGroups = new Map();
   const reportingUnderestimates = {lower: 0, upper: 0};
   const v1BootUnderestimatedCases = {lower: 0, upper: 0};
   const incompleteReportingLowerTerms = [];
@@ -815,7 +816,14 @@ function replayReceipts(receipts, previousSlot = -1,
         modeledDelay, -(slotElapsedMs + 1), ...occupiedTerms, e[first].ok ? 0 : nextLower
       ];
       const overestimateLower = sumPairedDeltas(deadlineTerms);
-      if (slotElapsedMs === undefined || overestimateLower < 0) reportingUnderestimates.upper++;
+      if (slotElapsedMs === undefined || overestimateLower < 0) {
+        reportingUnderestimates.upper++;
+        // The shared budget already reserves each minimum duration.
+        // Only the remaining gap to v1 competes with other receipts.
+        if (limit?.budget && delayDeltaLower < 0)
+          countGaps(underestimateGroups, limit.budget, reportingUnderestimates)
+            .achieve.push(delayTerms.map(ms => -ms));
+      }
       if (delayDeltaLower <= 0) errorTerms = overestimateLower > 0 ? deadlineTerms : [];
     }
     const absoluteErrorLowerMs = sumPairedDeltas(errorTerms);
@@ -852,7 +860,12 @@ function replayReceipts(receipts, previousSlot = -1,
     const bootUpperMinusV1 = upperMinusV1("boot", archiveLower);
     archiveErrorLower.add(limit?.budget, e.archive.elapsedMs !== undefined, [archiveLower, -v1Costs.archive],
       Math.max(0, archiveLower - v1Costs.archive, -upperMinusV1("archive", bootLower)));
-    if (bootUpperMinusV1 > 0) v1BootUnderestimatedCases.upper++;
+    if (bootUpperMinusV1 > 0) {
+      v1BootUnderestimatedCases.upper++;
+      if (limit?.budget && bootLower < v1Costs.boot)
+        countGaps(underestimateGroups, limit.budget, v1BootUnderestimatedCases)
+          .achieve.push([v1Costs.boot, -bootLower]);
+    }
     bootErrorLower.add(limit?.budget, e.boot.elapsedMs !== undefined, [bootLower, -v1Costs.boot],
       Math.max(0, measuredBootLower - v1Costs.boot, -bootUpperMinusV1));
     // Only a fixed order starting with the second diagnostic reorders this case.
@@ -942,6 +955,7 @@ function replayReceipts(receipts, previousSlot = -1,
     if (e[first].ok) reportingDurations.push(e[second].elapsedMs);
   }
   bounds.flush();
+  constrainCounts(underestimateGroups);
   const observedDelayMs = sumPairedDeltas(reportingDurations);
   validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
   // Rank the same receipts independently for each metric. The v1 percentile
@@ -1255,19 +1269,25 @@ function countSwaps(bounds, swap, budget, groups) {
   if (!budget || swap.guaranteed || !swap.possible) return;
   const {firstLower, secondLower} = swap;
   if (firstLower === secondLower) return;
-  if (!groups.has(budget)) groups.set(budget, new Map());
-  const counts = groups.get(budget);
-  if (!counts.has(bounds)) counts.set(bounds, {avoid: [], achieve: []});
-  const {avoid, achieve} = counts.get(bounds);
+  const {avoid, achieve} = countGaps(groups, budget, bounds);
   if (firstLower > secondLower) avoid.push([firstLower, -secondLower]);
   else achieve.push([secondLower, -firstLower]);
 }
 
-function constrainSwapCounts(groups) {
+function countGaps(groups, budget, bounds) {
+  if (!groups.has(budget)) groups.set(budget, new Map());
+  const counts = groups.get(budget);
+  if (!counts.has(bounds)) counts.set(bounds, {avoid: [], achieve: []});
+  return counts.get(bounds);
+}
+
+// A gap may have several signed terms. Compare before rounding to keep
+// fractional evidence at a strict deadline, including ties at the cutoff.
+function constrainCounts(groups) {
   for (const [budget, counts] of groups) {
     function excluded(gaps) {
       if (gaps.length < 2) return 0;
-      gaps.sort(([a, b], [c, d]) => sumPairedDeltas([a, b, -c, -d]));
+      gaps.sort((a, b) => sumPairedDeltas([...a, ...b.map(ms => -ms)]));
       const used = [...budget.minimum, -budget.duration];
       for (const [index, gap] of gaps.entries()) {
         used.push(...gap);
@@ -1381,7 +1401,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
-  constrainSwapCounts(swapGroups);
+  constrainCounts(swapGroups);
   // Unobserved slots may contain beneficial swaps, except where the ledger
   // proves no audit was committed. Neither bound estimates elapsed time.
   const missingCommittedCountBounds = {
