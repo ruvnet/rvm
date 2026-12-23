@@ -114,6 +114,11 @@ test("a rolling history can span the full 90 day trial", () => {
     reportingDelayP95: {rank: 342, observedMs: 13.25, v1ModeledMs: 24},
     v1ReportingDelayAbsoluteErrorP95Ms: 10.75,
     v1FailureDelayAbsoluteErrorP95: {cases: 360, rank: 342, lowerMs: 10.75, observedMs: 10.75},
+    fixedDurationBootFirstMinusArchiveFirstMs: {lower: 360 * 45.75, upper: 360 * 45.75},
+    fixedDurationOrderLeaveOneOut: {
+      remainingCases: 359, minimumLowerMs: 359 * 45.75, maximumUpperMs: 359 * 45.75,
+      lostStrictPreferenceByOmitting: []
+    },
     observedDelayMs: 360 * 13.25, v1ModeledDelayMs: 360 * 24
   });
   assert.throws(() => replayHistory([...history, snapshot(rows.slice(360))]), /360/);
@@ -186,9 +191,12 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
   for (const first of ["archive","boot"]) for (const a of [false,true]) for(const b of [false,true]) {
     const row=receipt(first,a,b);
     const observed = first==="archive" && !a ? 13.25 : first==="boot" && !b ? 45.75 : 59;
+    const difference = (a ? 0 : 45.75) - (b ? 0 : 13.25);
     const model = first==="archive" && !a ? 24 : first==="boot" && !b ? 5 : 29;
     assert.deepEqual(run(row), {
       model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
+      fixedDurationBootFirstMinusArchiveFirstMs: {lower: difference, upper: difference},
+      fixedDurationOrderLeaveOneOut: null,
       v1ReportingDelayAbsoluteErrorP95Ms: Math.abs(observed - model),
       v1FailureDelayAbsoluteErrorP95: a && b ? null : {
         cases: 1, rank: 1, lowerMs: Math.abs(observed - model), observedMs: Math.abs(observed - model)
@@ -3726,4 +3734,46 @@ test("two independent contributions preserve a strict preference when either is 
     });
     return true;
   });
+});
+
+test("completing the final pair preserves a fixed order preference driven by one audit", () => {
+  const pass = receipt("archive", true, true);
+  const failure = {...receipt("archive", false, true), id: "audit-2"};
+  failure.evidence.boot.elapsedMs = 2300;
+  delete failure.evidence.archive.elapsedMs;
+  const checkpoint = {schema: 1, receipts: [pass, failure]};
+  // The failing archive's own duration cancels in the comparison. It
+  // remains mandatory for scoring the recorded reporting delay.
+  const check = report => {
+    assert.deepEqual(report.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 2300, upper: 2300});
+    assert.deepEqual(report.fixedDurationOrderLeaveOneOut, {
+      remainingCases: 1, minimumLowerMs: 0, maximumUpperMs: 2300,
+      lostStrictPreferenceByOmitting: ["audit-2"]
+    });
+  };
+  assert.throws(() => replay(checkpoint), error => {
+    check(error);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  failure.evidence.archive.elapsedMs = 8;
+  const history = [checkpoint, checkpoint];
+  for (const report of [replay(checkpoint), replayHistory(history), replayWindow(history, 1, 2),
+                        orderHeadroomHistory(history)]) {
+    check(report);
+    assert.equal(report.observedDelayMs, 67);
+    assert.equal(report.v1ModeledDelayMs, 53);
+  }
+});
+
+test("a rounded tie in total delays does not erase a small fixed order advantage", () => {
+  const pass = receipt("archive", true, true);
+  pass.evidence.archive.elapsedMs = 2 ** 24;
+  const failure = {...receipt("boot", true, false), id: "audit-2"};
+  const tiny = 2 ** -30;
+  failure.evidence.archive.elapsedMs = tiny;
+  const report = orderHeadroomHistory([{schema: 1, receipts: [pass, failure]}]);
+  assert.equal(report.fixedOrderDelayMs.bootFirst, report.fixedOrderDelayMs.archiveFirst);
+  assert.deepEqual(report.fixedDurationBootFirstMinusArchiveFirstMs, {lower: -tiny, upper: -tiny});
+  assert.deepEqual(report.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, ["audit-2"]);
 });

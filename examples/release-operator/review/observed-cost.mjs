@@ -1072,6 +1072,12 @@ function replayReceipts(receipts, previousSlot = -1,
     cases: failureErrorLower.length, rank: failureRank, lowerMs: failureLowerMs,
     observedMs: allFailureDelaysKnown ? failureLowerMs : null
   } : null;
+  // Completing the last pair narrows the interval to a point. Keep the
+  // same omission analysis and avoid subtracting rounded order totals.
+  const fixedDurationBootFirstMinusArchiveFirstMs = fixedOrderInterval(fixedOrderFailures);
+  const fixedDurationOrderLeaveOneOut = fixedOrderLeaveOneOut(
+    fixedOrderFailures, receipts.length, fixedDurationBootFirstMinusArchiveFirstMs
+  );
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
@@ -1156,9 +1162,8 @@ function replayReceipts(receipts, previousSlot = -1,
       p95Ms: count ? startup[Math.ceil(95 * count / 100) - 1].bootMs : null,
       slowest: count ? startup.find(row => row.bootMs === startup.at(-1).bootMs) : null
     };
-    const interval = fixedOrderInterval(fixedOrderFailures);
-    error.fixedDurationBootFirstMinusArchiveFirstMs = interval;
-    error.fixedDurationOrderLeaveOneOut = fixedOrderLeaveOneOut(fixedOrderFailures, receipts.length, interval);
+    error.fixedDurationBootFirstMinusArchiveFirstMs = fixedDurationBootFirstMinusArchiveFirstMs;
+    error.fixedDurationOrderLeaveOneOut = fixedDurationOrderLeaveOneOut;
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
       bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
@@ -1217,6 +1222,7 @@ function replayReceipts(receipts, previousSlot = -1,
     reportingDelayP95: {rank, observedMs: lowerMs, v1ModeledMs},
     v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,
     v1FailureDelayAbsoluteErrorP95,
+    fixedDurationBootFirstMinusArchiveFirstMs, fixedDurationOrderLeaveOneOut,
     observedDelayMs, v1ModeledDelayMs, ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
