@@ -14,9 +14,9 @@ function digest(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function parseBoundSource(bytes, input, source, roundedBootRows) {
+function parseBoundSource(bytes, input, source, roundedBootRows, roundedReceiptIndices) {
   try {
-    return parseReplaySource(bytes, roundedBootRows);
+    return parseReplaySource(bytes, roundedBootRows, roundedReceiptIndices);
   } catch (error) {
     if (error.durationAboveLimit) {
       error.durationAboveLimit = {...error.durationAboveLimit, input, ...source};
@@ -56,7 +56,8 @@ function validateRows(rows, input, minimum, source) {
 function readTimingPair(timingBytes, source) {
   const {checkpointSha256} = source;
   const roundedBootRows = new WeakSet();
-  const timings = parseBoundSource(timingBytes, "timings", source, roundedBootRows);
+  const roundedReceiptIndices = new WeakSet();
+  const timings = parseBoundSource(timingBytes, "timings", source, roundedBootRows, roundedReceiptIndices);
   const expectedModel = "full-check-elapsed-ms-v1";
   if (timings?.model !== expectedModel) {
     const error = Error("Unsupported timing model");
@@ -71,7 +72,7 @@ function readTimingPair(timingBytes, source) {
     throw error;
   }
   validateRows(timings.rows, "timings", 0, source);
-  return {rows: timings.rows, source, roundedBootRows};
+  return {rows: timings.rows, source, roundedBootRows, roundedReceiptIndices};
 }
 
 function parseCheckpoint(bytes, source) {
@@ -95,7 +96,7 @@ function parseCheckpoint(bytes, source) {
   return checkpoint;
 }
 
-function attachTimings(checkpoint, {rows, source, roundedBootRows}, timingOrigins) {
+function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceiptIndices}, timingOrigins) {
   const byId = new Map();
   for (const [rowIndex, row] of rows.entries()) {
     if (typeof row?.id !== "string") {
@@ -115,6 +116,16 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows}, timingOrigin
     if (rowIndex === undefined) continue; // Replay validates the receipt's embedded timings.
     const row = rows[rowIndex];
     byId.delete(receipt.id);
+    // Older timing files bind by digest and ID alone. If a request was
+    // copied into the response, its source must agree even on repeated joins.
+    for (const [field, expected] of [["checkpointSha256", source.checkpointSha256], ["receiptIndex", receiptIndex]]) {
+      if (Object.hasOwn(row, field) && (row[field] !== expected ||
+          (field === "receiptIndex" && roundedReceiptIndices.has(row)))) {
+        const error = Error("Timing row disagrees with its checkpoint source");
+        error.timingSourceMismatch = {...source, field, rowIndex, receiptIndex};
+        throw error;
+      }
+    }
     if (!Object.hasOwn(row, "archiveElapsedMs") && !Object.hasOwn(row, "bootElapsedMs")) {
       const error = Error("Expected a full check duration in the timing row");
       error.invalidTimingRow = {...source, rowIndex};
@@ -334,6 +345,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "invalid-receipt-row", ...error.invalidReceiptRow}));
     } else if (error.invalidTimingRow) {
       console.error(JSON.stringify({error: "invalid-timing-row", ...error.invalidTimingRow}));
+    } else if (error.timingSourceMismatch) {
+      console.error(JSON.stringify({error: "timing-source-mismatch", ...error.timingSourceMismatch}));
     } else if (error.unmatchedTimings) {
       console.error(JSON.stringify({error: "unmatched-timings", ...error.unmatchedTimings}));
     } else if (error.duplicateTiming) {

@@ -16,7 +16,7 @@ const integerEvidence = new Map([
   ["bytes", "archive byte count"], ["bootMs", "guest startup time"]
 ]);
 
-export function parseReplaySource(bytes, roundedBootRows = new WeakSet()) {
+export function parseReplaySource(bytes, roundedBootRows = new WeakSet(), roundedReceiptIndices) {
   const roundedEmbeddedDurations = new WeakSet();
   const source = typeof bytes === "string" ? bytes : utf8.decode(bytes);
   const roundedSchemas = new WeakSet();
@@ -52,6 +52,7 @@ export function parseReplaySource(bytes, roundedBootRows = new WeakSet()) {
     }
     // JSON numbers below the binary64 range round to zero before scoring.
     if (value === 0 && /^[^eE]*[1-9]/.test(context.source)) {
+      if (key === "receiptIndex") roundedReceiptIndices?.add(this);
       if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key)) {
         const error = Error("Full check duration underflow");
         error.durationUnderflow = {key};
@@ -65,12 +66,15 @@ export function parseReplaySource(bytes, roundedBootRows = new WeakSet()) {
         throw Error("Audit cost underflow");
     }
     // Fractional source literals can round to a valid integer in binary64.
-    if (integerEvidence.has(key) && value !== 0 && Number.isSafeInteger(value)) {
+    const timingIndex = key === "receiptIndex" && roundedReceiptIndices;
+    if ((integerEvidence.has(key) || timingIndex) && value !== 0 && Number.isSafeInteger(value)) {
       const [mantissa, exponent = "0"] = context.source.toLowerCase().split("e");
       const fractionDigits = mantissa.split(".")[1]?.length ?? 0;
       const trailingZeros = mantissa.replace(".", "").match(/0*$/)[0].length;
-      if (Number(exponent) + trailingZeros < fractionDigits)
-        throw Error("Fractional " + integerEvidence.get(key));
+      if (Number(exponent) + trailingZeros < fractionDigits) {
+        if (timingIndex) roundedReceiptIndices.add(this);
+        else throw Error("Fractional " + integerEvidence.get(key));
+      }
     }
     return value;
   });

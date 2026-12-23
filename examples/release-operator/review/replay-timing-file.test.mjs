@@ -1009,3 +1009,49 @@ test("missing durations identify a single source row across overlapping snapshot
   assert.equal(result.observedDelayMs, 68);
   assert.equal(result.v1ModeledDelayMs, 116);
 });
+
+test("a returned duration must agree with any source coordinates copied from its request", t => {
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const bytes = JSON.stringify({schema: 1, receipts: [1, 2].map(slot => ({
+    id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: slot === 1}, boot: {ok: true}}
+  }))});
+  const checkpointSha256 = hash(bytes);
+  const timing = rows => JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows});
+  let requests;
+  assert.throws(() => replayTimingFile(bytes, timing([])), error => {
+    requests = error.missingTimingRequests;
+    return requests.length === 2;
+  });
+  const rows = requests.map((request, i) => ({...request, archiveElapsedMs: 10 + i, bootElapsedMs: 4})).reverse();
+  const valid = timing(rows);
+  const score = replayTimingFile(bytes, valid);
+  assert.equal(score.observedDelayMs, 25);
+  assert.equal(score.v1ModeledDelayMs, 53);
+  const dir = mkdtempSync(join(tmpdir(), "timing-source-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  writeFileSync(join(dir, "checkpoint.json"), bytes);
+  const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+  const stale = hash(bytes + "\n");
+  for (const [field, literal, rowIndex] of [
+    ["receiptIndex", "0", 0], ["checkpointSha256", JSON.stringify(stale), 0],
+    ["receiptIndex", "1.00000000000000001", 0], ["receiptIndex", "1e-999", 1],
+    ["receiptIndex", "null", 0], ["checkpointSha256", '"private marker"', 0]
+  ]) {
+    const invalid = timing(rows.map((row, index) => index === rowIndex
+      ? {...row, [field]: "replace"} : row)).replace('"replace"', literal);
+    const detail = {field, checkpointSha256, timingsSha256: hash(invalid), rowIndex, receiptIndex: 1 - rowIndex};
+    for (const run of [() => replayTimingFile(bytes, invalid),
+                       () => replayTimingHistory([[bytes, valid], [bytes, invalid]])]) {
+      assert.throws(run, error => {
+        assert.deepEqual(error.timingSourceMismatch, detail);
+        return true;
+      });
+    }
+    writeFileSync(join(dir, "timing.json"), invalid);
+    const result = spawnSync(process.execPath, [cli, "checkpoint.json", "timing.json"], {cwd: dir, encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.deepEqual(JSON.parse(result.stderr), {error: "timing-source-mismatch", ...detail});
+  }
+});
