@@ -213,6 +213,7 @@ test("compare archive minus boot on the same receipts despite selective missing 
       assert.equal(error.measuredDiagnosticCosts.archive.observedMs, 107);
       assert.equal(error.measuredDiagnosticCosts.boot.observedMs, 12);
       assert.deepEqual(error.pairedArchiveMinusBoot, {cases: 1, observedMs: -4, v1ModeledMs: 19});
+      assert.equal(error.pairedGapMeanAbsoluteErrorMs, 23);
       assert.equal(error.coverage.complete, 1);
       return true;
     });
@@ -531,6 +532,7 @@ test("window command counts complementary timing files without scoring untimed a
       boot: {cases: 1, observedMs: 7, v1ModeledMs: 5}
     },
     pairedArchiveMinusBoot: {cases: 1, observedMs: -2, v1ModeledMs: 19},
+    pairedGapMeanAbsoluteErrorMs: 21,
     pairedDurationByFirstCheck: {
       archive: {archiveFaster: 1, bootFaster: 0, tied: 0},
       boot: {archiveFaster: 0, bootFaster: 0, tied: 0}

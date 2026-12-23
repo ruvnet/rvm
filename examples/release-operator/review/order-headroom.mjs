@@ -189,6 +189,7 @@ function summarize({ receipts, score }) {
     elapsedAfterFirstFailureMs: sumPairedDeltas(durationsAfterFirstFailure),
     measuredDiagnosticCosts: score.measuredDiagnosticCosts,
     pairedArchiveMinusBoot: score.pairedArchiveMinusBoot,
+    pairedGapMeanAbsoluteErrorMs: score.pairedGapMeanAbsoluteErrorMs,
     pairedDurationByFirstCheck: score.pairedDurationByFirstCheck,
     elapsedMsByDiagnostic: {
       archive: score.measuredDiagnosticCosts.archive.observedMs,

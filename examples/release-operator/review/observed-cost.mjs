@@ -667,6 +667,9 @@ function diagnosticCosts(receipts, complete) {
   }
   // Use the intersection for a paired comparison; the marginal samples can differ.
   const pairedTerms = [];
+  // Compare the measured archive minus boot gap with v1 within each
+  // complete pair before pooling, so opposite errors cannot cancel.
+  const gapErrors = [];
   // Duration rankings describe observed pairs only. They do not estimate
   // the reporting delay saved by changing order, even when one check is faster.
   const pairedDurationByFirstCheck = {
@@ -676,6 +679,9 @@ function diagnosticCosts(receipts, complete) {
   for (const {evidence: {archive, boot, order}} of receipts) {
     if (archive.elapsedMs === undefined || boot.elapsedMs === undefined) continue;
     pairedTerms.push(archive.elapsedMs, -boot.elapsedMs);
+    gapErrors.push(Math.abs(sumPairedDeltas([
+      archive.elapsedMs, -boot.elapsedMs, -v1Costs.archive, v1Costs.boot
+    ])));
     const counts = pairedDurationByFirstCheck[order[0]];
     if (archive.elapsedMs < boot.elapsedMs) counts.archiveFaster++;
     else if (boot.elapsedMs < archive.elapsedMs) counts.bootFaster++;
@@ -686,7 +692,8 @@ function diagnosticCosts(receipts, complete) {
     observedMs: complete ? sumPairedDeltas(pairedTerms) : null,
     v1ModeledMs: complete ? complete * (v1Costs.archive - v1Costs.boot) : null
   };
-  return {measuredDiagnosticCosts, pairedArchiveMinusBoot, pairedDurationByFirstCheck};
+  const pairedGapMeanAbsoluteErrorMs = complete ? sumPairedDeltas(gapErrors) / complete : null;
+  return {measuredDiagnosticCosts, pairedArchiveMinusBoot, pairedDurationByFirstCheck, pairedGapMeanAbsoluteErrorMs};
 }
 
 function replayReceipts(receipts, previousSlot = -1,
@@ -1703,6 +1710,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         measuredDiagnosticCosts: error.measuredDiagnosticCosts,
         pairedArchiveMinusBoot: error.pairedArchiveMinusBoot,
+        pairedGapMeanAbsoluteErrorMs: error.pairedGapMeanAbsoluteErrorMs,
         pairedDurationByFirstCheck: error.pairedDurationByFirstCheck,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,

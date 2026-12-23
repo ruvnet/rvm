@@ -124,6 +124,7 @@ test("a rolling history can span the full 90 day trial", () => {
       boot: {cases: 360, observedMs: 16470, v1ModeledMs: 1800}
     },
     pairedArchiveMinusBoot: {cases: 360, observedMs: -11700, v1ModeledMs: 6840},
+    pairedGapMeanAbsoluteErrorMs: 51.5,
     pairedDurationByFirstCheck: {
       archive: {archiveFaster: 360, bootFaster: 0, tied: 0},
       boot: {archiveFaster: 0, bootFaster: 0, tied: 0}
@@ -209,6 +210,7 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
         boot: {cases: 1, observedMs: 45.75, v1ModeledMs: 5}
       },
       pairedArchiveMinusBoot: {cases: 1, observedMs: -32.5, v1ModeledMs: 19},
+      pairedGapMeanAbsoluteErrorMs: 51.5,
       pairedDurationByFirstCheck: {
         archive: {archiveFaster: Number(first === "archive"), bootFaster: 0, tied: 0},
         boot: {archiveFaster: Number(first === "boot"), bootFaster: 0, tied: 0}
@@ -3859,4 +3861,34 @@ test("identical means by order can hide opposite paired duration rankings", () =
     assert.equal(error.observedDelayMs, undefined);
     return true;
   });
+});
+
+test("matching marginal costs and pooled gaps can hide errors in every paired gap", () => {
+  const make = (id, a, b) => {
+    const row = {...receipt("archive", true, true), id: "audit-" + id};
+    row.evidence.archive.elapsedMs = a;
+    row.evidence.boot.elapsedMs = b;
+    return row;
+  };
+  const first = make(1, 20, 9), second = make(2, 28, 1);
+  const paired = {schema: 1, receipts: [first, second]};
+  const control = {schema: 1, receipts: [make(1, 20, 1), make(2, 28, 9)]};
+  const a = orderHeadroomHistory([paired, paired]), b = orderHeadroomHistory([control]);
+  assert.deepEqual(a.measuredDiagnosticCosts, b.measuredDiagnosticCosts);
+  assert.deepEqual(a.v1DiagnosticMeanAbsoluteErrorMs, b.v1DiagnosticMeanAbsoluteErrorMs);
+  assert.deepEqual(a.pairedArchiveMinusBoot, b.pairedArchiveMinusBoot);
+  assert.deepEqual(a.pairedDurationByFirstCheck, b.pairedDurationByFirstCheck);
+  // Gaps of 11 and 27 average to the v1 gap of 19, as do two exact matches.
+  assert.equal(a.pairedGapMeanAbsoluteErrorMs, 8);
+  assert.equal(b.pairedGapMeanAbsoluteErrorMs, 0);
+  assert.equal(run(first, second).pairedGapMeanAbsoluteErrorMs, 8);
+  const partial = make(3, 999, 1);
+  delete partial.evidence.boot.elapsedMs;
+  assert.throws(() => replayHistory([paired, {schema: 1, receipts: [second, partial]}]), error => {
+    assert.equal(error.pairedArchiveMinusBoot.cases, 2);
+    assert.equal(error.pairedGapMeanAbsoluteErrorMs, 8);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  assert.throws(() => run({...partial, id: "audit-1"}), error => error.pairedGapMeanAbsoluteErrorMs === null);
 });
