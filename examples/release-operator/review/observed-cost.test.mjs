@@ -3656,3 +3656,74 @@ test("fixed order comparison bounds match the extremes of a common 10 ms interva
     }
   }
 });
+
+test("an incomplete fixed order comparison can hinge on one archive failure", () => {
+  const pass = receipt("archive", true, true);
+  const failure = {...receipt("archive", false, true), id: "audit-2"};
+  for (const row of [pass, failure]) {
+    delete row.evidence.archive.elapsedMs;
+    delete row.evidence.boot.elapsedMs;
+    row.evidence.boot.bootMs = 2316;
+  }
+  const snapshot = {schema: 1, receipts: [pass, failure]};
+  const check = error => {
+    assert.deepEqual(error.fixedDurationOrderLeaveOneOut, {
+      remainingCases: 1, minimumLowerMs: 0, maximumUpperMs: 86400000,
+      lostStrictPreferenceByOmitting: ["audit-2"]
+    });
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  };
+  assert.throws(() => replay(snapshot), check);
+  assert.throws(() => replayHistory([snapshot, snapshot]), check);
+  assert.throws(() => replayWindow([snapshot], 2, 2), error => {
+    assert.equal(error.fixedDurationOrderLeaveOneOut, null);
+    return true;
+  });
+  // When the full interval includes a tie there is no strict preference to lose.
+  delete failure.evidence.boot.bootMs;
+  assert.throws(() => replay(snapshot), error => {
+    assert.equal(error.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, null);
+    return true;
+  });
+});
+
+test("omitting a score keeps elapsed time reserved for the omitted audit", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [first, a, b, last] = receipts;
+  const start = 4 * 21600000 + 100;
+  first.verifiedAt = new Date(start).toISOString();
+  first.evidence.archive.elapsedMs = 8;
+  first.evidence.boot.ok = false;
+  last.verifiedAt = new Date(start + 84).toISOString();
+  b.evidence.order = ["boot", "archive"];
+  for (const row of [a, b]) {
+    row.evidence.archive = {ok: false, elapsedMs: 10};
+    delete row.evidence.boot.elapsedMs;
+  }
+  const snapshot = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  // The two missing boots share under 6 ms even when one audit is omitted.
+  // Only removing the 8 ms benefit of boot first can erase its advantage.
+  assert.throws(() => replayWindow([snapshot, snapshot], 1, 4), error => {
+    assert.deepEqual(error.fixedDurationOrderLeaveOneOut, {
+      remainingCases: 3, minimumLowerMs: -8, maximumUpperMs: 6,
+      lostStrictPreferenceByOmitting: ["audit-1"]
+    });
+    return true;
+  });
+});
+
+test("two independent contributions preserve a strict preference when either is omitted", () => {
+  const receipts = [3, 8].map((bootMs, index) => {
+    const row = {...receipt("boot", false, true), id: "audit-" + (index + 1)};
+    delete row.evidence.archive.elapsedMs;
+    row.evidence.boot.elapsedMs = bootMs;
+    return row;
+  });
+  assert.throws(() => replay({schema: 1, receipts}), error => {
+    assert.deepEqual(error.fixedDurationOrderLeaveOneOut, {
+      remainingCases: 1, minimumLowerMs: 3, maximumUpperMs: 8, lostStrictPreferenceByOmitting: []
+    });
+    return true;
+  });
+});

@@ -521,6 +521,46 @@ function sharedTimeBounds() {
   return {add, flush};
 }
 
+// Boot first minus archive first. A duration cancels unless the other
+// check fails. Pool both recorded orders before charging shared slack.
+function fixedOrderInterval(rows, omitted) {
+  const lower = [], upper = [];
+  const bounds = sharedTimeBounds();
+  for (const row of rows) {
+    if (row === omitted) continue;
+    if (row.archiveFailed) {
+      lower.push(row.bootLower);
+      bounds.add(row.budget, upper, [row.bootUpper], [row.bootLower]);
+    }
+    if (row.bootFailed) {
+      bounds.add(row.budget, lower, [row.archiveUpper], [row.archiveLower], -1);
+      upper.push(-row.archiveLower);
+    }
+  }
+  bounds.flush();
+  return {lower: sumPairedDeltas(lower), upper: sumPairedDeltas(upper)};
+}
+
+// Omit one contribution, not the evidence that this audit ran. Its
+// measured durations and timing floors still constrain the shared budget.
+// Null means there was no strict preference. An empty list means it held
+// after every omission. A tie counts as losing a strict preference.
+function fixedOrderLeaveOneOut(rows, count, full) {
+  if (count < 2) return null;
+  const lost = full.lower > 0 || full.upper < 0 ? [] : null;
+  // Omitting any double pass leaves the original interval unchanged.
+  let minimumLowerMs = rows.length < count ? full.lower : Infinity;
+  let maximumUpperMs = rows.length < count ? full.upper : -Infinity;
+  for (const row of rows) {
+    const {lower, upper} = fixedOrderInterval(rows, row);
+    minimumLowerMs = Math.min(minimumLowerMs, lower);
+    maximumUpperMs = Math.max(maximumUpperMs, upper);
+    if ((full.lower > 0 && lower <= 0) || (full.upper < 0 && upper >= 0))
+      lost.push(row.id);
+  }
+  return {remainingCases: count - 1, minimumLowerMs, maximumUpperMs, lostStrictPreferenceByOmitting: lost};
+}
+
 // Unknown durations can close a shortfall against v1 by at most the
 // remaining time in their common ledger interval. Keep this constraint
 // separate from individual errors used for ranking and attribution.
@@ -646,7 +686,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const incompleteUpperSavings = [];
   const timedSavings = [];
   const bounds = sharedTimeBounds();
-  const bootMinusArchiveLower = [], bootMinusArchiveUpper = [];
+  const fixedOrderFailures = [];
   const lowerDeltas = {archiveFirst: [], bootFirst: []};
   const upperDeltas = {archiveFirst: [], bootFirst: []};
   for (const receipt of receipts) {
@@ -929,20 +969,11 @@ function replayReceipts(receipts, previousSlot = -1,
       bounds.add(limit?.budget, lowerDeltas[orderKey], [nextUpper], [nextLower], -1);
       upperDeltas[orderKey].push(-nextLower);
     }
-    // Compare the two fixed orders directly. Subtracting separate savings
-    // bounds can spend the same slack twice across opposite recorded orders.
-    // A duration cancels unless the other check fails. Both terms survive
-    // a joint failure, and neither term survives a double pass.
-    if (!e.archive.ok) {
-      const bootUpper = first === "boot" ? firstUpper : nextUpper;
-      bootMinusArchiveLower.push(bootLower);
-      bounds.add(limit?.budget, bootMinusArchiveUpper, [bootUpper], [bootLower]);
-    }
-    if (!e.boot.ok) {
-      const archiveUpper = first === "archive" ? firstUpper : nextUpper;
-      bounds.add(limit?.budget, bootMinusArchiveLower, [archiveUpper], [archiveLower], -1);
-      bootMinusArchiveUpper.push(-archiveLower);
-    }
+    if (!e.archive.ok || !e.boot.ok) fixedOrderFailures.push({
+      id: receipt.id, budget: limit?.budget, archiveFailed: !e.archive.ok, bootFailed: !e.boot.ok,
+      archiveLower, bootLower, archiveUpper: first === "archive" ? firstUpper : nextUpper,
+      bootUpper: first === "boot" ? firstUpper : nextUpper
+    });
     // Even perfect ordering must incur the cheaper of the two reporting delays.
     minimumReportingDelayLowerTerms.push(Math.min(
       firstLower + (e[first].ok ? nextLower : 0),
@@ -1125,10 +1156,9 @@ function replayReceipts(receipts, previousSlot = -1,
       p95Ms: count ? startup[Math.ceil(95 * count / 100) - 1].bootMs : null,
       slowest: count ? startup.find(row => row.bootMs === startup.at(-1).bootMs) : null
     };
-    error.fixedDurationBootFirstMinusArchiveFirstMs = {
-      lower: sumPairedDeltas(bootMinusArchiveLower),
-      upper: sumPairedDeltas(bootMinusArchiveUpper)
-    };
+    const interval = fixedOrderInterval(fixedOrderFailures);
+    error.fixedDurationBootFirstMinusArchiveFirstMs = interval;
+    error.fixedDurationOrderLeaveOneOut = fixedOrderLeaveOneOut(fixedOrderFailures, receipts.length, interval);
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
       bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
@@ -1620,6 +1650,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
         fixedDurationBootFirstMinusArchiveFirstMs: error.fixedDurationBootFirstMinusArchiveFirstMs,
+        fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
         fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
