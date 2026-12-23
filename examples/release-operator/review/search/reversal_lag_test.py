@@ -674,6 +674,47 @@ class ReversalTests(unittest.TestCase):
         last["boot"]["ok"] = False
         self.assertFalse(any(exposures().values()))
 
+    def test_paired_reversal_delay_stops_at_first_match_or_gap(self):
+        from reversal_lag import replay_grid_orders
+
+        def replay(joint=True, gap=False, reverse=False):
+            old, new = ("archive", "boot") if reverse else ("boot", "archive")
+            failures = [old] * 16 + (["both"] if joint else []) + [new] * 16
+            rows = []
+            onset = len(failures) - 16
+            for i, failure in enumerate(failures):
+                j = i - onset
+                slot = i + int(gap and j >= 2)
+                # Logged order misses once, matches, then misses again.
+                order = [new, old] if j == 1 else [old, new]
+                evidence = {"order": order,
+                            old: {"ok": j >= 0, "elapsedMs": 100 + j},
+                            new: {"ok": failure == old, "elapsedMs": 3}}
+                rows.append({"id": f"audit-{slot}", "mode": "audit",
+                             "actualMoneyMovedCents": 0, "evidence": evidence})
+            report = replay_grid_orders({"schema": 1, "generation": len(rows),
+                                         "lastSlot": slot, "receipts": rows}, paired_costs=True)
+            group = next(g for g in report["paired_costs"]["groups"] if "cost16p1" in g["settings"])
+            run, = group["reversal_delay"]
+            return run
+
+        run = replay()
+        self.assertEqual((run["start_slot"], run["failed_check"], run["prior_joint_observations"]),
+                         (17, "archive", 1))
+        self.assertEqual(run["candidate"], {"first_match_lag": 14, "extra_elapsed_ms": 1491,
+                                            "extra_v1_ms": 70})
+        self.assertEqual(run["recorded"], {"first_match_lag": 1, "extra_elapsed_ms": 100,
+                                           "extra_v1_ms": 5})
+        partial = replay(gap=True)
+        self.assertEqual(partial["end_reason"], "missing_slot")
+        self.assertEqual(partial["observations"], 2)
+        self.assertEqual(partial["candidate"], {"first_match_lag": None, "extra_elapsed_ms": 201,
+                                                "extra_v1_ms": 10})
+        direct = replay(joint=False, reverse=True)
+        self.assertEqual(direct["prior_joint_observations"], 0)
+        self.assertEqual(direct["recorded"]["extra_v1_ms"], 24)
+        self.assertEqual(direct["candidate"]["extra_elapsed_ms"], 303)
+
     def test_archive_recovery_lag_after_joint_failures(self):
         from reversal_lag import replay_grid_orders
         # A truncated ledger ends warmup with joint failures. Archive keeps

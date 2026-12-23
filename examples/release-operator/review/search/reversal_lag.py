@@ -391,6 +391,40 @@ def compare_paired_costs(rows, slots, groups):
                     break
         return measured, modeled
 
+    by_slot = dict(zip(slots, rows, strict=True))
+
+    def reversal_delay(group):
+        """Passing check cost before the first correct choice on each reversal.
+
+        Count only observed misses. A null lag means the run ended before
+        a match. Use the same scored interval for both orders, including
+        when the preceding failure was in the unscored warmup.
+        """
+        runs = group["exclusive_failure_reversals"] + [
+            run for run in group["after_joint_failure"] if run["joint_transition"] == "reversal"
+        ]
+        delays = []
+        for run in sorted(runs, key=lambda item: item["start_slot"]):
+            start, count = run["start_slot"], run["observations"]
+            failed = run["failed_check"]
+            passing = "boot" if failed == "archive" else "archive"
+            recorded_lag = next((i for i in range(count)
+                                 if (start + i in recorded_archive) == (failed == "archive")), None)
+
+            def penalty(lag):
+                misses = count if lag is None else lag
+                elapsed = fsum(float(by_slot[start + i]["evidence"][passing]["elapsedMs"])
+                               for i in range(misses))
+                return {"first_match_lag": lag, "extra_elapsed_ms": elapsed,
+                        "extra_v1_ms": misses * v1[passing]}
+
+            delays.append({"start_slot": start, "failed_check": failed, "observations": count,
+                           "prior_joint_observations": run.get("prior_joint_observations", 0),
+                           "end_reason": run["end_reason"],
+                           "candidate": penalty(run["observations_before_first_match"]),
+                           "recorded": penalty(recorded_lag)})
+        return delays
+
     logged, logged_v1 = terms(recorded_archive)
     comparisons = []
     # Order on a passing receipt cannot affect the sum. Each failure group
@@ -402,6 +436,7 @@ def compare_paired_costs(rows, slots, groups):
             "settings": group["settings"],
             "elapsed_ms": fsum(measured),
             "v1_ms": modeled,
+            "reversal_delay": reversal_delay(group),
             "elapsed_delta_ms": fsum(measured + [-x for x in logged]),
             "v1_delta_ms": modeled - logged_v1,
         })
