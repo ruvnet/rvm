@@ -510,6 +510,13 @@ test("window command counts complementary timing files without scoring untimed a
   assert.deepEqual(report.missingSlots, [3]);
   assert.equal(report.observedDelayMs, undefined);
   assert.equal(JSON.parse(run().stderr).error, "incomplete-timings");
+  const request = {id: "audit-1", checkpointSha256: hash(bytes), receiptIndex: 0,
+    fields: ["archiveElapsedMs", "bootElapsedMs"]};
+  for (const args of [[], ["--headroom"], ["--score-window", "1", "1"]]) {
+    const failed = run(...args);
+    assert.equal(failed.status, 1);
+    assert.deepEqual(JSON.parse(failed.stderr).missingTimingRequests, [request]);
+  }
   const scored = run("--score-window", "2", "2");
   assert.equal(scored.status, 0, scored.stderr);
   assert.deepEqual(JSON.parse(scored.stdout), {
@@ -966,4 +973,39 @@ test("a full boot duration cannot round up into the guest startup interval", () 
       }
     }
   }
+});
+
+test("missing durations identify a single source row across overlapping snapshots", () => {
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const snapshot = slots => JSON.stringify({schema: 1, receipts: slots.map(slot => ({
+    id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true, bootMs: 2}}
+  }))});
+  const pair = (bytes, rows) => [bytes, JSON.stringify({
+    model: "full-check-elapsed-ms-v1", checkpointSha256: hash(bytes), rows
+  })];
+  const left = snapshot([1, 2, 3]), right = snapshot([2, 3, 4]);
+  const a = pair(left, [{id: "audit-2", archiveElapsedMs: 10}, {id: "audit-3", bootElapsedMs: 8}]);
+  const b = pair(right, [{id: "audit-3", archiveElapsedMs: 11}, {id: "audit-4", bootElapsedMs: 9}]);
+  const binding = hash(left) < hash(right) ? left : right;
+  const requests = [
+    {id: "audit-1", checkpointSha256: hash(left), receiptIndex: 0, fields: ["archiveElapsedMs", "bootElapsedMs"]},
+    {id: "audit-2", checkpointSha256: hash(binding), receiptIndex: binding === left ? 1 : 0, fields: ["bootElapsedMs"]},
+    {id: "audit-4", checkpointSha256: hash(right), receiptIndex: 2, fields: ["archiveElapsedMs"]}
+  ];
+  for (const pairs of [[a, b, a], [b, a, b]]) {
+    assert.throws(() => replayTimingHistory(pairs), error => {
+      assert.deepEqual(error.missingTimingRequests, requests);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+  // Supply only the requested fields in separate files bound to the chosen bytes.
+  const evidence = [{archiveElapsedMs: 7, bootElapsedMs: 6}, {bootElapsedMs: 5}, {archiveElapsedMs: 12}];
+  const additions = requests.map(({id, checkpointSha256}, i) =>
+    pair(checkpointSha256 === hash(left) ? left : right, [{id, ...evidence[i]}]));
+  const result = replayTimingHistory([a, b, ...additions]);
+  assert.equal(result.cases, 4);
+  assert.equal(result.observedDelayMs, 68);
+  assert.equal(result.v1ModeledDelayMs, 116);
 });

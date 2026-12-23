@@ -163,11 +163,36 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows}, timingOrigin
   return {checkpoint, source};
 }
 
-function scoreWithSources(score, input, sources, ...args) {
+// Each missing duration needs one exact checkpoint binding. Identical
+// overlapping receipts can use either source. Choose the lowest digest so
+// changing input order never changes a request. Never emit timing values.
+function missingTimingRequests(missing, byDigest) {
+  const requests = new Map();
+  for (const check of ["archive", "boot"]) {
+    for (const id of missing[check]) {
+      if (!requests.has(id)) requests.set(id, {id, fields: []});
+      requests.get(id).fields.push(check + "ElapsedMs");
+    }
+  }
+  for (const [checkpointSha256, checkpoint] of byDigest) {
+    for (const [receiptIndex, {id}] of checkpoint.receipts.entries()) {
+      const row = requests.get(id);
+      if (row && (!row.checkpointSha256 || checkpointSha256 < row.checkpointSha256)) {
+        row.checkpointSha256 = checkpointSha256;
+        row.receiptIndex = receiptIndex;
+      }
+    }
+  }
+  return [...requests.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
+}
+
+function scoreWithSources(score, input, sources, byDigest, ...args) {
   try {
     return score(input, ...args);
   } catch (error) {
     if (error.coverage || error.timingInterval || error.incompleteWindow) error.sources = sources;
+    if (error.missingTimingIds)
+      error.missingTimingRequests = missingTimingRequests(error.missingTimingIds, byDigest);
     throw error;
   }
 }
@@ -175,7 +200,8 @@ function scoreWithSources(score, input, sources, ...args) {
 export function joinTimingFile(checkpointBytes, timingBytes) {
   const pair = readTimingPair(timingBytes, timingSource(checkpointBytes, timingBytes));
   const joined = attachTimings(parseCheckpoint(checkpointBytes, pair.source), pair);
-  return {...joined, score: scoreWithSources(replay, joined.checkpoint, [joined.source])};
+  const byDigest = new Map([[joined.source.checkpointSha256, joined.checkpoint]]);
+  return {...joined, score: scoreWithSources(replay, joined.checkpoint, [joined.source], byDigest)};
 }
 
 export function replayTimingFile(checkpointBytes, timingBytes) {
@@ -251,12 +277,12 @@ function collectTimingHistory(pairs) {
   }
   const snapshots = [...checkpoints.values()];
   const sources = [...sourcesByTimingDigest.values()];
-  return {checkpoints: snapshots, sources};
+  return {checkpoints: snapshots, sources, byDigest: checkpoints};
 }
 
 export function joinTimingHistory(pairs) {
-  const {checkpoints, sources} = collectTimingHistory(pairs);
-  return {checkpoints, score: scoreWithSources(replayHistory, checkpoints, sources), sources};
+  const {checkpoints, sources, byDigest} = collectTimingHistory(pairs);
+  return {checkpoints, score: scoreWithSources(replayHistory, checkpoints, sources, byDigest), sources};
 }
 
 export function replayTimingHistory(pairs) {
@@ -291,12 +317,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const pairs = readPairs();
     let result;
     if (slots) {
-      const {checkpoints, sources} = collectTimingHistory(pairs);
+      const {checkpoints, sources, byDigest} = collectTimingHistory(pairs);
       const evaluate = scoreWindow ? replayWindow : receiptWindowCoverage;
-      result = {...scoreWithSources(evaluate, checkpoints, sources, ...slots), sources};
+      result = {...scoreWithSources(evaluate, checkpoints, sources, byDigest, ...slots), sources};
     } else if (headroom) {
-      const {checkpoints, sources} = collectTimingHistory(pairs);
-      result = {...scoreWithSources(orderHeadroomHistory, checkpoints, sources), sources};
+      const {checkpoints, sources, byDigest} = collectTimingHistory(pairs);
+      result = {...scoreWithSources(orderHeadroomHistory, checkpoints, sources, byDigest), sources};
     } else {
       result = paths.length === 2 ? replayTimingFile(...pairs.next().value) : replayTimingHistory(pairs);
     }
@@ -350,6 +376,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, sources: error.sources}));
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck,
+        missingTimingRequests: error.missingTimingRequests,
         missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
         widestSavingsInterval: error.widestSavingsInterval,
