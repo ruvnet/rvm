@@ -577,7 +577,37 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(group["after_joint_failure"], [
             {"start_slot": 132, "failed_check": "archive", "observations": 16,
              "observations_before_first_match": 14, "end_reason": "both_passed",
-             "prior_joint_observations": 32, "joint_onset_observed": False}])
+             "prior_joint_observations": 32, "joint_onset_observed": False,
+             "joint_transition": "unknown"}])
+
+    def test_joint_burst_can_hide_a_change_of_failing_check(self):
+        from reversal_lag import replay_grid_orders
+
+        def replay(before, after, gap=0):
+            rows = []
+            for index, failed in enumerate([before] * 16 + ["both"] + [after] * 16):
+                slot = index + (gap if index >= 16 else 0)
+                evidence = {name: {"ok": failed not in (name, "both")}
+                            for name in ("archive", "boot")}
+                rows.append({"id": f"audit-{slot}", "mode": "audit", "evidence": evidence})
+            report = replay_grid_orders({"schema": 1, "generation": len(rows),
+                                         "lastSlot": 32 + gap, "receipts": rows})
+            logged, = report["recorded_after_joint_failure"]
+            group = next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+            modeled, = group["after_joint_failure"]
+            self.assertEqual(logged["joint_transition"], modeled["joint_transition"])
+            self.assertIsNone(logged["first_confirmed_match_lag"])
+            self.assertEqual(logged["earliest_possible_match_lag"], 0)
+            self.assertEqual(report["recorded_exclusive_failure_reversals"], [])
+            return modeled["joint_transition"], modeled["observations_before_first_match"]
+
+        # Identical joint exposure and identical following archive failures.
+        self.assertEqual(replay("archive", "archive"), ("same_failure", 0))
+        self.assertEqual(replay("boot", "archive"), ("reversal", 14))
+        self.assertEqual(replay("archive", "boot")[0], "reversal")
+        self.assertEqual(replay("boot", "boot")[0], "same_failure")
+        self.assertEqual(replay("healthy", "boot")[0], "both_passed_before_joint")
+        self.assertEqual(replay("boot", "archive", gap=1)[0], "unknown")
 
     def test_joint_exposure_length_requires_contiguous_receipts(self):
         from reversal_lag import replay_grid_orders

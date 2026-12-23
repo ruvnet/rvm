@@ -313,7 +313,19 @@ def exclusive_failure_runs(archive_only, boot_only, correct_slots, outcomes_by_s
                     first_joint -= 1
                 # Without an adjacent nonjoint receipt the count is a lower bound.
                 run["prior_joint_observations"] = start - first_joint
-                run["joint_onset_observed"] = first_joint - 1 in outcomes_by_slot
+                before_joint = outcomes_by_slot.get(first_joint - 1)
+                run["joint_onset_observed"] = before_joint is not None
+                # Compare the exclusive outcomes on either side of the burst.
+                # The lag clock still starts at the first exclusive outcome.
+                if before_joint is None:
+                    transition = "unknown"
+                elif all(before_joint):
+                    transition = "both_passed_before_joint"
+                elif before_joint == outcomes_by_slot[start]:
+                    transition = "same_failure"
+                else:
+                    transition = "reversal"
+                run["joint_transition"] = transition
             runs.append(run)
     return sorted(runs, key=lambda run: run["start_slot"])
 
