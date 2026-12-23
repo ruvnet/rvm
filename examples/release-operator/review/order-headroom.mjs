@@ -187,9 +187,11 @@ function summarize({ receipts, score }) {
     } : null,
     totalDiagnosticElapsedMs: sumPairedDeltas(measuredDurations),
     elapsedAfterFirstFailureMs: sumPairedDeltas(durationsAfterFirstFailure),
+    measuredDiagnosticCosts: score.measuredDiagnosticCosts,
+    pairedArchiveMinusBoot: score.pairedArchiveMinusBoot,
     elapsedMsByDiagnostic: {
-      archive: sumPairedDeltas(receipts.map(row => row.evidence.archive.elapsedMs)),
-      boot: sumPairedDeltas(receipts.map(row => row.evidence.boot.elapsedMs))
+      archive: score.measuredDiagnosticCosts.archive.observedMs,
+      boot: score.measuredDiagnosticCosts.boot.observedMs
     },
     largestV1ReportingDelayError,
     v1ReportingDelayUnderestimatedCases: {lower: underestimatedReportingDelays, upper: underestimatedReportingDelays},

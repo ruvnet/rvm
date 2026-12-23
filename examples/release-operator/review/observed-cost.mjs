@@ -653,6 +653,32 @@ function sharedReportingUpper(intervals, rank) {
   return pooled.sort((a, b) => b - a)[intervals.length - rank];
 }
 
+function diagnosticCosts(receipts, complete) {
+  // Compare each full measurement with v1 on exactly the same receipts.
+  // Different diagnostics can have different samples when pairs are incomplete.
+  const measuredDiagnosticCosts = {};
+  for (const check of ["archive", "boot"]) {
+    const durations = receipts.map(row => row.evidence[check].elapsedMs).filter(ms => ms !== undefined);
+    measuredDiagnosticCosts[check] = {
+      cases: durations.length,
+      observedMs: durations.length ? sumPairedDeltas(durations) : null,
+      v1ModeledMs: durations.length ? durations.length * v1Costs[check] : null
+    };
+  }
+  // Use the intersection for a paired comparison; the marginal samples can differ.
+  const pairedTerms = [];
+  for (const {evidence: {archive, boot}} of receipts) {
+    if (archive.elapsedMs !== undefined && boot.elapsedMs !== undefined)
+      pairedTerms.push(archive.elapsedMs, -boot.elapsedMs);
+  }
+  const pairedArchiveMinusBoot = {
+    cases: complete,
+    observedMs: complete ? sumPairedDeltas(pairedTerms) : null,
+    v1ModeledMs: complete ? complete * (v1Costs.archive - v1Costs.boot) : null
+  };
+  return {measuredDiagnosticCosts, pairedArchiveMinusBoot};
+}
+
 function replayReceipts(receipts, previousSlot = -1,
     {singleRetainedHistory = false, generationById, startupGenerations = generationById, ledgerLimits = new Map()} = {}) {
   const validated = [];
@@ -1123,28 +1149,7 @@ function replayReceipts(receipts, previousSlot = -1,
       const missing = contributing.filter(check => evidence[check].elapsedMs === undefined);
       error.p95UpperRecovery.push({id, missing, bestUpperMs});
     }
-    // Compare each full measurement with v1 on exactly the same receipts.
-    // Different diagnostics can have different samples when pairs are incomplete.
-    error.measuredDiagnosticCosts = {};
-    for (const check of ["archive", "boot"]) {
-      const durations = receipts.map(row => row.evidence[check].elapsedMs).filter(ms => ms !== undefined);
-      error.measuredDiagnosticCosts[check] = {
-        cases: durations.length,
-        observedMs: durations.length ? sumPairedDeltas(durations) : null,
-        v1ModeledMs: durations.length ? durations.length * v1Costs[check] : null
-      };
-    }
-    // Use the intersection for a paired comparison; the marginal samples can differ.
-    const pairedTerms = [];
-    for (const {evidence: {archive, boot}} of receipts) {
-      if (archive.elapsedMs !== undefined && boot.elapsedMs !== undefined)
-        pairedTerms.push(archive.elapsedMs, -boot.elapsedMs);
-    }
-    error.pairedArchiveMinusBoot = {
-      cases: coverage.complete,
-      observedMs: coverage.complete ? sumPairedDeltas(pairedTerms) : null,
-      v1ModeledMs: coverage.complete ? coverage.complete * (v1Costs.archive - v1Costs.boot) : null
-    };
+    Object.assign(error, diagnosticCosts(receipts, coverage.complete));
     const startup = receipts.filter(({evidence: {boot}}) =>
       boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
       .map(({id, evidence: {boot}}) => ({receiptId: id, bootMs: boot.bootMs}))
@@ -1228,6 +1233,7 @@ function replayReceipts(receipts, previousSlot = -1,
     throw error;
   }
   return {model:"observed-cost-replay-v1", cases:receipts.length,
+    ...diagnosticCosts(receipts, coverage.complete),
     // With both full durations present every lower endpoint is exact.
     reportingDelayP95: {rank, observedMs: lowerMs, v1ModeledMs},
     v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,

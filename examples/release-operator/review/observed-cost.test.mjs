@@ -119,6 +119,11 @@ test("a rolling history can span the full 90 day trial", () => {
       remainingCases: 359, minimumLowerMs: 359 * 45.75, maximumUpperMs: 359 * 45.75,
       lostStrictPreferenceByOmitting: []
     },
+    measuredDiagnosticCosts: {
+      archive: {cases: 360, observedMs: 4770, v1ModeledMs: 8640},
+      boot: {cases: 360, observedMs: 16470, v1ModeledMs: 1800}
+    },
+    pairedArchiveMinusBoot: {cases: 360, observedMs: -11700, v1ModeledMs: 6840},
     observedDelayMs: 360 * 13.25, v1ModeledDelayMs: 360 * 24
   });
   assert.throws(() => replayHistory([...history, snapshot(rows.slice(360))]), /360/);
@@ -195,6 +200,11 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     const model = first==="archive" && !a ? 24 : first==="boot" && !b ? 5 : 29;
     assert.deepEqual(run(row), {
       model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
+      measuredDiagnosticCosts: {
+        archive: {cases: 1, observedMs: 13.25, v1ModeledMs: 24},
+        boot: {cases: 1, observedMs: 45.75, v1ModeledMs: 5}
+      },
+      pairedArchiveMinusBoot: {cases: 1, observedMs: -32.5, v1ModeledMs: 19},
       fixedDurationBootFirstMinusArchiveFirstMs: {lower: difference, upper: difference},
       fixedDurationOrderLeaveOneOut: null,
       v1ReportingDelayAbsoluteErrorP95Ms: Math.abs(observed - model),
@@ -3776,4 +3786,28 @@ test("a rounded tie in total delays does not erase a small fixed order advantage
   assert.equal(report.fixedOrderDelayMs.bootFirst, report.fixedOrderDelayMs.archiveFirst);
   assert.deepEqual(report.fixedDurationBootFirstMinusArchiveFirstMs, {lower: -tiny, upper: -tiny});
   assert.deepEqual(report.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, ["audit-2"]);
+});
+
+test("equal total delay can hide a reversal of paired diagnostic costs after the final measurement", () => {
+  const row = receipt("archive", true, true);
+  row.evidence.archive.elapsedMs = 5;
+  delete row.evidence.boot.elapsedMs;
+  const snapshot = {schema: 1, receipts: [row]};
+  assert.throws(() => replay(snapshot), error => {
+    assert.deepEqual(error.pairedArchiveMinusBoot, {cases: 0, observedMs: null, v1ModeledMs: null});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  row.evidence.boot.elapsedMs = 24;
+  for (const score of [replay(snapshot), replayHistory([snapshot, snapshot]), orderHeadroomHistory([snapshot])]) {
+    assert.equal(score.observedDelayMs, 29);
+    assert.equal(score.v1ModeledDelayMs, 29);
+    assert.deepEqual(score.pairedArchiveMinusBoot, {cases: 1, observedMs: -19, v1ModeledMs: 19});
+    assert.deepEqual(score.measuredDiagnosticCosts, {
+      archive: {cases: 1, observedMs: 5, v1ModeledMs: 24},
+      boot: {cases: 1, observedMs: 24, v1ModeledMs: 5}
+    });
+    // Both checks pass, so the cost reversal alone predicts no order advantage.
+    assert.deepEqual(score.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 0, upper: 0});
+  }
 });

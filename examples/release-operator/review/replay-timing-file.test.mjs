@@ -526,6 +526,11 @@ test("window command counts complementary timing files without scoring untimed a
     v1FailureDelayAbsoluteErrorP95: {cases: 1, rank: 1, lowerMs: 19, observedMs: 19},
     fixedDurationBootFirstMinusArchiveFirstMs: {lower: 7, upper: 7},
     fixedDurationOrderLeaveOneOut: null,
+    measuredDiagnosticCosts: {
+      archive: {cases: 1, observedMs: 5, v1ModeledMs: 24},
+      boot: {cases: 1, observedMs: 7, v1ModeledMs: 5}
+    },
+    pairedArchiveMinusBoot: {cases: 1, observedMs: -2, v1ModeledMs: 19},
     cases: 1, observedDelayMs: 5, v1ModeledDelayMs: 24, sources
   });
   const incomplete = run("--score-window", "1", "2");
