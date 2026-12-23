@@ -407,6 +407,70 @@ class ReversalTests(unittest.TestCase):
                 distinct += 1
         self.assertEqual((equivalent, distinct), (45, 145))
 
+    def test_paired_grid_replay_can_reverse_the_v1_preference(self):
+        from reversal_lag import replay_grid_orders
+        # Both checks fail. v1 favors boot by 19 ms, while the measured
+        # pair makes boot 70 ms slower. The second receipt costs 11 either way.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"],
+                              "archive": {"ok": passed, "elapsedMs": archive},
+                              "boot": {"ok": passed, "elapsedMs": boot}}}
+                for i, (passed, archive, boot) in enumerate([(False, 10, 80), (True, 7, 4)])]
+        checkpoint = {"schema": 1, "generation": 2, "lastSlot": 1, "receipts": rows}
+        plain = replay_grid_orders(checkpoint)
+        report = replay_grid_orders(checkpoint, paired_costs=True)
+        costs = report.pop("paired_costs")
+        self.assertEqual(plain, report)
+        self.assertEqual(costs["recorded"], {"elapsed_ms": 21, "v1_ms": 53})
+        by_setting = {name: group for group in costs["groups"] for name in group["settings"]}
+        self.assertEqual(len(by_setting), 20)
+        self.assertEqual(by_setting["cost2p8"]["elapsed_ms"], 91)
+        self.assertEqual(by_setting["cost2p8"]["v1_ms"], 34)
+        self.assertEqual(by_setting["cost2p8"]["elapsed_delta_ms"], 70)
+        self.assertEqual(by_setting["cost2p8"]["v1_delta_ms"], -19)
+        self.assertEqual(by_setting["cost16p1"]["elapsed_delta_ms"], 0)
+        # A missing second duration invalidates even a first-check failure.
+        boot = rows[0]["evidence"]["boot"]
+        del boot["elapsedMs"]
+        boot["bootMs"] = 80
+        with self.assertRaises(ValueError):
+            replay_grid_orders(checkpoint, paired_costs=True)
+        for invalid in (None, True, -1, 79.49, float("nan"), float("inf"), 86400001):
+            boot["elapsedMs"] = invalid
+            with self.assertRaises(ValueError):
+                replay_grid_orders(checkpoint, paired_costs=True)
+        boot["elapsedMs"] = 80
+        del rows[1]["evidence"]["order"]
+        with self.assertRaises(ValueError):
+            replay_grid_orders(checkpoint, paired_costs=True)
+
+    def test_paired_cost_cli_rejects_missing_or_rounded_evidence(self):
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--checkpoint", str(path), "--paired-costs"]
+            row = {"id": "audit-1", "mode": "audit", "actualMoneyMovedCents": 0,
+                   "evidence": {"order": ["archive", "boot"], "archive": {"ok": False, "elapsedMs": 3},
+                                "boot": {"ok": True, "bootMs": 10, "elapsedMs": 9.5}}}
+            data = json.dumps({"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]})
+            path.write_text(data)
+            costs = json.loads(subprocess.check_output(command))["paired_costs"]
+            self.assertEqual(costs["recorded"], {"elapsed_ms": 3, "v1_ms": 24})
+            for bad in (data.replace(', "elapsedMs": 9.5', ''),
+                        data.replace('9.5', '9.49999999999999999'),
+                        data.replace('9.5', '86400000.000000001'),
+                        data.replace('"elapsedMs": 3', '"elapsedMs": 1e-400')):
+                path.write_text(bad)
+                result = subprocess.run(command, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"")
+
     def test_checkpoint_cli_rejects_conflicting_outcomes(self):
         import subprocess
         import sys

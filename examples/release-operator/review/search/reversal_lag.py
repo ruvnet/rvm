@@ -9,7 +9,8 @@ step responses do not estimate field latency or change a policy score.
 import argparse
 import json
 import re
-from math import comb, gcd
+from decimal import Decimal
+from math import comb, fsum, gcd
 
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
@@ -349,12 +350,66 @@ def guest_startup_lower_ms(boot):
     lower = max(0, rounded - 0.5)
     if "elapsedMs" in boot:
         elapsed = boot["elapsedMs"]
-        if type(elapsed) not in (int, float) or not lower <= elapsed <= 86_400_000:
+        if type(elapsed) not in (int, float, Decimal) or not lower <= elapsed <= 86_400_000:
             raise ValueError("Full boot duration conflicts with guest startup")
     return lower
 
 
-def replay_grid_orders(checkpoint):
+def compare_paired_costs(rows, slots, groups):
+    """Replay fixed receipt durations. Deltas are candidate minus recorded order."""
+    if not slots:
+        raise ValueError("Paired replay requires scored receipts")
+    v1 = {"archive": 24, "boot": 5}
+    recorded_archive = set()
+    for slot, row in zip(slots, rows, strict=True):
+        evidence = row["evidence"]
+        if "order" not in evidence:
+            raise ValueError(f"Missing recorded order at audit-{slot}")
+        if evidence["order"][0] == "archive":
+            recorded_archive.add(slot)
+        amounts = (row.get("actualMoneyMovedCents"), row.get("simulatedCostCents", 0),
+                   row.get("simulatedNetCents", 0))
+        if any(type(amount) is not int or amount != 0 for amount in amounts):
+            raise ValueError("Expected zero audit amounts")
+        for check in v1:
+            elapsed = evidence[check].get("elapsedMs")
+            if (type(elapsed) not in (int, float, Decimal) or not 0 <= elapsed <= 86_400_000
+                    or (elapsed != 0 and float(elapsed) == 0)):
+                raise ValueError(f"Missing or invalid {check} elapsedMs at audit-{slot}")
+        guest_startup_lower_ms(evidence["boot"])
+
+    def terms(archive_first):
+        measured = []
+        modeled = 0
+        for slot, row in zip(slots, rows, strict=True):
+            evidence = row["evidence"]
+            order = ("archive", "boot") if slot in archive_first else ("boot", "archive")
+            for check in order:
+                measured.append(float(evidence[check]["elapsedMs"]))
+                modeled += v1[check]
+                if not evidence[check]["ok"]:
+                    break
+        return measured, modeled
+
+    logged, logged_v1 = terms(recorded_archive)
+    comparisons = []
+    # Order on a passing receipt cannot affect the sum. Each failure group
+    # therefore shares one replay even if its settings differ on passes.
+    for group in groups:
+        measured, modeled = terms(set(group["archive_first_failed_slots"]))
+        # Sum signed terms directly to retain small differences on large totals.
+        comparisons.append({
+            "settings": group["settings"],
+            "elapsed_ms": fsum(measured),
+            "v1_ms": modeled,
+            "elapsed_delta_ms": fsum(measured + [-x for x in logged]),
+            "v1_delta_ms": modeled - logged_v1,
+        })
+    return {"cases": len(slots), "recorded": {"elapsed_ms": fsum(logged), "v1_ms": logged_v1},
+            "groups": comparisons}
+
+
+def replay_grid_orders(checkpoint, *, paired_costs=False):
     """Group frozen settings by their hypothetical first checks on recorded outcomes."""
     rows = checkpoint["receipts"]
     generation = checkpoint["generation"]
@@ -486,22 +541,34 @@ def replay_grid_orders(checkpoint):
         traces.append({"archive_first_slots": key, "settings": names,
                        "recorded_order_matches": len(known) - len(different),
                        "recorded_order_mismatches": len(different)})
-    return {"recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
-            "recorded_after_joint_failure": recorded_runs(after_joint=True),
-            "recorded_after_both_passed": recorded_runs(after_both_passed=True),
-            "compared_slots": slots[start:], "warmup_receipts": start,
-            "failed_slots": sorted(failed),
-            "failure_order_groups": ranked_groups,
-            "unknown_order_slots": sorted(compared - known), "groups": traces}
+    report = {
+        "recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
+        "recorded_after_joint_failure": recorded_runs(after_joint=True),
+        "recorded_after_both_passed": recorded_runs(after_both_passed=True),
+        "compared_slots": slots[start:], "warmup_receipts": start,
+        "failed_slots": sorted(failed),
+        "failure_order_groups": ranked_groups,
+        "unknown_order_slots": sorted(compared - known), "groups": traces,
+    }
+    if paired_costs:
+        report["paired_costs"] = compare_paired_costs(rows[start:], slots[start:], ranked_groups)
+    return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
+    parser.add_argument("--paired-costs", action="store_true",
+                        help="require both full elapsedMs values per scored receipt and compare with v1")
     args = parser.parse_args()
+    if args.paired_costs and not args.checkpoint:
+        parser.error("--paired-costs requires --checkpoint")
     if args.checkpoint:
         with open(args.checkpoint, encoding="utf-8") as source:
-            report = replay_grid_orders(json.load(source, object_pairs_hook=unique_checkpoint_members))
+            # Preserve the original timing precision for range and startup checks.
+            checkpoint = json.load(source, object_pairs_hook=unique_checkpoint_members,
+                                   parse_float=Decimal if args.paired_costs else float)
+        report = replay_grid_orders(checkpoint, paired_costs=args.paired_costs)
     else:
         report = [limits(w, p) for p in PRIORS for w in WIDTHS]
     print(json.dumps(report, indent=2))
