@@ -124,6 +124,10 @@ test("a rolling history can span the full 90 day trial", () => {
       boot: {cases: 360, observedMs: 16470, v1ModeledMs: 1800}
     },
     pairedArchiveMinusBoot: {cases: 360, observedMs: -11700, v1ModeledMs: 6840},
+    pairedDurationByFirstCheck: {
+      archive: {archiveFaster: 360, bootFaster: 0, tied: 0},
+      boot: {archiveFaster: 0, bootFaster: 0, tied: 0}
+    },
     observedDelayMs: 360 * 13.25, v1ModeledDelayMs: 360 * 24
   });
   assert.throws(() => replayHistory([...history, snapshot(rows.slice(360))]), /360/);
@@ -205,6 +209,10 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
         boot: {cases: 1, observedMs: 45.75, v1ModeledMs: 5}
       },
       pairedArchiveMinusBoot: {cases: 1, observedMs: -32.5, v1ModeledMs: 19},
+      pairedDurationByFirstCheck: {
+        archive: {archiveFaster: Number(first === "archive"), bootFaster: 0, tied: 0},
+        boot: {archiveFaster: Number(first === "boot"), bootFaster: 0, tied: 0}
+      },
       fixedDurationBootFirstMinusArchiveFirstMs: {lower: difference, upper: difference},
       fixedDurationOrderLeaveOneOut: null,
       v1ReportingDelayAbsoluteErrorP95Ms: Math.abs(observed - model),
@@ -3810,4 +3818,45 @@ test("equal total delay can hide a reversal of paired diagnostic costs after the
     // Both checks pass, so the cost reversal alone predicts no order advantage.
     assert.deepEqual(score.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 0, upper: 0});
   }
+});
+
+test("identical means by order can hide opposite paired duration rankings", () => {
+  // Each check averages 4 ms in each recorded order. Two short first
+  // checks are offset by a single long one, unlike six actual ties.
+  const rows = [1, 1, 10, 1, 1, 10].map((ms, i) => {
+    const first = i < 3 ? "archive" : "boot";
+    const row = {...receipt(first, true, true), id: "audit-" + (i + 1)};
+    row.evidence[first].elapsedMs = ms;
+    row.evidence[row.evidence.order[1]].elapsedMs = 4;
+    return row;
+  });
+  const ties = structuredClone(rows);
+  for (const {evidence} of ties) evidence[evidence.order[0]].elapsedMs = 4;
+  const snapshot = receipts => ({schema: 1, receipts});
+  const history = [snapshot(rows.slice(0, 4)), snapshot(rows.slice(2))];
+  const summary = orderHeadroomHistory(history);
+  const control = orderHeadroomHistory([snapshot(ties)]);
+  assert.deepEqual(summary.measuredByFirstCheck, control.measuredByFirstCheck);
+  assert.deepEqual(summary.pairedArchiveMinusBoot, control.pairedArchiveMinusBoot);
+  assert.equal(summary.observedDelayMs, control.observedDelayMs);
+  const counts = {
+    archive: {archiveFaster: 2, bootFaster: 1, tied: 0},
+    boot: {archiveFaster: 1, bootFaster: 2, tied: 0}
+  };
+  for (const score of [summary, replayHistory(history), run(...rows)]) {
+    assert.deepEqual(score.pairedDurationByFirstCheck, counts);
+    assert.deepEqual(score.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 0, upper: 0});
+  }
+  assert.deepEqual(control.pairedDurationByFirstCheck, {
+    archive: {archiveFaster: 0, bootFaster: 0, tied: 3},
+    boot: {archiveFaster: 0, bootFaster: 0, tied: 3}
+  });
+  delete rows[3].evidence.boot.elapsedMs;
+  assert.throws(() => replayHistory(history), error => {
+    assert.deepEqual(error.pairedDurationByFirstCheck, {
+      archive: counts.archive, boot: {archiveFaster: 1, bootFaster: 1, tied: 0}
+    });
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
 });

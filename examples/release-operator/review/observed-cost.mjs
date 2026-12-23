@@ -667,16 +667,26 @@ function diagnosticCosts(receipts, complete) {
   }
   // Use the intersection for a paired comparison; the marginal samples can differ.
   const pairedTerms = [];
-  for (const {evidence: {archive, boot}} of receipts) {
-    if (archive.elapsedMs !== undefined && boot.elapsedMs !== undefined)
-      pairedTerms.push(archive.elapsedMs, -boot.elapsedMs);
+  // Duration rankings describe observed pairs only. They do not estimate
+  // the reporting delay saved by changing order, even when one check is faster.
+  const pairedDurationByFirstCheck = {
+    archive: {archiveFaster: 0, bootFaster: 0, tied: 0},
+    boot: {archiveFaster: 0, bootFaster: 0, tied: 0}
+  };
+  for (const {evidence: {archive, boot, order}} of receipts) {
+    if (archive.elapsedMs === undefined || boot.elapsedMs === undefined) continue;
+    pairedTerms.push(archive.elapsedMs, -boot.elapsedMs);
+    const counts = pairedDurationByFirstCheck[order[0]];
+    if (archive.elapsedMs < boot.elapsedMs) counts.archiveFaster++;
+    else if (boot.elapsedMs < archive.elapsedMs) counts.bootFaster++;
+    else counts.tied++;
   }
   const pairedArchiveMinusBoot = {
     cases: complete,
     observedMs: complete ? sumPairedDeltas(pairedTerms) : null,
     v1ModeledMs: complete ? complete * (v1Costs.archive - v1Costs.boot) : null
   };
-  return {measuredDiagnosticCosts, pairedArchiveMinusBoot};
+  return {measuredDiagnosticCosts, pairedArchiveMinusBoot, pairedDurationByFirstCheck};
 }
 
 function replayReceipts(receipts, previousSlot = -1,
@@ -1693,6 +1703,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
         measuredDiagnosticCosts: error.measuredDiagnosticCosts,
         pairedArchiveMinusBoot: error.pairedArchiveMinusBoot,
+        pairedDurationByFirstCheck: error.pairedDurationByFirstCheck,
         timedObservedDelayMs: error.timedObservedDelayMs,
         unpairedFirstFailureDelay: error.unpairedFirstFailureDelay,
         v1ModeledDelayMs: error.v1ModeledDelayMs, timedV1ModeledDelayMs: error.timedV1ModeledDelayMs, missingSlotRanges: error.missingSlotRanges, ...provenance()}));
