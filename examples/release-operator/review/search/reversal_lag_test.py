@@ -562,6 +562,54 @@ class ReversalTests(unittest.TestCase):
             "joint_failure_reordered_slots": [3], "unknown_order_slots": [4],
             "same_order_slots": [5]})
 
+    def test_archive_failure_boot_exposure_for_each_grid_order(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "archive": {"ok": True}, "boot": {"ok": True, "bootMs": 2316},
+            "order": ["archive", "boot"]}} for i in range(33)]
+        checkpoint = {"schema": 1, "generation": len(rows), "lastSlot": 32, "receipts": rows}
+        last = rows[-1]["evidence"]
+        last["archive"]["ok"] = False
+
+        def exposures():
+            return {setting: group["archive_failure_boot_exposure"]
+                    for group in replay_grid_orders(checkpoint)["failure_order_groups"]
+                    for setting in group["settings"]}
+
+        # After 32 healthy observations every frozen setting puts boot first.
+        result = exposures()
+        self.assertEqual(len(result), 20)
+        for entries in result.values():
+            self.assertEqual(entries, [{"slot": 32, "passing_boot": "added",
+                                        "guest_startup_lower_ms": 2315.5, "v1_boot_ms": 5}])
+        last["boot"]["elapsedMs"] = 2315.49
+        with self.assertRaises(ValueError):
+            exposures()
+        last["boot"]["elapsedMs"] = 2500
+        self.assertEqual(exposures(), result)
+        del last["boot"]["elapsedMs"]
+        del last["boot"]["bootMs"]
+        self.assertIsNone(exposures()["cost16p1"][0]["guest_startup_lower_ms"])
+        last["boot"]["bootMs"] = 0
+        self.assertEqual(exposures()["cost16p1"][0]["guest_startup_lower_ms"], 0)
+        for invalid in (-1, True, 1.5, "2316", None, 86400001):
+            last["boot"]["bootMs"] = invalid
+            with self.assertRaises(ValueError):
+                exposures()
+
+        last["boot"]["bootMs"] = 2316
+        last["order"] = ["boot", "archive"]
+        self.assertFalse(any(exposures().values()))
+        for row in rows[:-1]:
+            row["evidence"]["archive"]["ok"] = False
+            row["evidence"].pop("order")
+        self.assertEqual(exposures()["cost16p1"], [
+            {"slot": 32, "passing_boot": "avoided", "guest_startup_lower_ms": 2315.5,
+             "v1_boot_ms": 5}])
+        last["boot"]["ok"] = False
+        self.assertFalse(any(exposures().values()))
+
     def test_archive_recovery_lag_after_joint_failures(self):
         from reversal_lag import replay_grid_orders
         # A truncated ledger ends warmup with joint failures. Archive keeps

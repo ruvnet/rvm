@@ -337,6 +337,23 @@ def unique_checkpoint_members(pairs):
     return result
 
 
+def guest_startup_lower_ms(boot):
+    """Bound only the nested startup interval timed by the workbench."""
+    if "bootMs" not in boot:
+        return None
+    rounded = boot["bootMs"]
+    if type(rounded) is not int or not 0 <= rounded <= 86_400_000:
+        raise ValueError("Expected a rounded guest startup duration within one day")
+    # headless.mjs rounds to the nearest millisecond. A full boot must
+    # include this interval, but also includes setup and version checking.
+    lower = max(0, rounded - 0.5)
+    if "elapsedMs" in boot:
+        elapsed = boot["elapsedMs"]
+        if type(elapsed) not in (int, float) or not lower <= elapsed <= 86_400_000:
+            raise ValueError("Full boot duration conflicts with guest startup")
+    return lower
+
+
 def replay_grid_orders(checkpoint):
     """Group frozen settings by their hypothetical first checks on recorded outcomes."""
     rows = checkpoint["receipts"]
@@ -409,6 +426,8 @@ def replay_grid_orders(checkpoint):
     recorded_archive = {slot for slot in known if recorded_first[slot] == "archive"}
     known_failures = failed & known
     outcomes_by_slot = dict(zip(slots, outcomes))
+    startup_bounds = {slot: guest_startup_lower_ms(row["evidence"]["boot"])
+                      for slot, row in zip(slots, rows) if slot in archive_only and slot in known}
     ranked_groups = []
     for key, (joint_choices, wins) in profiles.items():
         dominated = [name for peer, (peer_joint, peer_wins) in profiles.items()
@@ -424,7 +443,16 @@ def replay_grid_orders(checkpoint):
             "unknown_order_slots": sorted(failed - known),
             "same_order_slots": sorted(known_failures - reordered),
         }
-        ranked_groups.append({"exclusive_failure_reversals": exclusive_failure_runs(
+        # Holding each check's duration fixed, only a reordered archive-only
+        # failure moves a passing boot across the first failure report.
+        # Keep gross exposures separate: subtracting lower bounds is unsound.
+        exposure = [
+            {"slot": slot, "passing_boot": "added" if slot in recorded_archive else "avoided",
+             "guest_startup_lower_ms": startup_bounds[slot], "v1_boot_ms": 5}
+            for slot in sorted(reordered & archive_only)
+        ]
+        ranked_groups.append({"archive_failure_boot_exposure": exposure,
+                              "exclusive_failure_reversals": exclusive_failure_runs(
                                   archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=False),
                               "after_joint_failure": exclusive_failure_runs(
                                   archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=True),
