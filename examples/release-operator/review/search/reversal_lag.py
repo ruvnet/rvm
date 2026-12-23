@@ -10,7 +10,8 @@ import argparse
 import json
 import re
 from decimal import Decimal
-from math import comb, fsum, gcd
+from fractions import Fraction
+from math import comb, gcd
 
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
@@ -361,6 +362,7 @@ def compare_paired_costs(rows, slots, groups):
         raise ValueError("Paired replay requires scored receipts")
     v1 = {"archive": 24, "boot": 5}
     recorded_archive = set()
+    durations = {}
     for slot, row in zip(slots, rows, strict=True):
         evidence = row["evidence"]
         if "order" not in evidence:
@@ -376,22 +378,23 @@ def compare_paired_costs(rows, slots, groups):
             if (type(elapsed) not in (int, float, Decimal) or not 0 <= elapsed <= 86_400_000
                     or (elapsed != 0 and float(elapsed) == 0)):
                 raise ValueError(f"Missing or invalid {check} elapsedMs at audit-{slot}")
+            # Preserve the supplied decimal through addition and subtraction.
+            # Rounding individual terms can turn an exact tie into a win.
+            durations[slot, check] = Fraction(elapsed) if elapsed else Fraction(0)
         guest_startup_lower_ms(evidence["boot"])
 
     def terms(archive_first):
-        measured = []
+        measured = Fraction(0)
         modeled = 0
         for slot, row in zip(slots, rows, strict=True):
             evidence = row["evidence"]
             order = ("archive", "boot") if slot in archive_first else ("boot", "archive")
             for check in order:
-                measured.append(float(evidence[check]["elapsedMs"]))
+                measured += durations[slot, check]
                 modeled += v1[check]
                 if not evidence[check]["ok"]:
                     break
         return measured, modeled
-
-    by_slot = dict(zip(slots, rows, strict=True))
 
     def reversal_delay(group):
         """Passing check cost before the first correct choice on each reversal.
@@ -413,8 +416,7 @@ def compare_paired_costs(rows, slots, groups):
 
             def penalty(lag):
                 misses = count if lag is None else lag
-                elapsed = fsum(float(by_slot[start + i]["evidence"][passing]["elapsedMs"])
-                               for i in range(misses))
+                elapsed = float(sum(durations[start + i, passing] for i in range(misses)))
                 return {"first_match_lag": lag, "extra_elapsed_ms": elapsed,
                         "extra_v1_ms": misses * v1[passing]}
 
@@ -431,16 +433,19 @@ def compare_paired_costs(rows, slots, groups):
     # therefore shares one replay even if its settings differ on passes.
     for group in groups:
         measured, modeled = terms(set(group["archive_first_failed_slots"]))
-        # Sum signed terms directly to retain small differences on large totals.
+        # Round only at the JSON boundary. Never report a nonzero difference as a tie.
+        delta = measured - logged
+        if delta and float(delta) == 0:
+            raise ValueError("Paired delay difference too small to represent")
         comparisons.append({
             "settings": group["settings"],
-            "elapsed_ms": fsum(measured),
+            "elapsed_ms": float(measured),
             "v1_ms": modeled,
             "reversal_delay": reversal_delay(group),
-            "elapsed_delta_ms": fsum(measured + [-x for x in logged]),
+            "elapsed_delta_ms": float(delta),
             "v1_delta_ms": modeled - logged_v1,
         })
-    return {"cases": len(slots), "recorded": {"elapsed_ms": fsum(logged), "v1_ms": logged_v1},
+    return {"cases": len(slots), "recorded": {"elapsed_ms": float(logged), "v1_ms": logged_v1},
             "groups": comparisons}
 
 

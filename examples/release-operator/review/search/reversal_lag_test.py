@@ -444,6 +444,41 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay_grid_orders(checkpoint, paired_costs=True)
 
+    def test_paired_cli_preserves_decimal_ties_and_direction(self):
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        # Both checks fail twice. Archive first costs 10.3 + 10, and
+        # boot first costs 10.1 + 10.2. Only the signed delta can retain
+        # differences smaller than the output precision of either total.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"],
+                              "archive": {"ok": False, "elapsedMs": archive},
+                              "boot": {"ok": False, "elapsedMs": boot}}}
+                for i, (archive, boot) in enumerate([(10.3, 10.1), (10, 10.2)])]
+        data = json.dumps({"schema": 1, "generation": 2, "lastSlot": 1, "receipts": rows})
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--checkpoint", str(path), "--paired-costs"]
+            for duration, expected in (("10.2", 0), ("10.2000000000000001", 1e-16),
+                                       ("10.1999999999999999", -1e-16)):
+                with self.subTest(duration=duration):
+                    path.write_text(data.replace("10.2", duration))
+                    costs = json.loads(subprocess.check_output(command))["paired_costs"]
+                    group = next(g for g in costs["groups"] if "cost2p8" in g["settings"])
+                    self.assertEqual(group["elapsed_delta_ms"], expected)
+                    self.assertEqual(group["v1_delta_ms"], -38)
+
+            path.write_text(data.replace("10.2", "10.2" + "0" * 330 + "1"))
+            result = subprocess.run(command, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"difference too small", result.stderr)
+            self.assertEqual(result.stdout, b"")
+
     def test_paired_cost_cli_rejects_missing_or_rounded_evidence(self):
         import json
         import subprocess
