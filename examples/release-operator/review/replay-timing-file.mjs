@@ -126,7 +126,21 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
         throw error;
       }
     }
-    if (!Object.hasOwn(row, "archiveElapsedMs") && !Object.hasOwn(row, "bootElapsedMs")) {
+    // Copied requests can be fulfilled in parts, but a response must never
+    // attribute a measurement to a diagnostic outside its declared fields.
+    const durationFields = ["archiveElapsedMs", "bootElapsedMs"];
+    const supplied = durationFields.filter(field => Object.hasOwn(row, field));
+    if (Object.hasOwn(row, "fields")) {
+      const {fields} = row;
+      if (!Array.isArray(fields) || fields.length < 1 || fields.length > durationFields.length ||
+          new Set(fields).size !== fields.length || fields.some(field => !durationFields.includes(field)) ||
+          supplied.some(field => !fields.includes(field))) {
+        const error = Error("Timing row disagrees with its requested diagnostics");
+        error.timingSourceMismatch = {...source, field: "fields", rowIndex, receiptIndex};
+        throw error;
+      }
+    }
+    if (!supplied.length) {
       const error = Error("Expected a full check duration in the timing row");
       error.invalidTimingRow = {...source, rowIndex};
       throw error;

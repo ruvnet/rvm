@@ -1089,3 +1089,51 @@ test("request only missing durations with nonzero weight in the fixed order diff
     return true;
   });
 });
+
+test("copied timing requests cannot silently exchange archive and boot measurements", t => {
+  const id = "audit-1";
+  const hash = input => createHash("sha256").update(input).digest("hex");
+  const bytes = JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true}}}]});
+  const checkpointSha256 = hash(bytes);
+  const pair = row => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows: [row]})];
+  let boot, archive;
+  assert.throws(() => replayTimingFile(...pair({id, archiveElapsedMs: 12})), error => {
+    [boot] = error.orderDifferenceTimingRequests;
+    return boot.fields.join() === "bootElapsedMs";
+  });
+  assert.throws(() => replayTimingFile(...pair({id, bootElapsedMs: 3})), error => {
+    [archive] = error.missingTimingRequests;
+    return archive.fields.join() === "archiveElapsedMs";
+  });
+  const exchanged = [pair({...boot, archiveElapsedMs: 3}), pair({...archive, bootElapsedMs: 12})];
+  for (const pairs of [exchanged, exchanged.slice().reverse()]) {
+    assert.throws(() => replayTimingHistory(pairs), error => {
+      assert.deepEqual(error.timingSourceMismatch, {checkpointSha256, timingsSha256: hash(pairs[0][1]),
+        receiptIndex: 0, rowIndex: 0, field: "fields"});
+      return true;
+    });
+  }
+  // A two-field request may still be filled across separate files.
+  const both = {...archive, fields: ["bootElapsedMs", "archiveElapsedMs"]};
+  for (const [a, b] of [[archive, boot], [both, both], [{id}, {id}]]) {
+    const result = replayTimingHistory([pair({...a, archiveElapsedMs: 12}), pair({...b, bootElapsedMs: 3})]);
+    assert.equal(result.observedDelayMs, 12);
+    assert.equal(result.v1ModeledDelayMs, 24);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "timing-fields-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
+  writeFileSync(join(dir, "checkpoint.json"), bytes);
+  for (const fields of [null, [], "bootElapsedMs", ["bootElapsedMs", "bootElapsedMs"],
+                         ["archiveElapsedMs"], ["bootElapsedMs", "private marker"]]) {
+    const input = pair({id, fields, archiveElapsedMs: 12, bootElapsedMs: 3});
+    assert.throws(() => replayTimingFile(...input), error => error.timingSourceMismatch?.field === "fields");
+    writeFileSync(join(dir, "timing.json"), input[1]);
+    const result = spawnSync(process.execPath, [cli, "checkpoint.json", "timing.json"], {cwd: dir, encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.deepEqual(JSON.parse(result.stderr), {error: "timing-source-mismatch", checkpointSha256,
+      timingsSha256: hash(input[1]), rowIndex: 0, receiptIndex: 0, field: "fields"});
+  }
+});
