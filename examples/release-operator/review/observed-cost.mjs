@@ -16,12 +16,55 @@ const integerEvidence = new Map([
   ["bytes", "archive byte count"], ["bootMs", "guest startup time"]
 ]);
 
+// JSON numbers can agree as binary64 but disagree as measurements. Retain
+// decimal identity outside the scored objects, only for source comparisons.
+const durationSources = new WeakMap();
+
+function decimalKey(token) {
+  const [mantissa, exponent = "0"] = token.toLowerCase().split("e");
+  const fraction = mantissa.split(".")[1]?.length ?? 0;
+  const digits = mantissa.replace(".", "").replace(/^0+/, "");
+  let end = digits.length;
+  while (end && digits[end - 1] === "0") end--;
+  return digits.slice(0, end) + "e" + (Number(exponent) - fraction + digits.length - end);
+}
+
+function rememberDuration(object, field, value, key) {
+  if (!durationSources.has(object)) durationSources.set(object, new Map());
+  durationSources.get(object).set(field, {value, key});
+}
+
+export function durationKey(object, field) {
+  const value = object[field];
+  if (!Number.isFinite(value) || value <= 0) return value;
+  const entry = durationSources.get(object)?.get(field);
+  return entry?.value === value ? entry.key : decimalKey(String(value));
+}
+
+export function attachDuration(result, row, field) {
+  result.elapsedMs = row[field];
+  rememberDuration(result, "elapsedMs", row[field], durationKey(row, field));
+}
+
+// A joined copy may already have additional sidecar timings. Compare just
+// the embedded measurements after checking the original object structure.
+export function sameEmbeddedDurations(original, joined) {
+  return ["archive", "boot"].every(check => {
+    const result = original.evidence?.[check];
+    return result?.elapsedMs === undefined ||
+      durationKey(result, "elapsedMs") === durationKey(joined.evidence[check], "elapsedMs");
+  });
+}
+
 export function parseReplaySource(bytes, roundedBootRows = new WeakSet(), roundedReceiptIndices) {
   const roundedEmbeddedDurations = new WeakSet();
   const source = typeof bytes === "string" ? bytes : utf8.decode(bytes);
   const roundedSchemas = new WeakSet();
   const roundedVersions = new WeakSet();
   const parsed = JSON.parse(source, function (key, value, context) {
+    if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key) &&
+        Number.isFinite(value) && value > 0 && value <= maxDurationMs)
+      rememberDuration(this, key, value, decimalKey(context.source));
     if ((key === "schema" || key === "version") && value === 1 && context.source !== "1") {
       // Among numbers that decode to one, exact decimal one has only a
       // single significant digit after removing leading and trailing zeros.
@@ -1290,7 +1333,8 @@ function uniqueReceipts(snapshots, trainingCases = 0, generationById = new Map()
     validateSnapshotForPooling(snapshot);
     recordSnapshotGenerations(snapshot, generationById);
     for (const receipt of snapshot.receipts) {
-      if (byId.has(receipt.id) && !isDeepStrictEqual(byId.get(receipt.id), receipt))
+      if (byId.has(receipt.id) && (!isDeepStrictEqual(byId.get(receipt.id), receipt) ||
+          !sameEmbeddedDurations(receipt, byId.get(receipt.id))))
         throw Error("Conflicting copies of receipt " + receipt.id);
       byId.set(receipt.id, receipt);
       // Four six-hour audit slots per day across the 90-day continuity trial.

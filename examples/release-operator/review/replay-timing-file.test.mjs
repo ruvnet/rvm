@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {joinTimingFile, joinTimingHistory, replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
-import {parseReplaySource} from "./observed-cost.mjs";
+import {parseReplaySource, replayHistory} from "./observed-cost.mjs";
 import {freezeFixedOrder, fixedOrderHoldout} from "./order-headroom.mjs";
 
 test("join full durations to exact checkpoint bytes and distinct audit IDs", () => {
@@ -1146,5 +1146,41 @@ test("copied timing requests cannot silently exchange archive and boot measureme
     assert.equal(result.stdout, "");
     assert.deepEqual(JSON.parse(result.stderr), {error: "timing-source-mismatch", checkpointSha256,
       timingsSha256: hash(input[1]), rowIndex: 0, receiptIndex: 0, field: "fields"});
+  }
+});
+
+test("timing joins distinguish conflicting decimal measurements even when both round to 10 ms", () => {
+  const id = "audit-1";
+  const snapshot = (key, token) => {
+    const evidence = {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true}};
+    if (key) evidence[key].elapsedMs = "TOKEN";
+    return JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0, evidence}]})
+      .replace('"TOKEN"', token);
+  };
+  const pair = (bytes, key, token) => {
+    const row = {id, archiveElapsedMs: 10, bootElapsedMs: 10};
+    if (key) row[key + "ElapsedMs"] = "TOKEN";
+    return [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows: [row]}).replace('"TOKEN"', token)];
+  };
+  const bare = snapshot();
+  const low = "9.9999999999999999", high = "10.0000000000000001";
+  assert.equal(Number(low), Number(high));
+  for (const key of ["archive", "boot"]) {
+    const embedded = snapshot(key, low);
+    const conflict = error => error.timingConflict?.diagnostic === key &&
+      error.timingConflict.precisionConflict === true && error.observedDelayMs === undefined;
+    assert.throws(() => replayTimingFile(...pair(embedded, key, high)), conflict);
+    const a = pair(bare, key, low), b = pair(bare, key, high);
+    for (const pairs of [[a, b], [b, a]]) assert.throws(() => replayTimingHistory(pairs), conflict);
+    // Equivalent exponent forms remain a single observation.
+    const same = pair(embedded, key, "999999999999999990e-17");
+    const score = replayTimingFile(...same);
+    assert.equal(score.observedDelayMs, 10);
+    assert.equal(score.v1ModeledDelayMs, 24);
+    assert.equal(replayTimingHistory([a, pair(bare, key, "0.99999999999999999e1")]).cases, 1);
+    const different = pair(snapshot(key, high), key, high);
+    assert.throws(() => replayTimingHistory([same, different]), /Conflicting copies/);
+    assert.throws(() => replayHistory([parseReplaySource(embedded), parseReplaySource(different[0])]), /Conflicting copies/);
   }
 });

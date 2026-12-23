@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {orderHeadroomHistory} from "./order-headroom.mjs";
-import {indexTimingSources, missingTimingRequests, parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
+import {attachDuration, durationKey, sameEmbeddedDurations, indexTimingSources, missingTimingRequests, parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 function digest(bytes) {
   // Node replaces unpaired surrogates with U+FFFD when hashing a string.
@@ -160,10 +160,12 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
         error.invalidDuration = {...source, rowIndex, diagnostic: check};
         throw error;
       }
-      if (Object.hasOwn(result, "elapsedMs") && result.elapsedMs !== duration) {
+      if (Object.hasOwn(result, "elapsedMs") &&
+          (result.elapsedMs !== duration || durationKey(result, "elapsedMs") !== durationKey(row, field))) {
         const error = Error("Conflicting timing: supplied duration conflicts with recorded duration");
         error.timingConflict = {diagnostic: check, recordedMs: Number.isFinite(result.elapsedMs) ? result.elapsedMs : null, suppliedMs: duration,
           ...source, rowIndex};
+        if (result.elapsedMs === duration) error.timingConflict.precisionConflict = true;
         error.timingConflict.recordedSource = timingOrigins?.get(result) ??
           {checkpointSha256: source.checkpointSha256, receiptIndex};
         throw error;
@@ -177,7 +179,7 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
       }
       if (timingOrigins && !Object.hasOwn(result, "elapsedMs"))
         timingOrigins.set(result, {...source, rowIndex});
-      result.elapsedMs = duration;
+      attachDuration(result, row, field);
     }
   }
   if (byId.size) {
@@ -235,7 +237,7 @@ function collectTimingHistory(pairs) {
       checkpoint.receipts = checkpoint.receipts.map((receipt, receiptIndex) => {
         const copy = retained.get(receipt.id);
         if (copy) {
-          if (!isDeepStrictEqual(copy.original, receipt)) {
+          if (!isDeepStrictEqual(copy.original, receipt) || !sameEmbeddedDurations(receipt, copy.joined)) {
             const error = Error("Conflicting copies of receipt " + receipt.id);
             error.receiptConflict = {first: copy.source, conflicting: {checkpointSha256: sha, receiptIndex}};
             throw error;
