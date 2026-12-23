@@ -3558,3 +3558,40 @@ test("a slow archive cannot lend its measured duration to other audits at p95", 
   [49.75, 49.75, 0.25].forEach((ms, i) => { tail[i].evidence.boot.elapsedMs = ms; });
   assert.deepEqual(score().reportingDelayP95, {rank: 38, observedMs: 59.75, v1ModeledMs: 29});
 });
+
+test("raw replay locates missing full durations without an empty timing file", t => {
+  const dir = mkdtempSync(join(tmpdir(), "raw-timing-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const cli = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  const pass = receipt("archive", true, true);
+  delete pass.evidence.boot.elapsedMs;
+  const failure = {...receipt("archive", false, true), id: "audit-2"};
+  delete failure.evidence.archive.elapsedMs;
+  delete failure.evidence.boot.elapsedMs;
+  failure.evidence.boot.bootMs = 2316;
+  const write = (name, receipts) => {
+    const path = join(dir, name);
+    const bytes = JSON.stringify({schema: 1, receipts}) + "\n";
+    writeFileSync(path, bytes);
+    return {path, digest: createHash("sha256").update(bytes).digest("hex")};
+  };
+  const a = write("a.json", [pass, failure]);
+  const b = write("b.json", [failure]);
+  const requests = (...args) => {
+    const run = spawnSync(process.execPath, [cli, ...args], {encoding: "utf8"});
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, "");
+    const error = JSON.parse(run.stderr);
+    assert.equal(error.error, "incomplete-timings");
+    assert.equal(error.observedDelayMs, undefined);
+    return error.missingTimingRequests;
+  };
+  const first = {id: pass.id, fields: ["bootElapsedMs"], checkpointSha256: a.digest, receiptIndex: 0};
+  const second = {id: failure.id, fields: ["archiveElapsedMs", "bootElapsedMs"],
+    checkpointSha256: a.digest, receiptIndex: 1};
+  assert.deepEqual(requests(a.path), [first, second]);
+  const chosen = a.digest < b.digest ? second : {...second, checkpointSha256: b.digest, receiptIndex: 0};
+  assert.deepEqual(requests(a.path, b.path), [first, chosen]);
+  assert.deepEqual(requests(b.path, a.path, b.path), [first, chosen]);
+  assert.deepEqual(requests("--score-window", "2", "2", b.path, a.path), [chosen]);
+});

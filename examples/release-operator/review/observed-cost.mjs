@@ -1499,12 +1499,40 @@ export function replayHistory(snapshots) {
   return replayHistoryWithReceipts(snapshots).score;
 }
 
+// Keep one source per receipt while streaming raw checkpoints. Validation
+// still rejects conflicting copies before any timing requests are emitted.
+export function indexTimingSources(sources, checkpointSha256, checkpoint) {
+  if (!Array.isArray(checkpoint?.receipts) || checkpoint.receipts.length > 64) return;
+  for (const [receiptIndex, row] of checkpoint.receipts.entries()) {
+    const id = row?.id;
+    if (typeof id !== "string") continue;
+    const previous = sources.get(id);
+    if (!previous || checkpointSha256 < previous.checkpointSha256)
+      sources.set(id, {checkpointSha256, receiptIndex});
+  }
+}
+
+// Each missing duration needs one exact checkpoint binding. Identical
+// overlapping receipts can use either source. Choose the lowest digest so
+// changing input order never changes a request. Never emit timing values.
+export function missingTimingRequests(missing, sources) {
+  const requests = new Map();
+  for (const check of ["archive", "boot"]) {
+    for (const id of missing[check]) {
+      if (!requests.has(id)) requests.set(id, {id, ...sources.get(id), fields: []});
+      requests.get(id).fields.push(check + "ElapsedMs");
+    }
+  }
+  return [...requests.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const scoreWindow = process.argv[2] === "--score-window";
   const slots = (scoreWindow || process.argv[2] === "--window") ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
   const paths = process.argv.slice(slots ? 5 : 2);
   if (!paths.length) throw Error("Usage: node observed-cost.mjs [(--window | --score-window) FIRST_SLOT LAST_SLOT] CHECKPOINT.json [CHECKPOINT.json ...]");
   const hashes = [];
+  const timingSources = new Map();
   function* snapshots() {
     for (const path of paths) {
       let bytes;
@@ -1533,6 +1561,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
           inputIndex: hashes.length - 1, inputSha256: hashes.at(-1)};
         throw error;
       }
+      if (scoreWindow || !slots) indexTimingSources(timingSources, hashes.at(-1), snapshot);
       yield snapshot;
     }
   }
@@ -1554,7 +1583,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     } else if (error.timingInterval) {
       console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, ...provenance()}));
     } else if (error.coverage) {
-      console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
+      console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds,
+        missingTimingRequests: missingTimingRequests(error.missingTimingIds, timingSources),
+        outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
         widestSavingsInterval: error.widestSavingsInterval,
         widestRegressionInterval: error.widestRegressionInterval,

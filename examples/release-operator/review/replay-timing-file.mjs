@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {orderHeadroomHistory} from "./order-headroom.mjs";
-import {parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
+import {indexTimingSources, missingTimingRequests, parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 function digest(bytes) {
   // Node replaces unpaired surrogates with U+FFFD when hashing a string.
@@ -163,36 +163,16 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows}, timingOrigin
   return {checkpoint, source};
 }
 
-// Each missing duration needs one exact checkpoint binding. Identical
-// overlapping receipts can use either source. Choose the lowest digest so
-// changing input order never changes a request. Never emit timing values.
-function missingTimingRequests(missing, byDigest) {
-  const requests = new Map();
-  for (const check of ["archive", "boot"]) {
-    for (const id of missing[check]) {
-      if (!requests.has(id)) requests.set(id, {id, fields: []});
-      requests.get(id).fields.push(check + "ElapsedMs");
-    }
-  }
-  for (const [checkpointSha256, checkpoint] of byDigest) {
-    for (const [receiptIndex, {id}] of checkpoint.receipts.entries()) {
-      const row = requests.get(id);
-      if (row && (!row.checkpointSha256 || checkpointSha256 < row.checkpointSha256)) {
-        row.checkpointSha256 = checkpointSha256;
-        row.receiptIndex = receiptIndex;
-      }
-    }
-  }
-  return [...requests.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
-}
-
 function scoreWithSources(score, input, sources, byDigest, ...args) {
   try {
     return score(input, ...args);
   } catch (error) {
     if (error.coverage || error.timingInterval || error.incompleteWindow) error.sources = sources;
-    if (error.missingTimingIds)
-      error.missingTimingRequests = missingTimingRequests(error.missingTimingIds, byDigest);
+    if (error.missingTimingIds) {
+      const timingSources = new Map();
+      for (const [digest, checkpoint] of byDigest) indexTimingSources(timingSources, digest, checkpoint);
+      error.missingTimingRequests = missingTimingRequests(error.missingTimingIds, timingSources);
+    }
     throw error;
   }
 }
