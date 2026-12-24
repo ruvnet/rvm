@@ -485,6 +485,66 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(for_boot_first(replay_grid_orders(checkpoint)["groups"])["pass_savings_needed"],
                          floors)
 
+    def test_partial_startup_bound_never_excludes_a_feasible_completion(self):
+        from fractions import Fraction
+        from reversal_lag import preserved_startup_target
+
+        # Two passes with startup floors of 1 and 2 ms. With full timings
+        # the smaller saving capacity limits how evenly we can split the gap.
+        for a, b, c, d in product((0, 1, 4), repeat=4):
+            full = {(0, "archive"): a, (0, "boot"): b + 1,
+                    (1, "archive"): c, (1, "boot"): d + 2}
+            caps = [a + b, c + d]
+            for penalty in (0, 1, 4):
+                gap = Fraction(sum(full.values()), 4) + penalty
+                possible = sum(caps) >= gap
+                optimum = max(gap / 2, gap - min(caps))
+                for mask in product((False, True), repeat=4):
+                    known = {k: v for keep, (k, v) in zip(mask, full.items()) if keep}
+                    logged = sum(known.get((i, check), i + 1 if check == "boot" else 0)
+                                 for i in (0, 1) for check in ("archive", "boot"))
+                    result = preserved_startup_target({0, 1}, Fraction(logged, 4) + penalty,
+                                                      known, {0: 1, 1: 2})
+                    if possible:
+                        self.assertFalse(result["ruled_out"])
+                        self.assertLessEqual(result["peak_saving_lower_us"], int(1000 * optimum))
+                    if all(mask):
+                        self.assertEqual(result["ruled_out"], not possible)
+                        if possible:
+                            self.assertEqual(result["peak_saving_lower_us"], int(1000 * optimum))
+
+    def test_reordered_pass_cannot_spend_the_guest_startup_floor_twice(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"],
+                              "archive": {"ok": i != 2, "elapsedMs": 2 if i == 2 else 0},
+                              "boot": {"ok": True, "bootMs": ms, "elapsedMs": ms}}}
+                for i, ms in enumerate((1, 21, 4))]
+        state = {"schema": 1, "generation": 3, "lastSlot": 2, "receipts": rows}
+
+        def sensitivity():
+            report = replay_grid_orders(state)
+            trace = next(t for t in report["groups"] if "cost2p8" in t["settings"])
+            return trace["preserved_startup_25pct"]
+
+        # Ten ms needed, but only 0.5 ms per pass outside guest startup.
+        self.assertEqual(sensitivity(), {"ruled_out": True, "peak_saving_lower_us": None})
+        del rows[1]["evidence"]["boot"]["elapsedMs"]
+        # At most 0.5 ms from the short pass. The other must save at
+        # least (23.5 + 4*4 - 4*0.5)/3 ms, since it must still take 20.5.
+        self.assertEqual(sensitivity(), {"ruled_out": False, "peak_saving_lower_us": 12500})
+        with self.assertRaisesRegex(ValueError, "elapsedMs"):
+            replay_grid_orders(state, paired_costs=True)
+        rows[1]["evidence"]["boot"]["elapsedMs"] = 33
+        self.assertEqual(sensitivity(), {"ruled_out": False, "peak_saving_lower_us": 12500})
+        # A submicrosecond shortfall must survive rounding the gap for display.
+        from decimal import Decimal
+        rows[1]["evidence"]["boot"]["elapsedMs"] = Decimal("32.99999999")
+        self.assertTrue(sensitivity()["ruled_out"])
+        del rows[0]["evidence"]["order"]
+        self.assertIsNone(sensitivity())
+
     def test_paired_savings_capacity_depends_on_which_passes_change(self):
         from decimal import Decimal
         from reversal_lag import replay_grid_orders

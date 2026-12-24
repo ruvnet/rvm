@@ -542,6 +542,33 @@ def peak_saving_lower_us(required, caps, *, uncapped=0):
     return int(peak * 1000)
 
 
+def preserved_startup_target(changed_passes, gap, durations, startup_bounds):
+    """Necessary peak saving if reordering keeps each guest startup floor.
+
+    Hold failure costs and unchanged orders fixed. This is a sensitivity
+    bound, not a score. False means only that this bound cannot rule it out.
+    """
+    if not changed_passes or gap is None or gap <= 0:
+        return None
+    caps = []
+    uncapped = 0
+    for slot in changed_passes:
+        startup = Fraction(startup_bounds.get(slot) or 0)
+        excess = durations.get((slot, "archive"), 0) + durations.get((slot, "boot"), startup) - startup
+        # For measured total D the saving cannot exceed D - startup.
+        # For a partial total with floor F, saving s needs at least
+        # max(0, s - (F - startup)) extra logged time. That increases
+        # the target gap by a quarter of the extra time. At peak P the
+        # most this pass closes of 4*gap is 3P + min(P, F - startup).
+        if (slot, "archive") in durations and (slot, "boot") in durations:
+            caps.extend([excess] * 4)
+        else:
+            caps.append(excess)
+            uncapped += 3
+    peak = peak_saving_lower_us(4 * gap, caps, uncapped=uncapped)
+    return {"ruled_out": peak is None, "peak_saving_lower_us": peak}
+
+
 def extra_duration_bound(missing, timeline):
     """Bound additional delay above the floors of one sign of the delta.
 
@@ -591,6 +618,12 @@ def failure_delta_bounds(reordered, candidate_archive, outcomes, durations, star
 
 def fixed_duration_bounds(reordered, candidate_archive, outcomes, durations, startup_bounds,
                           timeline, recorded):
+    return _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, startup_bounds,
+                                    timeline, recorded)[:2]
+
+
+def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, startup_bounds,
+                             timeline, recorded):
     """Bound total candidate minus recorded delay with fixed durations.
 
     Only failures can change the sum. For archive first minus boot first,
@@ -626,13 +659,13 @@ def fixed_duration_bounds(reordered, candidate_archive, outcomes, durations, sta
     # 3/4 ms of the gap. Common and added work can only widen it. This
     # can rule out a target, never establish a gain from missing data.
     if recorded is None:
-        return bounds, None
+        return bounds, None, None
     logged_floor, logged_v1 = recorded
     gap = None if savings is None else delta + (logged_floor - 3 * savings) / 4
     target = {"gap_lower_us": None if gap is None else floor(gap * 1000),
               "ruled_out": None if gap is None else gap > 0,
               "v1_gap_us": 1000 * modeled + 250 * logged_v1}
-    return bounds, target
+    return bounds, target, gap
 
 
 def compare_paired_costs(rows, slots, groups, traces, *, start=0):
@@ -1018,6 +1051,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
     if compared and failed == known_failures:
         recorded = recorded_delay_floor(compared, recorded_archive, outcomes_by_slot, durations, startup_bounds)
     ranked_groups = []
+    exact_gaps = {}
     for key, (joint_choices, wins) in profiles.items():
         dominated = [name for peer, (peer_joint, peer_wins) in profiles.items()
                      if joint_choices == peer_joint and wins > peer_wins
@@ -1042,8 +1076,8 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         ]
         bounds = target = None
         if failed == known_failures:
-            bounds, target = fixed_duration_bounds(reordered, set(key), outcomes_by_slot, durations,
-                                                   startup_bounds, timeline, recorded)
+            bounds, target, exact_gaps[key] = _duration_bounds_and_gap(
+                reordered, set(key), outcomes_by_slot, durations, startup_bounds, timeline, recorded)
         ranked_groups.append({"archive_failure_boot_exposure": exposure,
                               "failure_delta_bounds": bounds,
                               "target_25pct": target,
@@ -1122,7 +1156,12 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
     traces = []
     for key, names in groups.items():
         different = known.intersection(key) ^ recorded_archive
+        failed_key = tuple(slot for slot in key if slot in failed)
+        sensitivity = preserved_startup_target(
+            different - failed, exact_gaps.get(failed_key), durations, startup_bounds
+        ) if known == compared else None
         traces.append({"archive_first_slots": key, "settings": names,
+                       "preserved_startup_25pct": sensitivity,
                        "pass_savings_needed": pass_savings_needed(different),
                        "recorded_order_matches": len(known) - len(different),
                        "recorded_order_mismatches": len(different)})
