@@ -1034,6 +1034,91 @@ class ReversalTests(unittest.TestCase):
             "joint_failure_reordered_slots": [3], "unknown_order_slots": [4],
             "same_order_slots": [5]})
 
+    def test_partial_bounds_contain_full_paired_replay(self):
+        from reversal_lag import replay_grid_orders
+
+        # Enumerate both logged orders and every pair of outcomes. Hide
+        # each subset of the four durations after computing the full score.
+        checks = ("archive", "boot")
+        for a, b, c, d, first, second in product((False, True), repeat=6):
+            rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                     "evidence": {"order": list(checks if forward else checks[::-1]),
+                                  "archive": {"ok": archive, "elapsedMs": 7 + i},
+                                  "boot": {"ok": boot, "elapsedMs": 11 + i}}}
+                    for i, (archive, boot, forward) in enumerate(((a, b, first), (c, d, second)))]
+            state = {"schema": 1, "generation": 2, "lastSlot": 1, "receipts": rows}
+            full = replay_grid_orders(state, paired_costs=True)["paired_costs"]["groups"]
+            for mask in product((False, True), repeat=4):
+                for i, visible in enumerate(mask):
+                    entry = rows[i // 2]["evidence"][checks[i % 2]]
+                    if visible:
+                        entry["elapsedMs"] = (7, 11)[i % 2] + i // 2
+                    else:
+                        entry.pop("elapsedMs", None)
+                partial = replay_grid_orders(state)["failure_order_groups"]
+                for group, score in zip(partial, full, strict=True):
+                    self.assertEqual(group["settings"], score["settings"])
+                    bound = group["failure_delta_bounds"]
+                    self.assertEqual(bound["v1_delta_ms"], score["v1_delta_ms"])
+                    delta = score["elapsed_delta_ms"] * 1000
+                    if bound["lower_us"] is not None:
+                        self.assertLessEqual(bound["lower_us"], delta)
+                    if bound["upper_us"] is not None:
+                        self.assertGreaterEqual(bound["upper_us"], delta)
+                    if all(mask):
+                        self.assertEqual((bound["lower_us"], bound["upper_us"]), (delta, delta))
+
+    def test_partial_failure_delta_cancels_common_work_only(self):
+        from reversal_lag import replay_grid_orders
+
+        # cost2p8 puts boot first. Add a passing boot on the archive
+        # failure, avoid a passing archive on the boot failure.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"],
+                              "archive": {"ok": i != 1}, "boot": {"ok": i != 2}}}
+                for i in (1, 2)]
+        state = {"schema": 1, "generation": 2, "lastSlot": 2, "receipts": rows}
+
+        def bounds():
+            groups = replay_grid_orders(state)["failure_order_groups"]
+            group = next(g for g in groups if "cost2p8" in g["settings"])
+            return group["failure_delta_bounds"]
+
+        boot = rows[0]["evidence"]["boot"]
+        archive = rows[1]["evidence"]["archive"]
+        boot["bootMs"] = 11
+        self.assertEqual(bounds(), {"lower_us": None, "upper_us": None, "v1_delta_ms": -19})
+        archive["elapsedMs"] = 7
+        self.assertEqual(bounds(), {"lower_us": 3500, "upper_us": None, "v1_delta_ms": -19})
+        boot["elapsedMs"] = 12
+        self.assertEqual(bounds(), {"lower_us": 5000, "upper_us": 5000, "v1_delta_ms": -19})
+        # The failed checks cancel from this difference but are still
+        # mandatory for a paired cost score.
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
+            replay_grid_orders(state, paired_costs=True)
+        del rows[1]["evidence"]["order"]
+        self.assertIsNone(bounds())
+
+    def test_joint_failure_delta_rounds_outward_and_reverses_sign(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        evidence = {"order": ["archive", "boot"], "archive": {"ok": False},
+                    "boot": {"ok": False, "elapsedMs": Decimal("1.0001")}}
+        state = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [
+            {"id": "audit-1", "mode": "audit", "actualMoneyMovedCents": 0, "evidence": evidence}]}
+
+        def bounds(name):
+            groups = replay_grid_orders(state)["failure_order_groups"]
+            return next(g["failure_delta_bounds"] for g in groups if name in g["settings"])
+
+        self.assertEqual(bounds("cost2p8"), {"lower_us": None, "upper_us": 1001, "v1_delta_ms": -19})
+        evidence["archive"]["elapsedMs"] = 1
+        self.assertEqual(bounds("cost2p8"), {"lower_us": 0, "upper_us": 1, "v1_delta_ms": -19})
+        evidence["order"].reverse()
+        self.assertEqual(bounds("cost16p1"), {"lower_us": -1, "upper_us": 0, "v1_delta_ms": 19})
+        self.assertEqual(bounds("cost2p8"), {"lower_us": 0, "upper_us": 0, "v1_delta_ms": 0})
+
     def test_archive_failure_boot_exposure_for_each_grid_order(self):
         from reversal_lag import replay_grid_orders
 

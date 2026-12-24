@@ -14,9 +14,10 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from itertools import accumulate
-from math import comb, gcd
+from math import ceil, comb, floor, gcd
 
 PROBE_ARCHIVE_SHA256 = "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
+V1_MS = {"archive": 24, "boot": 5}
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
 REVIEW_POLICY_V1 = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5"
@@ -436,13 +437,48 @@ def peak_saving_lower_us(required, caps, *, uncapped=0):
     return int(peak * 1000)
 
 
+def failure_delta_bounds(reordered, candidate_archive, outcomes, durations, startup_bounds):
+    """Bound total candidate minus recorded delay with fixed durations.
+
+    Only failures can change the sum. For archive first minus boot first,
+    archive time counts only if boot fails, and boot time subtracts only
+    if archive fails. Both terms survive a joint failure. A missing full
+    duration gives a floor only, so leave the opposite endpoint unknown.
+    """
+    delta = Fraction(0)
+    modeled = 0
+    missing_added = missing_avoided = False
+    for slot in reordered:
+        archive_ok, boot_ok = outcomes[slot]
+        sign = 1 if slot in candidate_archive else -1
+        for check, coefficient in (("archive", 0 if boot_ok else sign),
+                                   ("boot", 0 if archive_ok else -sign)):
+            if not coefficient:
+                continue
+            modeled += coefficient * V1_MS[check]
+            duration = durations.get((slot, check))
+            if duration is None:
+                duration = startup_bounds.get(slot) if check == "boot" else 0
+                missing_added |= coefficient > 0
+                missing_avoided |= coefficient < 0
+            delta += coefficient * Fraction(duration or 0)
+    # Round outward only once, including for negative submicrosecond deltas.
+    return {"lower_us": None if missing_avoided else floor(delta * 1000),
+            "upper_us": None if missing_added else ceil(delta * 1000),
+            "v1_delta_ms": modeled}
+
+
 def compare_paired_costs(rows, slots, groups, traces, *, start=0):
+    durations = validated_durations(rows, slots, require_pairs_from=start)
+    return _compare_paired_costs(rows, slots, groups, traces, durations, start)
+
+
+def _compare_paired_costs(rows, slots, groups, traces, durations, start):
     """Replay fixed receipt durations. Deltas are candidate minus recorded order."""
     if not slots[start:]:
         raise ValueError("Paired replay requires scored receipts")
-    durations = validated_durations(rows, slots, require_pairs_from=start)
     rows, slots = rows[start:], slots[start:]
-    v1 = {"archive": 24, "boot": 5}
+    v1 = V1_MS
     recorded_archive = set()
     for slot, row in zip(slots, rows, strict=True):
         evidence = row["evidence"]
@@ -764,13 +800,10 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
     if checkpoint["lastSlot"] != (slots[-1] if slots else -1):
         raise ValueError("Checkpoint cursor differs from retained history")
 
-    if not paired_costs:
-        # The bounds below depend on partial timings even without a score.
-        validated_durations(rows, slots)
-
     # If earlier generations were evicted, the initial fixture is no longer
     # valid. Start comparing only once every setting has a full known window.
     start = max(WIDTHS) if generation > len(rows) else 0
+    durations = validated_durations(rows, slots, require_pairs_from=start if paired_costs else None)
     groups = {}
     for width in WIDTHS:
         for prior in PRIORS:
@@ -833,7 +866,11 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
              "guest_startup_lower_ms": startup_bounds[slot], "v1_boot_ms": 5}
             for slot in sorted(reordered & archive_only)
         ]
+        bounds = None
+        if failed == known_failures:
+            bounds = failure_delta_bounds(reordered, set(key), outcomes_by_slot, durations, startup_bounds)
         ranked_groups.append({"archive_failure_boot_exposure": exposure,
+                              "failure_delta_bounds": bounds,
                               "exclusive_failure_reversals": exclusive_failure_runs(
                                   archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=False),
                               "after_joint_failure": exclusive_failure_runs(
@@ -925,7 +962,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
     if paired_costs:
-        report["paired_costs"] = compare_paired_costs(rows, slots, ranked_groups, traces, start=start)
+        report["paired_costs"] = _compare_paired_costs(rows, slots, ranked_groups, traces, durations, start)
     return report
 
 
