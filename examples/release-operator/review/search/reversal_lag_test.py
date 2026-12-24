@@ -535,6 +535,83 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(bounds()["cost16p1"]["minimum_passes"], 0)
         self.assertEqual(bounds()["cost16p1"]["target_25pct_peak_lower_us"], 0)
 
+    def test_timing_file_matches_embedded_grid_and_binds_original_bytes(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from reversal_lag import replay_grid_orders
+
+        rows = [probe_row(i) for i in (1, 2)]
+        rows[0]["evidence"]["archive"]["elapsedMs"] = 7
+        rows[0]["evidence"]["boot"]["elapsedMs"] = 11
+        rows[1]["evidence"]["archive"] = {"ok": False, "error": "Archive verification failed",
+                                          "elapsedMs": 3}
+        rows[1]["evidence"]["passed"] = False
+        state = {"schema": 1, "generation": 2, "lastSlot": 2, "receipts": rows}
+        expected = replay_grid_orders(state, paired_costs=True)
+        del rows[0]["evidence"]["boot"]["elapsedMs"], rows[1]["evidence"]["archive"]["elapsedMs"]
+        raw = json.dumps(state).encode() + b"\r\n"
+        digest = hashlib.sha256(raw).hexdigest()
+        timings = {"model": "full-check-elapsed-ms-v1", "checkpointSha256": digest, "rows": [
+            {"id": "audit-2", "receiptIndex": 1, "archiveElapsedMs": 3},
+            {"id": "audit-1", "checkpointSha256": digest, "fields": ["bootElapsedMs"], "bootElapsedMs": 11}]}
+        data = json.dumps(timings).encode()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            other = Path(directory) / "timings.json"
+            path.write_bytes(raw)
+            other.write_bytes(data)
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--checkpoint", str(path), "--paired-costs", "--timings", str(other)]
+            actual = json.loads(subprocess.check_output(command))
+            self.assertEqual(actual.pop("timing_source"), {"checkpointSha256": digest,
+                             "timingsSha256": hashlib.sha256(data).hexdigest()})
+            self.assertEqual(actual, json.loads(json.dumps(expected)))
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertEqual(other.read_bytes(), data)
+            self.assertEqual(actual["paired_costs"]["recorded"], {"elapsed_ms": 21, "v1_ms": 53})
+            path.write_bytes(raw.rstrip())
+            result = subprocess.run(command, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"digest mismatch", result.stderr)
+            self.assertEqual(result.stdout, b"")
+
+    def test_timing_file_rejects_ambiguous_or_incomplete_pairs(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_file
+
+        row = probe_row(1)
+        del row["evidence"]["boot"]["elapsedMs"]
+        raw = json.dumps({"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}).encode()
+        timing = {"id": "audit-1", "bootElapsedMs": 5}
+        source = {"model": "full-check-elapsed-ms-v1", "checkpointSha256": hashlib.sha256(raw).hexdigest()}
+        for rows in ([], [timing, timing], [dict(timing, id="audit-2")], [dict(timing, receiptIndex=False)],
+                     [dict(timing, checkpointSha256="0" * 64)], [dict(timing, fields=["archiveElapsedMs"])],
+                     [dict(timing, fields=["bootElapsedMs"] * 2)], [dict(timing, bootElapsedMs=0.4)],
+                     [dict(timing, bootElapsedMs=None)], [dict(timing, archiveElapsedMs=True)],
+                     [{"id": "audit-1", "bootMs": 5}]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                replay_timing_file(raw, json.dumps(dict(source, rows=rows)).encode())
+        valid = json.dumps(dict(source, rows=[dict(timing, archiveElapsedMs=1)])).encode()
+        replay_timing_file(raw, valid)
+        for bad in (valid.replace(b'": 1}', b'": 1.00000000000000001}'),
+                    valid.replace(b'"bootElapsedMs": 5', b'"bootElapsedMs": 3, "bootElapsedMs": 5'),
+                    valid.replace(b'-ms-v1', b'-ms-v2'),
+                    valid.replace(b'"model"', b'"extra": NaN, "model"')):
+            with self.assertRaises(ValueError):
+                replay_timing_file(raw, bad)
+
+        for broken in (None, {}, {"boot": None}, {"boot": {}, "archive": False}):
+            changed = json.dumps({"receipts": [dict(row, evidence=broken)]}).encode()
+            data = dict(source, checkpointSha256=hashlib.sha256(changed).hexdigest(),
+                        rows=[dict(timing, archiveElapsedMs=1)])
+            with self.subTest(broken=broken), self.assertRaisesRegex(ValueError, "Missing diagnostic"):
+                replay_timing_file(changed, json.dumps(data).encode())
+
     def test_paired_cli_preserves_decimal_ties_and_direction(self):
         import json
         import subprocess

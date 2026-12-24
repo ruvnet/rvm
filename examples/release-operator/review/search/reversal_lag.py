@@ -15,6 +15,7 @@ from decimal import Decimal
 from fractions import Fraction
 from itertools import accumulate
 from math import ceil, comb, floor, gcd
+from pathlib import Path
 
 PROBE_ARCHIVE_SHA256 = "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
 V1_MS = {"archive": 24, "boot": 5}
@@ -343,6 +344,79 @@ def unique_checkpoint_members(pairs):
     if len(result) != len(pairs):
         raise ValueError("Duplicate checkpoint member")
     return result
+
+
+def replay_timing_file(checkpoint_bytes, timing_bytes):
+    """Join one full-check-elapsed-ms-v1 file to an exact checkpoint snapshot.
+
+    Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
+    full diagnostic durations. Only missing elapsedMs fields are filled in
+    the freshly parsed checkpoint. The digests identify inputs, not signers.
+    """
+    def reject_constant(_):
+        raise ValueError("Nonfinite JSON number")
+
+    def parse(raw):
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_checkpoint_members,
+                          parse_float=Decimal, parse_constant=reject_constant)
+
+    digest = hashlib.sha256(checkpoint_bytes).hexdigest()
+    timing = parse(timing_bytes)
+    if not isinstance(timing, dict) or timing.get("model") != "full-check-elapsed-ms-v1":
+        raise ValueError("Unsupported timing model")
+    if timing.get("checkpointSha256") != digest:
+        raise ValueError("Checkpoint digest mismatch")
+    checkpoint = parse(checkpoint_bytes)
+    receipts = checkpoint.get("receipts") if isinstance(checkpoint, dict) else None
+    rows = timing.get("rows")
+    if (not isinstance(receipts, list) or not 1 <= len(receipts) <= 64
+            or not isinstance(rows, list) or len(rows) > len(receipts)):
+        raise ValueError("Invalid checkpoint or timing row count")
+
+    by_id = {}
+    for index, receipt in enumerate(receipts):
+        receipt_id = receipt.get("id") if isinstance(receipt, dict) else None
+        if not isinstance(receipt_id, str) or receipt_id in by_id:
+            raise ValueError("Invalid or duplicate receipt ID")
+        by_id[receipt_id] = index
+
+    fields = {"archiveElapsedMs": "archive", "bootElapsedMs": "boot"}
+    for row_number, row in enumerate(rows):
+        receipt_id = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(receipt_id, str) or receipt_id not in by_id:
+            raise ValueError(f"Unknown or duplicate receipt in timing row {row_number}")
+        index = by_id.pop(receipt_id)
+        position = row.get("receiptIndex", index)
+        if (type(position) is not int or position != index
+                or row.get("checkpointSha256", digest) != digest):
+            raise ValueError(f"Source mismatch in timing row {row_number}")
+        supplied = fields.keys() & row.keys()
+        requested = row.get("fields", list(fields))
+        if (not supplied or not isinstance(requested, list)
+                or not all(isinstance(key, str) and key in fields for key in requested)
+                or len(set(requested)) != len(requested) or not supplied.issubset(requested)):
+            raise ValueError(f"Invalid diagnostic fields in timing row {row_number}")
+
+        evidence = receipts[index].get("evidence")
+        if not isinstance(evidence, dict) or not all(
+                isinstance(evidence.get(check), dict) for check in fields.values()):
+            raise ValueError(f"Missing diagnostic in timing row {row_number}")
+        for key in supplied:
+            check = fields[key]
+            result = evidence[check]
+            value = row[key]
+            if type(value) not in (int, Decimal):
+                raise ValueError(f"Invalid {check} duration in timing row {row_number}")
+            if "elapsedMs" in result and result["elapsedMs"] != value:
+                raise ValueError(f"Conflicting {check} duration in timing row {row_number}")
+            result.setdefault("elapsedMs", value)
+
+    # The strict path also checks durations against startup, review and
+    # completion times, and rejects missing pairs on every scored row.
+    report = replay_grid_orders(checkpoint, paired_costs=True)
+    report["timing_source"] = {"checkpointSha256": digest,
+                               "timingsSha256": hashlib.sha256(timing_bytes).hexdigest()}
+    return report
 
 
 def guest_startup_lower_ms(boot):
@@ -1051,10 +1125,16 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
     parser.add_argument("--paired-costs", action="store_true",
                         help="require both full elapsedMs values per scored receipt and compare with v1")
+    parser.add_argument("--timings", type=Path,
+                        help="join full-check-elapsed-ms-v1 timings by checkpoint SHA256 and audit ID")
     args = parser.parse_args()
+    if args.timings and not args.paired_costs:
+        parser.error("--timings requires --paired-costs")
     if args.paired_costs and not args.checkpoint:
         parser.error("--paired-costs requires --checkpoint")
-    if args.checkpoint:
+    if args.timings:
+        report = replay_timing_file(Path(args.checkpoint).read_bytes(), args.timings.read_bytes())
+    elif args.checkpoint:
         with open(args.checkpoint, encoding="utf-8") as source:
             # Preserve the original timing precision for range and startup checks.
             checkpoint = json.load(source, object_pairs_hook=unique_checkpoint_members,
