@@ -619,6 +619,10 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completion.*audit-1"):
             replay_grid_orders(checkpoint)
         evidence["review"]["steps"][0]["latencyMs"] = 0.125
+        # Reserve the 375 us of known work from the upper endpoint only.
+        changed = next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
+        self.assertEqual(changed["failure_delta_bounds"]["upper_us"], 2316000)
+        changed["failure_delta_bounds"]["upper_us"] = 2315625
         self.assertEqual(replay_grid_orders(checkpoint), report)
         evidence["archive"]["elapsedMs"] = False
         with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
@@ -1067,6 +1071,52 @@ class ReversalTests(unittest.TestCase):
                         self.assertGreaterEqual(bound["upper_us"], delta)
                     if all(mask):
                         self.assertEqual((bound["lower_us"], bound["upper_us"]), (delta, delta))
+
+    def test_failure_delta_shares_later_deadline_across_missing_boot_timings(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "order": ["archive", "boot"], "archive": {"ok": i == 0, "elapsedMs": 2},
+            "boot": {"ok": True, "bootMs": 4}}} for i in range(3)]
+        state = {"schema": 1, "generation": 3, "lastSlot": 2, "receipts": rows}
+        rows[0]["verifiedAt"] = "1970-01-01T12:00:00.000Z"
+        rows[2]["verifiedAt"] = "1970-01-01T12:00:00.019Z"
+        rows[1]["evidence"]["review"] = {"version": 1, "steps": [{"latencyMs": 0.25}]}
+
+        def bounds():
+            groups = replay_grid_orders(state)["failure_order_groups"]
+            return next(g["failure_delta_bounds"] for g in groups if "cost2p8" in g["settings"])
+
+        # Two archive failures share less than 20 ms after the previous
+        # receipt. Reserve both archives and the review exactly once.
+        self.assertEqual(bounds(), {"lower_us": 7000, "upper_us": 15750, "v1_delta_ms": 10})
+        rows[1]["verifiedAt"] = "1970-01-01T12:00:00.009Z"
+        self.assertEqual(bounds()["upper_us"], 15750)
+        del rows[2]["verifiedAt"]
+        self.assertIsNone(bounds()["upper_us"])
+        # A fully timed later receipt can constrain the first swap even
+        # when that swap already has its own completion timestamp.
+        rows[2]["evidence"]["boot"]["elapsedMs"] = 4
+        self.assertEqual(bounds()["upper_us"], 11750)
+        rows[2]["verifiedAt"] = "1970-01-01T12:00:00.015Z"
+        rows[2]["evidence"]["archive"]["elapsedMs"] = 2.5
+        self.assertEqual(bounds()["upper_us"], 11250)
+
+    def test_failure_delta_respects_slot_opening_and_joint_work(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "order": ["archive", "boot"], "archive": {"ok": False},
+            "boot": {"ok": False, "elapsedMs": Decimal("2.0001")}}} for i in (1, 2)]
+        state = {"schema": 1, "generation": 2, "lastSlot": 2, "receipts": rows}
+        rows[0]["verifiedAt"] = "1970-01-01T06:00:00.009Z"
+        rows[1]["verifiedAt"] = "1970-01-01T12:00:00.009Z"
+        groups = replay_grid_orders(state)["failure_order_groups"]
+        bounds = next(g["failure_delta_bounds"] for g in groups if "cost2p8" in g["settings"])
+        # Each slot provides 10 ms including the measured boot. Across
+        # both swaps, 4.0002 minus 15.9998 rounds down to -12000 us.
+        self.assertEqual(bounds, {"lower_us": -12000, "upper_us": 4001, "v1_delta_ms": -38})
 
     def test_partial_failure_delta_cancels_common_work_only(self):
         from reversal_lag import replay_grid_orders

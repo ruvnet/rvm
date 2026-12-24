@@ -362,7 +362,7 @@ def guest_startup_lower_ms(boot):
     return lower
 
 
-def validated_durations(rows, slots, *, require_pairs_from=None):
+def validated_durations(rows, slots, *, require_pairs_from=None, timeline=None):
     """Validate sequential work against the recorded UTC completion intervals.
 
     Scoring stops at the first failure, but the operator always runs both
@@ -370,12 +370,15 @@ def validated_durations(rows, slots, *, require_pairs_from=None):
     possible finish forward, including through rows without timestamps.
     Partial replay and unscored warmup may lack full durations. Reserve
     known work but never return a startup floor as a measured duration.
+    An optional timeline records idle time since the previous minimum
+    finish and the remaining slack before this receipt's deadline.
     """
-    earliest = 0
+    earliest = previous_finish = 0
     durations = {}
     for index, (slot, row) in enumerate(zip(slots, rows, strict=True)):
         evidence = row["evidence"]
         earliest = max(earliest, slot * 21_600_000)
+        idle = earliest - previous_finish
         review = evidence.get("review")
         if isinstance(review, dict) and review.get("version") == 1:
             steps = review.get("steps")
@@ -403,6 +406,10 @@ def validated_durations(rows, slots, *, require_pairs_from=None):
             durations[slot, check] = Fraction(elapsed) if elapsed else Fraction(0)
             earliest += durations[slot, check]
 
+        # Save the finish before waiting for the recorded timestamp.
+        # Extra work can occupy that wait before it delays the next audit.
+        previous_finish = earliest
+        slack = None
         if "verifiedAt" in row:
             stamp = row["verifiedAt"]
             if not isinstance(stamp, str) or not re.fullmatch(
@@ -412,7 +419,10 @@ def validated_durations(rows, slots, *, require_pairs_from=None):
             completed = since_epoch // timedelta(milliseconds=1)
             if earliest >= completed + 1:
                 raise ValueError(f"Sequential work exceeds completion interval at audit-{slot}")
+            slack = completed + 1 - earliest
             earliest = max(earliest, completed)
+        if timeline is not None:
+            timeline.append((slot, idle, slack))
     return durations
 
 
@@ -437,17 +447,41 @@ def peak_saving_lower_us(required, caps, *, uncapped=0):
     return int(peak * 1000)
 
 
-def failure_delta_bounds(reordered, candidate_archive, outcomes, durations, startup_bounds):
+def extra_duration_bound(missing, timeline):
+    """Bound additional delay above the floors of one sign of the delta.
+
+    Idle time before a slot can absorb prior extra work. Only the remainder
+    competes with later work for the next completion deadline. A missing
+    check beyond the last timestamp has no evidence-based upper endpoint.
+    """
+    if not missing:
+        return 0
+    absorbed = pending = 0
+    last_missing = max(missing)
+    last_deadline = -1
+    for slot, idle, slack in timeline:
+        used = min(pending, idle)
+        absorbed += used
+        pending -= used
+        if slot in missing:
+            pending += 86_400_000 - missing[slot]
+        if slack is not None:
+            pending = min(pending, slack)
+            last_deadline = slot
+    return absorbed + pending if last_deadline >= last_missing else None
+
+
+def failure_delta_bounds(reordered, candidate_archive, outcomes, durations, startup_bounds, timeline=()):
     """Bound total candidate minus recorded delay with fixed durations.
 
     Only failures can change the sum. For archive first minus boot first,
     archive time counts only if boot fails, and boot time subtracts only
-    if archive fails. Both terms survive a joint failure. A missing full
-    duration gives a floor only, so leave the opposite endpoint unknown.
+    if archive fails. Both terms survive a joint failure. Bound missing
+    terms of each sign separately, holding the other sign at its floor.
     """
     delta = Fraction(0)
     modeled = 0
-    missing_added = missing_avoided = False
+    added, avoided = {}, {}
     for slot in reordered:
         archive_ok, boot_ok = outcomes[slot]
         sign = 1 if slot in candidate_archive else -1
@@ -459,12 +493,14 @@ def failure_delta_bounds(reordered, candidate_archive, outcomes, durations, star
             duration = durations.get((slot, check))
             if duration is None:
                 duration = startup_bounds.get(slot) if check == "boot" else 0
-                missing_added |= coefficient > 0
-                missing_avoided |= coefficient < 0
+                missing = added if coefficient > 0 else avoided
+                missing[slot] = Fraction(duration or 0)
             delta += coefficient * Fraction(duration or 0)
     # Round outward only once, including for negative submicrosecond deltas.
-    return {"lower_us": None if missing_avoided else floor(delta * 1000),
-            "upper_us": None if missing_added else ceil(delta * 1000),
+    savings = extra_duration_bound(avoided, timeline)
+    penalty = extra_duration_bound(added, timeline)
+    return {"lower_us": None if savings is None else floor((delta - savings) * 1000),
+            "upper_us": None if penalty is None else ceil((delta + penalty) * 1000),
             "v1_delta_ms": modeled}
 
 
@@ -803,7 +839,9 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
     # If earlier generations were evicted, the initial fixture is no longer
     # valid. Start comparing only once every setting has a full known window.
     start = max(WIDTHS) if generation > len(rows) else 0
-    durations = validated_durations(rows, slots, require_pairs_from=start if paired_costs else None)
+    timeline = []
+    durations = validated_durations(rows, slots, require_pairs_from=start if paired_costs else None,
+                                    timeline=timeline)
     groups = {}
     for width in WIDTHS:
         for prior in PRIORS:
@@ -868,7 +906,8 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         ]
         bounds = None
         if failed == known_failures:
-            bounds = failure_delta_bounds(reordered, set(key), outcomes_by_slot, durations, startup_bounds)
+            bounds = failure_delta_bounds(reordered, set(key), outcomes_by_slot, durations,
+                                          startup_bounds, timeline)
         ranked_groups.append({"archive_failure_boot_exposure": exposure,
                               "failure_delta_bounds": bounds,
                               "exclusive_failure_reversals": exclusive_failure_runs(
