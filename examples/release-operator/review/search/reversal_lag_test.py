@@ -563,6 +563,50 @@ class ReversalTests(unittest.TestCase):
         del rows[0]["evidence"]["order"]
         self.assertIsNone(sensitivity())
 
+    def test_incomplete_passes_share_one_completion_budget(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        # Only slots 1 and 2 change order. Both have missing durations.
+        # The unchanged 24 ms plus two 1.5 ms startup floors require
+        # at least 9 ms of additional logged work to save 25 percent:
+        # 4*x >= 27 + x even if every extra millisecond disappears.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"], "archive": {"ok": True},
+                              "boot": {"ok": True, "bootMs": 2}}} for i in range(3)]
+        rows[0]["evidence"] = {"order": ["boot", "archive"],
+                               "archive": {"ok": True, "elapsedMs": 12},
+                               "boot": {"ok": True, "elapsedMs": 12}}
+        rows[0]["verifiedAt"] = "1970-01-01T12:00:00.000Z"
+        rows[2]["verifiedAt"] = "1970-01-01T12:00:00.012Z"
+        step = {"latencyMs": Decimal("1.0000001")}
+        rows[1]["evidence"]["review"] = {"version": 1, "steps": [step]}
+        state = {"schema": 1, "generation": 3, "lastSlot": 2, "receipts": rows}
+
+        def sensitivity():
+            groups = replay_grid_orders(state)["groups"]
+            return next(g["preserved_startup_25pct"] for g in groups if "cost2p8" in g["settings"])
+
+        # Less than 9 ms shared, even though each pass viewed separately
+        # appears to have more than enough room to save 4.5 ms.
+        self.assertEqual(sensitivity(), {"ruled_out": True, "peak_saving_lower_us": None})
+        step["latencyMs"] = Decimal("0.9999999")
+        self.assertEqual(sensitivity(), {"ruled_out": False, "peak_saving_lower_us": 4500})
+        with self.assertRaisesRegex(ValueError, "elapsedMs"):
+            replay_grid_orders(state, paired_costs=True)
+        # Exhibit a feasible completion just inside the budget. With both
+        # durations measured, the same lower bound must still hold.
+        for row in rows[1:]:
+            row["evidence"]["archive"]["elapsedMs"] = 4.5
+            row["evidence"]["boot"]["elapsedMs"] = 1.5
+        self.assertEqual(sensitivity(), {"ruled_out": False, "peak_saving_lower_us": 4500})
+        for row in rows[1:]:
+            del row["evidence"]["archive"]["elapsedMs"]
+        # Earlier work can finish before the next slot opens.
+        step["latencyMs"] = 2
+        rows[0]["verifiedAt"] = "1970-01-01T06:00:00.000Z"
+        self.assertFalse(sensitivity()["ruled_out"])
+
     def test_paired_savings_capacity_depends_on_which_passes_change(self):
         from decimal import Decimal
         from reversal_lag import replay_grid_orders

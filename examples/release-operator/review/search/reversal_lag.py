@@ -630,7 +630,7 @@ def peak_saving_lower_us(required, caps, *, uncapped=0):
     return int(peak * 1000)
 
 
-def preserved_startup_target(changed_passes, gap, durations, startup_bounds):
+def preserved_startup_target(changed_passes, gap, durations, startup_bounds, timeline=()):
     """Necessary peak saving if reordering keeps each guest startup floor.
 
     Hold failure costs and unchanged orders fixed. This is a sensitivity
@@ -640,9 +640,12 @@ def preserved_startup_target(changed_passes, gap, durations, startup_bounds):
         return None
     caps = []
     uncapped = 0
+    excess_total = Fraction(0)
+    missing_room = {}
     for slot in changed_passes:
         startup = Fraction(startup_bounds.get(slot) or 0)
         excess = durations.get((slot, "archive"), 0) + durations.get((slot, "boot"), startup) - startup
+        excess_total += excess
         # For measured total D the saving cannot exceed D - startup.
         # For a partial total with floor F, saving s needs at least
         # max(0, s - (F - startup)) extra logged time. That increases
@@ -653,28 +656,43 @@ def preserved_startup_target(changed_passes, gap, durations, startup_bounds):
         else:
             caps.append(excess)
             uncapped += 3
+            missing_room[slot] = sum(86_400_000 - floor_ms
+                                     for check, floor_ms in (("archive", 0), ("boot", startup))
+                                     if (slot, check) not in durations)
+    # Missing work X can increase total savings by at most X, but also
+    # raises the target by X/4. Allocate the shared completion budget
+    # once across passes. Even this optimistic bound lets avoided failure
+    # work use the same slack, so it can only disprove feasibility.
+    if missing_room:
+        room = shared_duration_bound(missing_room, timeline)
+        if room is not None and 4 * excess_total + 3 * room < 4 * gap:
+            return {"ruled_out": True, "peak_saving_lower_us": None}
     peak = peak_saving_lower_us(4 * gap, caps, uncapped=uncapped)
     return {"ruled_out": peak is None, "peak_saving_lower_us": peak}
 
 
 def extra_duration_bound(missing, timeline):
-    """Bound additional delay above the floors of one sign of the delta.
+    """Bound additional delay above the floors of one sign of the delta."""
+    return shared_duration_bound({s: 86_400_000 - lower for s, lower in missing.items()}, timeline)
+
+
+def shared_duration_bound(capacities, timeline):
+    """Upper bound on extra work across slots, with one capacity per slot.
 
     Idle time before a slot can absorb prior extra work. Only the remainder
     competes with later work for the next completion deadline. A missing
     check beyond the last timestamp has no evidence-based upper endpoint.
     """
-    if not missing:
+    if not capacities:
         return 0
     absorbed = pending = 0
-    last_missing = max(missing)
+    last_missing = max(capacities)
     last_deadline = -1
     for slot, idle, slack in timeline:
         used = min(pending, idle)
         absorbed += used
         pending -= used
-        if slot in missing:
-            pending += 86_400_000 - missing[slot]
+        pending += capacities.get(slot, 0)
         if slack is not None:
             pending = min(pending, slack)
             last_deadline = slot
@@ -1357,7 +1375,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix):
         different = known.intersection(key) ^ recorded_archive
         failed_key = tuple(slot for slot in key if slot in failed)
         sensitivity = preserved_startup_target(
-            different - failed, exact_gaps.get(failed_key), durations, startup_bounds
+            different - failed, exact_gaps.get(failed_key), durations, startup_bounds, timeline
         ) if known == compared else None
         traces.append({"archive_first_slots": key, "settings": names,
                        "preserved_startup_25pct": sensitivity,
