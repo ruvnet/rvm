@@ -686,6 +686,55 @@ class ReversalTests(unittest.TestCase):
                 row[field] = 0
         self.assertEqual(replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]["cases"], 32)
 
+    def test_reviewed_order_cannot_turn_a_tie_into_a_false_saving(self):
+        from reversal_lag import replay_grid_orders
+
+        # Both checks fail. A boot-first policy ties at 1 ms, but changing
+        # only the recorded order would inflate the comparator to 100 ms.
+        order = ["boot", "archive"]
+        steps = [{"runId": "audit-1", "step": name, "agent": agent,
+                  "verdict": "pass", "latencyMs": 0}
+                 for name, agent in (("boot", "rGi"), ("archive", "rGi"),
+                                     ("admit-reorder", "autogenous-wasm"))]
+        review = {"version": 1, "steps": steps,
+                  "policyDigest": "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
+                  "planHash": "2649cf698659f8584c3d7e08d8bd6bafcc576958aef2adb8464d0ca44d96856d"}
+        evidence = {"order": order, "passed": False, "review": review,
+                    "delivery": {"status": "baseline"},
+                    "archive": {"ok": False, "elapsedMs": 100},
+                    "boot": {"ok": False, "elapsedMs": 1}}
+        row = {"version": 1, "id": "audit-1", "mode": "audit", "provider": "internal",
+               "actualMoneyMovedCents": 0, "evidence": evidence}
+        checkpoint = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+        costs = replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]
+        boot = next(g for g in costs["groups"] if "cost2p8" in g["settings"])
+        self.assertEqual(costs["recorded"], {"elapsed_ms": 1, "v1_ms": 5})
+        self.assertEqual((boot["elapsed_delta_ms"], boot["v1_delta_ms"]), (0, 0))
+        for obj, field, value in (
+                (evidence, "order", order[::-1]), (review, "planHash", "0" * 64),
+                (review, "policyDigest", "0" * 64), (review, "version", True),
+                (review, "steps", steps[:2]), (review, "steps", steps + steps[:1]),
+                (review, "steps", [steps[1], steps[0], steps[2]]),
+                (steps[0], "runId", "audit-2"), (steps[1], "verdict", "gated"),
+                (steps[2], "agent", "rGi"), (steps[2], "verdict", "gated")):
+            original = obj[field]
+            obj[field] = value
+            for paired in (False, True):
+                with self.subTest(field=field, value=value, paired=paired):
+                    with self.assertRaisesRegex(ValueError, "audit-1"):
+                        replay_grid_orders(checkpoint, paired_costs=paired)
+            obj[field] = original
+        del evidence["review"]
+        with self.assertRaisesRegex(ValueError, "audit-1"):
+            replay_grid_orders(checkpoint, paired_costs=True)
+
+        # A missing envelope must not hide a contradictory plan hash.
+        del evidence["delivery"], row["provider"], row["version"]
+        evidence["review"] = review
+        evidence["order"] = order[::-1]
+        with self.assertRaisesRegex(ValueError, "audit-1"):
+            replay_grid_orders(checkpoint, paired_costs=True)
+
     def test_checkpoint_cli_rejects_conflicting_outcomes(self):
         import subprocess
         import sys

@@ -7,6 +7,7 @@ None means unreachable even after replacing the whole window. These synthetic
 step responses do not estimate field latency or change a policy score.
 """
 import argparse
+import hashlib
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from math import comb, gcd
 
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
+REVIEW_POLICY_V1 = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5"
 
 
 def shared_burst_cost(width, prior, length):
@@ -555,6 +557,32 @@ def compare_paired_costs(rows, slots, groups, traces, *, start=0):
             "pass_savings_capacity": [pass_savings_capacity(trace) for trace in traces]}
 
 
+def validate_reviewed_order(row):
+    """Check consistency with review/index.mjs, without authenticating the log."""
+    evidence = row["evidence"]
+    review = evidence.get("review")
+    order = evidence.get("order")
+    if (not order or not isinstance(review, dict)
+            or type(review.get("version")) is not int or review["version"] != 1
+            or review.get("policyDigest") != REVIEW_POLICY_V1):
+        raise ValueError(f"Missing or unsupported plan review at {row['id']}")
+    # The caller already restricts order to the two legal string arrays.
+    plan = json.dumps(order, separators=(",", ":")).encode()
+    if review.get("planHash") != hashlib.sha256(plan).hexdigest():
+        raise ValueError(f"Review disagrees with recorded order at {row['id']}")
+    expected = [(name, "rGi") for name in order]
+    if order[0] == "boot":
+        expected.append(("admit-reorder", "autogenous-wasm"))
+    steps = review.get("steps")
+    if not isinstance(steps, list) or len(steps) != len(expected):
+        raise ValueError(f"Unexpected review step count at {row['id']}")
+    for step, (name, agent) in zip(steps, expected, strict=True):
+        if (not isinstance(step, dict) or step.get("runId") != row["id"]
+                or step.get("step") != name or step.get("agent") != agent
+                or step.get("verdict") != "pass"):
+            raise ValueError(f"Invalid review for {name} at {row['id']}")
+
+
 def validate_history_row(row, slot, pair, *, paired_costs):
     """Check evidence before even an unscored outcome enters a policy window."""
     evidence = row["evidence"]
@@ -563,6 +591,12 @@ def validate_history_row(row, slot, pair, *, paired_costs):
     if "provider" in row and row["provider"] != "internal":
         raise ValueError(f"Unexpected audit provider at audit-{slot}")
     internal = "version" in row and "provider" in row
+    # Legacy audits predate both delivery and review. Timing-only fixtures
+    # without a receipt envelope do not claim a reviewed plan.
+    review = evidence.get("review")
+    has_plan = isinstance(review, dict) and ("planHash" in review or "policyDigest" in review)
+    if "delivery" in evidence or has_plan or (internal and "review" in evidence):
+        validate_reviewed_order(row)
     # Minimal outcome fixtures can omit the summary. The pinned probe
     # records an actual boolean, so 0 and 1 must not compare as verdicts.
     if (internal or "passed" in evidence) and evidence.get("passed") is not all(pair):
