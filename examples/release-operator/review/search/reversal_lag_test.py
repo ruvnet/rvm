@@ -783,6 +783,98 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completion interval at audit-2"):
             replay_timing_files(current, [late, boot], earlier_checkpoints=[old])
 
+    def test_recovered_warmup_scores_only_target_with_known_context(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files, replay_grid_orders
+
+        def snapshot(generation):
+            return {"schema": 1, "generation": generation, "lastSlot": generation * 3,
+                    "receipts": rows[max(0, generation - 64):generation]}
+
+        rows = [probe_row(3*i) for i in range(1, 101)]
+        # Older context is deliberately untimed. It must influence the
+        # decision at generation 37 but contribute zero scored receipts.
+        for row in rows[:36]:
+            row["evidence"].update(passed=False, archive={"ok": False,
+                "error": "Archive verification failed"})
+            del row["evidence"]["boot"]["elapsedMs"]
+        current = snapshot(100)
+        raw = json.dumps(current).encode()
+        self.assertEqual(replay_grid_orders(current, paired_costs=True)["paired_costs"]["cases"], 32)
+        for recovered in (1, 7, 31, 32, 35, 36):
+            old = json.dumps(snapshot(100 - recovered)).encode()
+            result = replay_timing_files(raw, [], earlier_checkpoints=[old, old], recover_warmup=True)
+            cases = min(64, 32 + recovered)
+            self.assertEqual(result["warmup_receipts"], 64 - cases)
+            self.assertEqual(result["compared_slots"], list(range(3*(101-cases), 301, 3)))
+            self.assertEqual(result["paired_costs"]["cases"], cases)
+            self.assertEqual(result["paired_costs"]["recorded"],
+                             {"elapsed_ms": 2*cases, "v1_ms": 29*cases})
+            self.assertEqual(result["timing_source"]["earlierCheckpointSha256s"],
+                             [hashlib.sha256(old).hexdigest()])
+            if recovered >= 32:
+                group = next(g for g in result["groups"] if "cost32p1" in g["settings"])
+                self.assertIn(111, group["archive_first_slots"])
+
+    def test_recovered_warmup_requires_both_timings_even_at_first_retained_slot(self):
+        import json
+        import hashlib
+        from reversal_lag import replay_timing_files
+        rows = [probe_row(i) for i in range(1, 66)]
+        # One recovered receipt reaches generation one. All initial
+        # decisions are now known, even with fewer than 32 predecessors.
+        del rows[1]["evidence"]["boot"]["elapsedMs"]
+        old = json.dumps(dict(schema=1, generation=2, lastSlot=2, receipts=rows[:2])).encode()
+        raw = json.dumps(dict(schema=1, generation=65, lastSlot=65, receipts=rows[1:])).encode()
+        with self.assertRaisesRegex(ValueError, "boot elapsedMs at audit-2"):
+            replay_timing_files(raw, [], earlier_checkpoints=[old], recover_warmup=True)
+        data = json.dumps(dict(model="full-check-elapsed-ms-v1",
+                               checkpointSha256=hashlib.sha256(old).hexdigest(),
+                               rows=[{"id": "audit-2", "bootElapsedMs": 8}])).encode()
+        regular = replay_timing_files(raw, [data], earlier_checkpoints=[old])
+        self.assertEqual(regular["paired_costs"]["cases"], 32)
+        full = replay_timing_files(raw, [data], earlier_checkpoints=[old], recover_warmup=True)
+        self.assertEqual(full["paired_costs"]["cases"], 64)
+        self.assertEqual(full["paired_costs"]["recorded"], {"elapsed_ms": 135, "v1_ms": 1856})
+        self.assertIn(2, next(g for g in full["groups"] if "cost8p1" in g["settings"])["archive_first_slots"])
+
+    def test_recovery_cli_exposes_a_penalty_hidden_by_the_default_warmup(self):
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        rows = [probe_row(i) for i in range(1, 97)]
+        # The first target receipt is the only failure. All 32 prior
+        # passes favor boot first, adding 7 measured ms versus 5 in v1.
+        rows[32]["evidence"].update(passed=False, archive={
+            "ok": False, "error": "Archive verification failed", "elapsedMs": 2})
+        rows[32]["evidence"]["boot"]["elapsedMs"] = 7
+        with TemporaryDirectory() as folder:
+            old, current = (Path(folder) / name for name in ("old.json", "current.json"))
+            for path, end in ((old, 64), (current, 96)):
+                path.write_text(json.dumps(dict(schema=1, generation=end, lastSlot=end,
+                                                receipts=rows[end-64:end])))
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--checkpoint", str(current), "--paired-costs"]
+            default = json.loads(subprocess.check_output(command))
+            self.assertEqual(default["failed_slots"], [])
+            command.extend(["--recover-warmup", "--earlier-checkpoint", str(old)])
+            report = json.loads(subprocess.check_output(command))
+            self.assertEqual(report["failed_slots"], [33])
+            self.assertEqual(report["timing_source"]["recoveredCases"], 32)
+            self.assertEqual(report["timing_source"]["contextReceipts"], 32)
+            self.assertEqual(report["paired_costs"]["cases"], 64)
+            for group in report["paired_costs"]["groups"]:
+                self.assertEqual((group["elapsed_delta_ms"], group["v1_delta_ms"]), (7, 5))
+
+            # Explicit recovery cannot silently fall back without context.
+            missing = subprocess.run(command[:-2], capture_output=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertEqual(missing.stdout, b"")
+
     def test_timing_cli_joins_at_generation_across_slot_gaps(self):
         import hashlib
         import json

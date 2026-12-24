@@ -400,11 +400,13 @@ def timing_windows(checkpoint, earlier):
     return windows, history
 
 
-def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=()):
+def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), recover_warmup=False):
     """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
     Earlier files require their original checkpoint and unchanged overlap.
     Only receipts retained by the target can contribute timing claims.
+    Opt in to recover_warmup to use earlier outcomes as policy context.
+    All newly scored receipts must have complete pairs and a recorded order.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
@@ -427,7 +429,12 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=()):
             yield hashlib.sha256(raw).hexdigest(), parse(raw)
 
     windows, history = timing_windows(checkpoint, snapshots())
-    unused = set(windows)
+    prefix = history[:-len(receipts)] if recover_warmup else []
+    if recover_warmup and not prefix:
+        raise ValueError("Warmup recovery requires earlier outcomes outside the target window")
+    # A source extending the known history can supply context without
+    # timing claims. Otherwise keep the original unused source check.
+    unused = {key for key, (_, shift) in windows.items() if not recover_warmup or not shift}
     hashes = set()
     for raw in sources:
         file_hash = hashlib.sha256(raw).hexdigest()
@@ -442,23 +449,26 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=()):
             else:
                 merge_timing_rows(receipts, digest, timing)
             hashes.add(file_hash)
-    if not hashes:
+    if not hashes and not recover_warmup:
         raise ValueError("Missing timing file")
 
     if unused:
         raise ValueError("Unused earlier checkpoint")
 
-    if history:
+    if history and not prefix:
         # The selected rows reference the current snapshot. Check newly
         # merged durations against earlier work even across the eviction edge.
         validated_durations(history, [int(row["id"][6:]) for row in history])
 
     # Score once, only after checking all overlapping claims and full pairs.
-    report = replay_grid_orders(checkpoint, paired_costs=True)
+    report = _replay_grid_orders(checkpoint, paired_costs=True, prefix=prefix)
     source = {"checkpointSha256": digest}
+    if prefix:
+        source["contextReceipts"] = len(prefix)
+        source["recoveredCases"] = max(WIDTHS) - report["warmup_receipts"]
     if len(hashes) == 1:
         source["timingsSha256"] = next(iter(hashes))
-    else:
+    elif hashes:
         source["timingFileSha256s"] = sorted(hashes)
     if windows:
         source["earlierCheckpointSha256s"] = sorted(windows)
@@ -1174,12 +1184,24 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
 
 def replay_grid_orders(checkpoint, *, paired_costs=False):
     """Group frozen settings by their hypothetical first checks on recorded outcomes."""
-    rows, slots, recorded_first, outcomes = validate_grid_history(checkpoint, paired_costs=paired_costs)
-    generation = checkpoint["generation"]
+    return _replay_grid_orders(checkpoint, paired_costs=paired_costs, prefix=[])
 
-    # If earlier generations were evicted, the initial fixture is no longer
-    # valid. Start comparing only once every setting has a full known window.
-    start = max(WIDTHS) if generation > len(rows) else 0
+
+def _replay_grid_orders(checkpoint, *, paired_costs, prefix):
+    """Use only an overlap validated by timing_windows as extra context."""
+    rows, slots, recorded_first, outcomes = validate_grid_history(checkpoint, paired_costs=paired_costs)
+    target_start = len(prefix)
+    if prefix:
+        rows = prefix + rows
+        slots = [int(r["id"][6:]) for r in prefix] + slots
+        outcomes = [(r["evidence"]["archive"]["ok"], r["evidence"]["boot"]["ok"])
+                    for r in prefix] + outcomes
+
+    # The initial fixture is valid only if generation one is present.
+    # Otherwise every setting needs a full known window. Never score
+    # context from outside the target, even when it has both durations.
+    complete = checkpoint["generation"] == len(rows)
+    start = target_start if complete else max(target_start, max(WIDTHS))
     timeline = []
     durations = validated_durations(rows, slots, require_pairs_from=start if paired_costs else None,
                                     timeline=timeline)
@@ -1269,8 +1291,8 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
                               "weakly_dominates_settings": sorted(dominated)})
     # The observed order needs no reconstructed policy history. Include the
     # warmup receipts here when the reversal itself is visible on both sides.
-    logged_archive = {s for s, pair in outcomes_by_slot.items() if pair == (False, True)}
-    logged_boot = {s for s, pair in outcomes_by_slot.items() if pair == (True, False)}
+    logged_archive = {s for s in slots[target_start:] if outcomes_by_slot[s] == (False, True)}
+    logged_boot = {s for s in slots[target_start:] if outcomes_by_slot[s] == (True, False)}
     matches = {s for s, first in recorded_first.items()
                if s in (logged_archive if first == "archive" else logged_boot)}
 
@@ -1347,7 +1369,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         "recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
         "recorded_after_joint_failure": recorded_runs(after_joint=True),
         "recorded_after_both_passed": recorded_runs(after_both_passed=True),
-        "compared_slots": slots[start:], "warmup_receipts": start,
+        "compared_slots": slots[start:], "warmup_receipts": start - target_start,
         "failed_slots": sorted(failed),
         "failure_order_groups": ranked_groups,
         "unknown_order_slots": sorted(compared - known), "groups": traces,
@@ -1366,17 +1388,22 @@ if __name__ == "__main__":
                         help="repeat for complementary full-check-elapsed-ms-v1 files")
     parser.add_argument("--earlier-checkpoint", type=Path, action="append", default=[],
                         help="allow timings bound to unchanged receipts in this older snapshot")
+    parser.add_argument("--recover-warmup", action="store_true",
+                        help="use earlier outcomes to score additional fully timed target receipts")
     args = parser.parse_args()
-    if args.earlier_checkpoint and not args.timings:
+    if args.recover_warmup and not (args.earlier_checkpoint and args.paired_costs):
+        parser.error("--recover-warmup requires --earlier-checkpoint and --paired-costs")
+    if args.earlier_checkpoint and not (args.timings or args.recover_warmup):
         parser.error("--earlier-checkpoint requires --timings")
     if args.timings and not args.paired_costs:
         parser.error("--timings requires --paired-costs")
     if args.paired_costs and not args.checkpoint:
         parser.error("--paired-costs requires --checkpoint")
-    if args.timings:
+    if args.timings or args.recover_warmup:
         report = replay_timing_files(Path(args.checkpoint).read_bytes(),
-                                     (path.read_bytes() for path in args.timings),
-                                     earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint))
+                                     (path.read_bytes() for path in args.timings or ()),
+                                     earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint),
+                                     recover_warmup=args.recover_warmup)
     elif args.checkpoint:
         with open(args.checkpoint, encoding="utf-8") as source:
             # Preserve the original timing precision for range and startup checks.
