@@ -726,7 +726,8 @@ class ReversalTests(unittest.TestCase):
 
         result = bounds()
         self.assertEqual(result["cost2p8"], {"failure_penalty_lower_ms": 2315.5,
-                                           "reordered_passes": 32, "mean_lower_us": 72359})
+                                           "reordered_passes": 32, "mean_lower_us": 72359,
+                                           "target_25pct_mean_lower_us": 651234})
         self.assertEqual(result["cost16p1"]["reordered_passes"], 19)
         self.assertEqual(result["cost16p1"]["mean_lower_us"], 121868)
         # Unknown order, a potential offsetting win or a joint failure
@@ -744,9 +745,41 @@ class ReversalTests(unittest.TestCase):
         for row in rows[:-1]:
             row["evidence"]["order"] = ["boot", "archive"]
         self.assertEqual(bounds()["cost2p8"], {"failure_penalty_lower_ms": 2315.5,
-                                              "reordered_passes": 0, "mean_lower_us": None})
+                                              "reordered_passes": 0, "mean_lower_us": None,
+                                              "target_25pct_mean_lower_us": None})
         del rows[-1]["evidence"]["boot"]["bootMs"]
         self.assertIsNone(bounds()["cost2p8"])
+
+    def test_target_requires_savings_on_passes_that_can_change(self):
+        from reversal_lag import replay_grid_orders
+
+        # cost2p8 always puts boot first. Only the middle pass can save time.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "archive": {"ok": i != 2}, "boot": {"ok": True, "bootMs": ms},
+            "order": ["archive", "boot"] if i else ["boot", "archive"]}}
+            for i, ms in enumerate((12, 1, 4))]
+
+        def target(generation=3):
+            report = replay_grid_orders({"schema": 1, "generation": generation,
+                                         "lastSlot": len(rows) - 1, "receipts": rows})
+            group = next(g for g in report["groups"] if "cost2p8" in g["settings"])
+            return group["pass_savings_needed"]["target_25pct_mean_lower_us"]
+
+        # Counting just the startup floors would suggest 6.5 ms. Even if
+        # the reordered pass takes zero, (11.5 + 3.5) / (11.5 + 8.5) = 75%.
+        self.assertEqual(target(), 8500)
+        boot = rows[1]["evidence"]["boot"]
+        boot["bootMs"] = 21
+        self.assertEqual(target(), 11500)  # 3.5 + (11.5 + 20.5) / 4
+        del boot["bootMs"]
+        self.assertEqual(target(), 8500)
+        # Warmup times cannot inflate the target for a truncated history.
+        rows[:0] = [{"mode": "audit", "evidence": {
+            "archive": {"ok": True}, "boot": {"ok": True, "bootMs": 9000 if i < 32 else 0},
+            "order": ["boot", "archive"]}} for i in range(61)]
+        for i, row in enumerate(rows):
+            row["id"] = f"audit-{i}"
+        self.assertEqual(target(65), 8500)
 
     def test_paired_reversal_delay_stops_at_first_match_or_gap(self):
         from reversal_lag import replay_grid_orders

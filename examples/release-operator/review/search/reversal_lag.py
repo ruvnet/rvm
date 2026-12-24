@@ -575,8 +575,12 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
                 (lag for lag in range(before) if run_start + lag not in recorded_first), confirmed)
         return logged_runs
 
+    pass_floors = {slot: guest_startup_lower_ms(row["evidence"]["boot"]) or 0
+                   for slot, row in zip(slots[start:], rows[start:]) if slot not in failed}
+    total_floor = sum(pass_floors.values())
+
     def pass_savings_needed(different):
-        """Minimum savings on reordered passes needed to tie the logged order.
+        """Necessary savings to tie or reduce logged delay by 25 percent.
 
         Hold failure durations fixed and allow total time on a double pass
         to vary with order. An added passing check costs at least zero,
@@ -592,11 +596,21 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         penalty = sum(startup_bounds[slot] or 0 for slot in changed_failures & archive_only)
         if not penalty:
             return None
-        passes = len(different - failed)
+        changed_passes = different - failed
+        passes = len(changed_passes)
+        # For logged delay B and total savings S on reordered passes, a
+        # 25% reduction requires S >= penalty + B/4. B covers all logged
+        # pass floors. It also covers unchanged pass floors plus S, since
+        # reordered durations cannot go below zero. Solve both inequalities.
+        # This sensitivity bound is not a measured improvement or a score.
+        unchanged = total_floor - sum(pass_floors[s] for s in changed_passes)
+        target = max(Fraction(4 * penalty + total_floor) / 4,
+                     Fraction(4 * penalty + unchanged) / 3)
         # Half millisecond floors are exact. Round the mean down to whole
         # microseconds so the reported minimum stays conservative.
         return {"failure_penalty_lower_ms": penalty, "reordered_passes": passes,
-                "mean_lower_us": int(penalty * 1000) // passes if passes else None}
+                "mean_lower_us": int(penalty * 1000) // passes if passes else None,
+                "target_25pct_mean_lower_us": target * 1000 // passes if passes else None}
 
     traces = []
     for key, names in groups.items():
