@@ -624,6 +624,68 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(costs["cases"], 32)
         self.assertEqual(costs["recorded"], {"elapsed_ms": 64, "v1_ms": 32 * 29})
 
+    def test_warmup_verdict_cannot_manufacture_a_paired_improvement(self):
+        from reversal_lag import replay_grid_orders
+
+        # Three recent archive failures leave cost16p1 on boot first.
+        # A fourth flips the first scored choice, skipping 99 ms of boot
+        # before the archive failure. Later scored receipts all pass.
+        rows = [{"id": f"audit-{i+1}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["boot", "archive"], "passed": i not in (28, 29, 30, 32),
+                              "archive": {"ok": i not in (28, 29, 30, 32)}, "boot": {"ok": True}}}
+                for i in range(64)]
+        for i, row in enumerate(rows[32:], 32):
+            row["evidence"]["archive"]["elapsedMs"] = 1
+            row["evidence"]["boot"]["elapsedMs"] = 99 if i == 32 else 1
+        checkpoint = {"schema": 1, "generation": 65, "lastSlot": 64, "receipts": rows}
+
+        def delta():
+            costs = replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]
+            self.assertEqual(costs["recorded"]["elapsed_ms"], 162)
+            return next(g["elapsed_delta_ms"] for g in costs["groups"] if "cost16p1" in g["settings"])
+
+        self.assertEqual(delta(), 0)
+        last = rows[31]["evidence"]
+        last["archive"]["ok"] = False
+        last["passed"] = False
+        self.assertEqual(delta(), -99)
+        for invalid in (True, 0, None, "false"):
+            last["passed"] = invalid
+            for paired in (False, True):
+                with self.subTest(invalid=invalid, paired=paired), self.assertRaisesRegex(ValueError, "audit-32"):
+                    replay_grid_orders(checkpoint, paired_costs=paired)
+
+    def test_internal_audit_history_requires_consistent_verdict_and_zero_amounts(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [{"id": f"audit-{i+1}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "version": 1, "provider": "internal",
+                 "evidence": {"order": ["archive", "boot"], "passed": True,
+                              "archive": {"ok": True, "elapsedMs": 1},
+                              "boot": {"ok": True, "elapsedMs": 1}}} for i in range(64)]
+        checkpoint = {"schema": 1, "generation": 65, "lastSlot": 64, "receipts": rows}
+        for row in (rows[31], rows[32]):
+            del row["evidence"]["passed"]
+            with self.assertRaisesRegex(ValueError, row["id"]):
+                replay_grid_orders(checkpoint, paired_costs=True)
+            row["evidence"]["passed"] = True
+            for field, invalid in (("provider", "other"), ("version", True), ("version", 2)):
+                original = row[field]
+                row[field] = invalid
+                with self.assertRaisesRegex(ValueError, row["id"]):
+                    replay_grid_orders(checkpoint, paired_costs=True)
+                row[field] = original
+            del row["actualMoneyMovedCents"]
+            with self.assertRaisesRegex(ValueError, row["id"]):
+                replay_grid_orders(checkpoint, paired_costs=True)
+            for field in ("actualMoneyMovedCents", "simulatedNetCents", "simulatedCostCents"):
+                for value in (1, False):
+                    row[field] = value
+                    with self.assertRaisesRegex(ValueError, row["id"]):
+                        replay_grid_orders(checkpoint, paired_costs=True)
+                row[field] = 0
+        self.assertEqual(replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]["cases"], 32)
+
     def test_checkpoint_cli_rejects_conflicting_outcomes(self):
         import subprocess
         import sys

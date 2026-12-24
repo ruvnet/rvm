@@ -425,10 +425,6 @@ def compare_paired_costs(rows, slots, groups, traces, *, start=0):
             raise ValueError(f"Missing recorded order at audit-{slot}")
         if evidence["order"][0] == "archive":
             recorded_archive.add(slot)
-        amounts = (row.get("actualMoneyMovedCents"), row.get("simulatedCostCents", 0),
-                   row.get("simulatedNetCents", 0))
-        if any(type(amount) is not int or amount != 0 for amount in amounts):
-            raise ValueError("Expected zero audit amounts")
 
     by_slot = dict(zip(slots, rows, strict=True))
 
@@ -559,6 +555,25 @@ def compare_paired_costs(rows, slots, groups, traces, *, start=0):
             "pass_savings_capacity": [pass_savings_capacity(trace) for trace in traces]}
 
 
+def validate_history_row(row, slot, pair, *, paired_costs):
+    """Check evidence before even an unscored outcome enters a policy window."""
+    evidence = row["evidence"]
+    if "version" in row and (type(row["version"]) is not int or row["version"] != 1):
+        raise ValueError(f"Unsupported receipt version at audit-{slot}")
+    if "provider" in row and row["provider"] != "internal":
+        raise ValueError(f"Unexpected audit provider at audit-{slot}")
+    internal = "version" in row and "provider" in row
+    # Minimal outcome fixtures can omit the summary. The pinned probe
+    # records an actual boolean, so 0 and 1 must not compare as verdicts.
+    if (internal or "passed" in evidence) and evidence.get("passed") is not all(pair):
+        raise ValueError(f"Inconsistent audit verdict at audit-{slot}")
+    if (internal or paired_costs) and "actualMoneyMovedCents" not in row:
+        raise ValueError(f"Missing audit amount at audit-{slot}")
+    for field in ("actualMoneyMovedCents", "simulatedCostCents", "simulatedNetCents"):
+        if field in row and (type(row[field]) is not int or row[field] != 0):
+            raise ValueError(f"Expected zero audit amounts at audit-{slot}")
+
+
 def replay_grid_orders(checkpoint, *, paired_costs=False):
     """Group frozen settings by their hypothetical first checks on recorded outcomes."""
     rows = checkpoint["receipts"]
@@ -585,6 +600,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         pair = tuple(row["evidence"][name]["ok"] for name in ("archive", "boot"))
         if any(type(ok) is not bool for ok in pair):
             raise ValueError("Expected paired diagnostic outcomes")
+        validate_history_row(row, slot, pair, paired_costs=paired_costs)
         outcomes.append(pair)
     if checkpoint["lastSlot"] != (slots[-1] if slots else -1):
         raise ValueError("Checkpoint cursor differs from retained history")
