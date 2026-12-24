@@ -942,18 +942,43 @@ def validate_field_orders(rows, outcomes, evicted):
     """Require one common predecessor history for all recorded field orders.
 
     Each window sees a suffix of the same evicted receipts, even across
-    gaps in UTC slots. This checks selector consistency only. It does not
+    gaps in UTC slots. This checks selector and admission consistency only. It does not
     authenticate a manifest or reconstruct individual missing outcomes.
     """
     constraints = {}
+    candidates = {}
+    fenced = set()
+    required_passes = {}
     for i, row in enumerate(rows):
         evidence = row["evidence"]
         delivery = evidence.get("delivery")
-        if not isinstance(delivery, dict) or delivery.get("status") not in ("canary", "active"):
+        if not isinstance(delivery, dict) or delivery.get("status") not in ("canary", "active", "rollback"):
+            continue
+        digest = delivery.get("digest")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError(f"Invalid field digest at {row['id']}")
+        if delivery["status"] == "rollback":
+            fenced.add(digest)
             continue
         candidate = delivery.get("candidate")
         if type(candidate) is not int or not 0 <= candidate < len(WIDTHS) * len(PRIORS):
             raise ValueError(f"Invalid field candidate at {row['id']}")
+        # Every earlier retained row is still in this decision's 64-row
+        # history. A failed trial or rollback therefore fences the digest.
+        if digest in fenced:
+            raise ValueError(f"Fenced field order at {row['id']}")
+        if digest in candidates:
+            if candidates[digest] != candidate or delivery["status"] != "active":
+                raise ValueError(f"Conflicting field order identity at {row['id']}")
+        elif delivery["status"] == "active":
+            # First visible use must have its own prior successful receipt.
+            # Later first uses have fewer evicted receipts still in scope.
+            limit = min(evicted, 64 - i)
+            required_passes[limit] = required_passes.get(limit, 0) + 1
+        candidates[digest] = candidate
+        if evidence.get("passed") is not True:
+            fenced.add(digest)
+
         prior_index, width_index = divmod(candidate, len(WIDTHS))
         width, prior = WIDTHS[width_index], PRIORS[prior_index]
         recent = outcomes[max(0, i - width):i]
@@ -965,15 +990,38 @@ def validate_field_orders(rows, outcomes, evicted):
         archive_first = evidence["order"][0] == "archive"
         constraints.setdefault(hidden, []).append((threshold, archive_first, row["id"]))
 
-    # Extend the hidden suffix one older receipt at a time. Keep only the
-    # possible values of 5 * archive failures - 24 * boot failures. At
-    # length k there are at most 29*k + 1 scores, even for joint failures.
-    scores = {0}
-    for length in range(max(constraints, default=0) + 1):
+    check_field_suffixes(constraints, required_passes)
+
+
+def check_field_suffixes(constraints, required_passes):
+    """Check order and prior success claims against one shared suffix."""
+    # Extend from newest to oldest. A suffix of length k has at most
+    # 29*k + 1 scores (5*archive failures - 24*boot failures). For each
+    # score more successes can only help satisfy future requirements.
+    scores = {0: 0}
+    needed = 0
+    max_window = max(constraints, default=0)
+    for length in range(max(max_window, max(required_passes, default=0)) + 1):
         if length:
-            scores = {s + change for s in scores for change in (0, 5, -24, -19)}
+            # Beyond the largest selector window all older outcomes can
+            # be passes. No remaining decision depends on their scores.
+            if length > max_window:
+                scores = {0: max(scores.values()) + 1}
+            else:
+                extended = {}
+                for score, passes in scores.items():
+                    for change in (0, 5, -24, -19):
+                        total = score + change
+                        extended[total] = max(extended.get(total, 0), passes + (change == 0))
+                scores = extended
+        # The admissible suffixes are nested. By each deadline we need
+        # one distinct paired pass for every digest due so far.
+        needed += required_passes.get(length, 0)
+        scores = {s: n for s, n in scores.items() if n >= needed}
+        if not scores:
+            raise ValueError("Active field orders lack distinct successful predecessors")
         for threshold, archive_first, audit_id in constraints.get(length, ()):
-            scores = {s for s in scores if (s >= threshold) == archive_first}
+            scores = {s: n for s, n in scores.items() if (s >= threshold) == archive_first}
             if not scores:
                 raise ValueError(f"Inconsistent field order history at {audit_id}")
 

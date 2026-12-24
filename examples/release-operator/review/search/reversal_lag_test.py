@@ -1052,7 +1052,8 @@ class ReversalTests(unittest.TestCase):
         for candidate in range(20):
             ids = (candidate, (candidate + 1) % 20, (candidate + 4) % 20)
             rows = [{"id": f"audit-{i}", "evidence": {
-                "delivery": {"status": "canary", "candidate": c}}} for i, c in enumerate(ids)]
+                "delivery": {"status": "canary", "candidate": c, "digest": f"{i:064x}"}}}
+                    for i, c in enumerate(ids)]
             for evicted in range(4):
                 for observed in product(pairs, repeat=2):
                     feasible = set()
@@ -1074,6 +1075,40 @@ class ReversalTests(unittest.TestCase):
                         else:
                             accepted = True
                         self.assertEqual(accepted, claim in feasible, (ids, evicted, observed, claim))
+
+    def test_active_predecessor_must_still_be_visible(self):
+        from reversal_lag import validate_field_orders
+        outcomes = [(False, True)] * 3 + [(True, True)] * 61
+        rows = [{"id": f"audit-{100 + 4*i}", "evidence": {"passed": all(pair)}}
+                for i, pair in enumerate(outcomes)]
+
+        def field(i, digest, status, candidate, order):
+            rows[i]["evidence"].update(order=order, delivery={
+                "status": status, "digest": digest * 64, "candidate": candidate})
+
+        # Width four requires a fourth archive failure immediately before
+        # retention. At index 63 that is the only evicted row still visible.
+        field(3, "a", "canary", 1, ["archive", "boot"])
+        field(63, "b", "active", 0, ["boot", "archive"])
+        with self.assertRaisesRegex(ValueError, "field order"):
+            validate_field_orders(rows, outcomes, 2)
+        # At 62 the older pass is visible. Its successor at 63 can then
+        # rely on the retained success at 62, even across gaps in slots.
+        field(62, "b", "active", 0, ["boot", "archive"])
+        validate_field_orders(rows, outcomes, 2)
+        for status, candidate in (("canary", 0), ("active", 1)):
+            field(63, "b", status, candidate, ["boot", "archive"])
+            with self.assertRaisesRegex(ValueError, "Conflicting field order"):
+                validate_field_orders(rows, outcomes, 2)
+        field(63, "b", "active", 0, ["boot", "archive"])
+        rows[62]["evidence"]["passed"] = False
+        outcomes[62] = (True, False)
+        with self.assertRaisesRegex(ValueError, "Fenced field order"):
+            validate_field_orders(rows, outcomes, 2)
+        rows[62]["evidence"].update(passed=True, delivery={"status": "rollback", "digest": "b" * 64})
+        outcomes[62] = (True, True)
+        with self.assertRaisesRegex(ValueError, "Fenced field order"):
+            validate_field_orders(rows, outcomes, 2)
 
     def test_field_orders_must_share_one_evicted_history(self):
         import hashlib
@@ -1108,6 +1143,27 @@ class ReversalTests(unittest.TestCase):
             record(0, first)
             record(1, first)
             self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 32)
+        # The sole evicted receipt must have passed for this digest to
+        # start active. A boot failure there would have forced rollback.
+        record(0, "boot")
+        record(1, "boot")
+        rows[0]["evidence"]["delivery"]["status"] = "active"
+        for paired in (False, True):
+            with self.assertRaisesRegex(ValueError, "field order"):
+                replay_grid_orders(state, paired_costs=paired)
+        # Two evicted receipts can supply a pass and a separate failure.
+        state["generation"] = 66
+        replay_grid_orders(state, paired_costs=True)
+        # A second active digest needs its own prior pass. The same
+        # success cannot also serve as the second digest's predecessor.
+        rows[1]["evidence"]["delivery"]["digest"] = "b" * 64
+        with self.assertRaisesRegex(ValueError, "field order"):
+            replay_grid_orders(state)
+        state["generation"] = 67
+        replay_grid_orders(state)
+        state["generation"] = 65
+        record(0, "archive")
+        record(1, "archive")
         # Once the evicted receipt leaves the window, only paired passes remain.
         record(8, "archive")
         with self.assertRaisesRegex(ValueError, "field order"):
