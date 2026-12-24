@@ -709,6 +709,45 @@ class ReversalTests(unittest.TestCase):
         last["boot"]["ok"] = False
         self.assertFalse(any(exposures().values()))
 
+    def test_reordered_pass_savings_needed_to_offset_failure_delay(self):
+        from reversal_lag import replay_grid_orders
+
+        # After 32 clear audits all settings delay the same archive failure.
+        # Their different choices on passes give different break even points.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "archive": {"ok": i != 32}, "boot": {"ok": True, "bootMs": 2316},
+            "order": ["archive", "boot"]}} for i in range(33)]
+
+        def bounds():
+            report = replay_grid_orders({"schema": 1, "generation": len(rows),
+                                         "lastSlot": len(rows) - 1, "receipts": rows})
+            return {setting: group["pass_savings_needed"]
+                    for group in report["groups"] for setting in group["settings"]}
+
+        result = bounds()
+        self.assertEqual(result["cost2p8"], {"failure_penalty_lower_ms": 2315.5,
+                                           "reordered_passes": 32, "mean_lower_us": 72359})
+        self.assertEqual(result["cost16p1"]["reordered_passes"], 19)
+        self.assertEqual(result["cost16p1"]["mean_lower_us"], 121868)
+        # Unknown order, a potential offsetting win or a joint failure
+        # prevents inferring net cost from the gross boot exposure.
+        first = rows[0]["evidence"]
+        del first["order"]
+        self.assertIsNone(bounds()["cost2p8"])
+        first["order"] = ["archive", "boot"]
+        first["boot"]["ok"] = False
+        self.assertIsNone(bounds()["cost2p8"])
+        first["archive"]["ok"] = False
+        self.assertIsNone(bounds()["cost2p8"])
+        # An unchanged joint failure contributes zero. No changed passes
+        # remain to recover the penalty, so a mean would be undefined.
+        for row in rows[:-1]:
+            row["evidence"]["order"] = ["boot", "archive"]
+        self.assertEqual(bounds()["cost2p8"], {"failure_penalty_lower_ms": 2315.5,
+                                              "reordered_passes": 0, "mean_lower_us": None})
+        del rows[-1]["evidence"]["boot"]["bootMs"]
+        self.assertIsNone(bounds()["cost2p8"])
+
     def test_paired_reversal_delay_stops_at_first_match_or_gap(self):
         from reversal_lag import replay_grid_orders
 

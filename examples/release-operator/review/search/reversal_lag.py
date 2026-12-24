@@ -575,10 +575,34 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
                 (lag for lag in range(before) if run_start + lag not in recorded_first), confirmed)
         return logged_runs
 
+    def pass_savings_needed(different):
+        """Minimum savings on reordered passes needed to tie the logged order.
+
+        Hold failure durations fixed and allow total time on a double pass
+        to vary with order. An added passing check costs at least zero,
+        or the known guest startup floor for a passing boot. Never subtract
+        a lower bound for an avoided check or assume a joint failure is free.
+        """
+        changed_failures = different & failed
+        if known != compared or changed_failures & joint:
+            return None
+        logged_correct = (recorded_archive & archive_only) | (boot_only - recorded_archive)
+        if not changed_failures <= logged_correct:
+            return None
+        penalty = sum(startup_bounds[slot] or 0 for slot in changed_failures & archive_only)
+        if not penalty:
+            return None
+        passes = len(different - failed)
+        # Half millisecond floors are exact. Round the mean down to whole
+        # microseconds so the reported minimum stays conservative.
+        return {"failure_penalty_lower_ms": penalty, "reordered_passes": passes,
+                "mean_lower_us": int(penalty * 1000) // passes if passes else None}
+
     traces = []
     for key, names in groups.items():
         different = known.intersection(key) ^ recorded_archive
         traces.append({"archive_first_slots": key, "settings": names,
+                       "pass_savings_needed": pass_savings_needed(different),
                        "recorded_order_matches": len(known) - len(different),
                        "recorded_order_mismatches": len(different)})
     report = {
