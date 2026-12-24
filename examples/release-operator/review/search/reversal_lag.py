@@ -413,6 +413,27 @@ def paired_durations(rows, slots, start):
     return durations
 
 
+def peak_saving_lower_us(required, caps, *, uncapped=0):
+    """Smallest P with sum(min(cap, P)) + uncapped * P >= required.
+
+    For each k, the k shortest terms contribute at most their sum and
+    each remaining term at most P. The tightest inequality is attained
+    when k counts the caps below P. Round down only after solving.
+    """
+    remaining = Fraction(required)
+    count = len(caps) + uncapped
+    peak = Fraction(0)
+    for cap in sorted(caps):
+        peak = max(peak, remaining / count)
+        remaining -= Fraction(cap)
+        count -= 1
+    if count:
+        peak = max(peak, remaining / count)
+    elif remaining > 0:
+        return None
+    return int(peak * 1000)
+
+
 def compare_paired_costs(rows, slots, groups, traces, *, start=0):
     """Replay fixed receipt durations. Deltas are candidate minus recorded order."""
     if not slots[start:]:
@@ -570,6 +591,7 @@ def compare_paired_costs(rows, slots, groups, traces, *, start=0):
         return {"settings": trace["settings"], "reordered_passes": len(caps),
                 "reordered_pass_ms": float(sum(caps)),
                 "required_for_25pct_ms": float(required) if required is not None else None,
+                "target_25pct_peak_lower_us": peak_saving_lower_us(required, caps) if logged else None,
                 "minimum_passes": minimum}
 
     comparisons = []
@@ -837,11 +859,19 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         unchanged = total_floor - sum(pass_floors[s] for s in changed_passes)
         target = max(Fraction(4 * penalty + total_floor) / 4,
                      Fraction(4 * penalty + unchanged) / 3)
+        # If a pass saves s, its logged duration is at least max(floor, s).
+        # Thus 4*s - max(floor, s) + floor = 3*s + min(floor, s).
+        # Under a common peak P this contribution is maximized at s=P.
+        # Startup floors constrain the denominator, not the savings directly.
+        peak = peak_saving_lower_us(4 * penalty + total_floor,
+                                    [pass_floors[s] for s in changed_passes],
+                                    uncapped=3 * passes)
         # Half millisecond floors are exact. Round the mean down to whole
         # microseconds so the reported minimum stays conservative.
         return {"failure_penalty_lower_ms": penalty, "reordered_passes": passes,
                 "mean_lower_us": int(penalty * 1000) // passes if passes else None,
-                "target_25pct_mean_lower_us": target * 1000 // passes if passes else None}
+                "target_25pct_mean_lower_us": target * 1000 // passes if passes else None,
+                "target_25pct_peak_lower_us": peak}
 
     traces = []
     for key, names in groups.items():

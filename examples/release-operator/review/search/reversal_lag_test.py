@@ -444,6 +444,37 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay_grid_orders(checkpoint, paired_costs=True)
 
+    def test_short_passes_raise_the_peak_saving_required(self):
+        from reversal_lag import replay_grid_orders
+
+        # cost2p8 delays the archive failure. The two successful audits
+        # cannot necessarily share the required savings equally.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"],
+                              "archive": {"ok": i != 2, "elapsedMs": 2 if i == 2 else 0},
+                              "boot": {"ok": True, "bootMs": ms, "elapsedMs": ms}}}
+                for i, ms in enumerate((1, 21, 4))]
+        checkpoint = {"schema": 1, "generation": 3, "lastSlot": 2, "receipts": rows}
+
+        def for_boot_first(groups):
+            return next(g for g in groups if "cost2p8" in g["settings"])
+
+        report = replay_grid_orders(checkpoint, paired_costs=True)
+        floors = for_boot_first(report["groups"])["pass_savings_needed"]
+        # With startup floors alone, 8P >= 35 + max(0, P - 0.5).
+        # The first pass needs at least P duration to save P.
+        self.assertEqual(floors["target_25pct_mean_lower_us"], 4375)
+        self.assertEqual(floors["target_25pct_peak_lower_us"], 4928)
+        paired = for_boot_first(report["paired_costs"]["pass_savings_capacity"])
+        # 28 vs 24 requires 10 ms. At most 1 can come from the first pass.
+        self.assertEqual(paired["required_for_25pct_ms"], 10)
+        self.assertEqual(paired["target_25pct_peak_lower_us"], 9000)
+        del rows[1]["evidence"]["boot"]["elapsedMs"]
+        with self.assertRaisesRegex(ValueError, "elapsedMs"):
+            replay_grid_orders(checkpoint, paired_costs=True)
+        self.assertEqual(for_boot_first(replay_grid_orders(checkpoint)["groups"])["pass_savings_needed"],
+                         floors)
+
     def test_paired_savings_capacity_depends_on_which_passes_change(self):
         from decimal import Decimal
         from reversal_lag import replay_grid_orders
@@ -469,6 +500,7 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(result["cost16p1"]["required_for_25pct_ms"], 50)
         self.assertEqual(result["cost16p1"]["reordered_pass_ms"], 30)
         self.assertIsNone(result["cost16p1"]["minimum_passes"])
+        self.assertIsNone(result["cost16p1"]["target_25pct_peak_lower_us"])
         self.assertEqual(result["cost2p8"]["reordered_pass_ms"], 160)
         self.assertEqual(result["cost2p8"]["minimum_passes"], 5)
         # A tiny extra failure penalty breaks an exact five pass tie.
@@ -491,6 +523,7 @@ class ReversalTests(unittest.TestCase):
         rows[-1]["evidence"]["archive"]["elapsedMs"] = 12
         rows[-1]["evidence"]["boot"]["ok"] = False
         self.assertEqual(bounds()["cost16p1"]["minimum_passes"], 0)
+        self.assertEqual(bounds()["cost16p1"]["target_25pct_peak_lower_us"], 0)
 
     def test_paired_cli_preserves_decimal_ties_and_direction(self):
         import json
@@ -956,7 +989,8 @@ class ReversalTests(unittest.TestCase):
         result = bounds()
         self.assertEqual(result["cost2p8"], {"failure_penalty_lower_ms": 2315.5,
                                            "reordered_passes": 32, "mean_lower_us": 72359,
-                                           "target_25pct_mean_lower_us": 651234})
+                                           "target_25pct_mean_lower_us": 651234,
+                                           "target_25pct_peak_lower_us": 651234})
         self.assertEqual(result["cost16p1"]["reordered_passes"], 19)
         self.assertEqual(result["cost16p1"]["mean_lower_us"], 121868)
         # Unknown order, a potential offsetting win or a joint failure
@@ -975,7 +1009,8 @@ class ReversalTests(unittest.TestCase):
             row["evidence"]["order"] = ["boot", "archive"]
         self.assertEqual(bounds()["cost2p8"], {"failure_penalty_lower_ms": 2315.5,
                                               "reordered_passes": 0, "mean_lower_us": None,
-                                              "target_25pct_mean_lower_us": None})
+                                              "target_25pct_mean_lower_us": None,
+                                              "target_25pct_peak_lower_us": None})
         del rows[-1]["evidence"]["boot"]["bootMs"]
         self.assertIsNone(bounds()["cost2p8"])
 
