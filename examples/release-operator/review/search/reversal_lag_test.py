@@ -1042,6 +1042,83 @@ class ReversalTests(unittest.TestCase):
                 replay_grid_orders(state, paired_costs=paired)
             rows[slot - 1] = probe_row(slot)
 
+    def test_hidden_suffix_scores_match_explicit_grid_histories(self):
+        from reversal_lag import grid_archive_first, validate_field_orders
+
+        pairs = list(product((False, True), repeat=2))
+        orders = (["archive", "boot"], ["boot", "archive"])
+        # Change settings between decisions so the requested suffixes
+        # can grow as well as shrink. Enumerate every possible claim.
+        for candidate in range(20):
+            ids = (candidate, (candidate + 1) % 20, (candidate + 4) % 20)
+            rows = [{"id": f"audit-{i}", "evidence": {
+                "delivery": {"status": "canary", "candidate": c}}} for i, c in enumerate(ids)]
+            for evicted in range(4):
+                for observed in product(pairs, repeat=2):
+                    feasible = set()
+                    for prefix in product(pairs, repeat=evicted):
+                        decisions = []
+                        for i, c in enumerate(ids):
+                            width, prior = WIDTHS[c % 5], PRIORS[c // 5]
+                            history = (prefix + observed[:i])[-width:]
+                            decisions.append(grid_archive_first(history, width, prior))
+                        feasible.add(tuple(decisions))
+                    for claim in product((True, False), repeat=3):
+                        for row, first in zip(rows, claim, strict=True):
+                            row["evidence"]["order"] = orders[0 if first else 1]
+                        try:
+                            validate_field_orders(rows, observed, evicted)
+                        except ValueError as error:
+                            self.assertIn("field order", str(error))
+                            accepted = False
+                        else:
+                            accepted = True
+                        self.assertEqual(accepted, claim in feasible, (ids, evicted, observed, claim))
+
+    def test_field_orders_must_share_one_evicted_history(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_grid_orders, REVIEW_POLICY_V1
+
+        rows = [probe_row(100 + 3*i) for i in range(64)]
+        state = {"schema": 1, "generation": 65, "lastSlot": 289, "receipts": rows}
+
+        def record(i, first):
+            order = [first, "boot" if first == "archive" else "archive"]
+            plan = json.dumps(order, separators=(",", ":")).encode()
+            steps = [(name, "rGi") for name in order]
+            if first == "boot":
+                steps.append(("admit-reorder", "autogenous-wasm"))
+            review = {"version": 1, "policyDigest": REVIEW_POLICY_V1,
+                      "planHash": hashlib.sha256(plan).hexdigest(),
+                      "steps": [{"step": step, "agent": agent, "runId": rows[i]["id"],
+                                 "verdict": "pass", "latencyMs": 0} for step, agent in steps]}
+            delivery = {"status": "active" if i else "canary", "candidate": 2, "digest": "a"*64}
+            rows[i]["evidence"].update(order=order, review=review, delivery=delivery)
+
+        # cost8p1 can start with either order. The first retained pair passes.
+        # Boot first requires a hidden boot failure, while archive first on
+        # the very next generation requires that same hidden boot to pass.
+        record(0, "boot")
+        record(1, "archive")
+        for paired in (False, True):
+            with self.assertRaisesRegex(ValueError, "field order"):
+                replay_grid_orders(state, paired_costs=paired)
+        for first in ("boot", "archive"):
+            record(0, first)
+            record(1, first)
+            self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 32)
+        # Once the evicted receipt leaves the window, only paired passes remain.
+        record(8, "archive")
+        with self.assertRaisesRegex(ValueError, "field order"):
+            replay_grid_orders(state)
+        record(8, "boot")
+        replay_grid_orders(state)
+        for invalid in (True, -1, 20, "2", None):
+            rows[8]["evidence"]["delivery"]["candidate"] = invalid
+            with self.assertRaisesRegex(ValueError, "candidate"):
+                replay_grid_orders(state)
+
     def test_reviewed_order_cannot_turn_a_tie_into_a_false_saving(self):
         from reversal_lag import replay_grid_orders
 

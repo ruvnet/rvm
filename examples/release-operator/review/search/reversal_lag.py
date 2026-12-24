@@ -938,6 +938,46 @@ def grid_archive_first(recent, width, prior):
     return 5 * a >= 24 * b
 
 
+def validate_field_orders(rows, outcomes, evicted):
+    """Require one common predecessor history for all recorded field orders.
+
+    Each window sees a suffix of the same evicted receipts, even across
+    gaps in UTC slots. This checks selector consistency only. It does not
+    authenticate a manifest or reconstruct individual missing outcomes.
+    """
+    constraints = {}
+    for i, row in enumerate(rows):
+        evidence = row["evidence"]
+        delivery = evidence.get("delivery")
+        if not isinstance(delivery, dict) or delivery.get("status") not in ("canary", "active"):
+            continue
+        candidate = delivery.get("candidate")
+        if type(candidate) is not int or not 0 <= candidate < len(WIDTHS) * len(PRIORS):
+            raise ValueError(f"Invalid field candidate at {row['id']}")
+        prior_index, width_index = divmod(candidate, len(WIDTHS))
+        width, prior = WIDTHS[width_index], PRIORS[prior_index]
+        recent = outcomes[max(0, i - width):i]
+        hidden = min(evicted, width - len(recent))
+        missing = width - len(recent) - hidden
+        archive = prior + min(23, missing) + sum(not a for a, _ in recent)
+        boot = prior + sum(not b for _, b in recent)
+        threshold = 24 * boot - 5 * archive
+        archive_first = evidence["order"][0] == "archive"
+        constraints.setdefault(hidden, []).append((threshold, archive_first, row["id"]))
+
+    # Extend the hidden suffix one older receipt at a time. Keep only the
+    # possible values of 5 * archive failures - 24 * boot failures. At
+    # length k there are at most 29*k + 1 scores, even for joint failures.
+    scores = {0}
+    for length in range(max(constraints, default=0) + 1):
+        if length:
+            scores = {s + change for s in scores for change in (0, 5, -24, -19)}
+        for threshold, archive_first, audit_id in constraints.get(length, ()):
+            scores = {s for s in scores if (s >= threshold) == archive_first}
+            if not scores:
+                raise ValueError(f"Inconsistent field order history at {audit_id}")
+
+
 def persistence_scenarios(slots, outcomes, start):
     """Project first match if an observed exclusive failure were to persist.
 
@@ -999,6 +1039,8 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         outcomes.append(pair)
     if checkpoint["lastSlot"] != (slots[-1] if slots else -1):
         raise ValueError("Checkpoint cursor differs from retained history")
+
+    validate_field_orders(rows, outcomes, generation - len(rows))
 
     # If earlier generations were evicted, the initial fixture is no longer
     # valid. Start comparing only once every setting has a full known window.
