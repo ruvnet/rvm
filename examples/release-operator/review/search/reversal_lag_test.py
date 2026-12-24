@@ -579,6 +579,70 @@ class ReversalTests(unittest.TestCase):
             self.assertIn(b"digest mismatch", result.stderr)
             self.assertEqual(result.stdout, b"")
 
+    def test_grid_combines_split_files_and_never_discards_earlier_evidence(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from reversal_lag import replay_grid_orders
+
+        rows = [probe_row(1), probe_row(2)]
+        rows[1]["evidence"].update(archive={"ok": False, "error": "Archive verification failed",
+                                           "elapsedMs": 3}, passed=False)
+        state = {"schema": 1, "generation": 2, "lastSlot": 2, "receipts": rows}
+        expected = json.loads(json.dumps(replay_grid_orders(state, paired_costs=True)))
+        for row in rows:
+            for check in ("archive", "boot"):
+                del row["evidence"][check]["elapsedMs"]
+        raw = json.dumps(state).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            snapshot = root / "checkpoint.json"
+            snapshot.write_bytes(raw)
+
+            def save(name, data, source=digest):
+                path = root / name
+                path.write_text(json.dumps({"model": "full-check-elapsed-ms-v1",
+                                            "checkpointSha256": source, "rows": data}))
+                return path
+
+            def run(*paths):
+                command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                           "--checkpoint", str(snapshot), "--paired-costs"]
+                for path in paths:
+                    command.extend(["--timings", str(path)])
+                return subprocess.run(command, capture_output=True)
+
+            archive = [{"id": "audit-2", "archiveElapsedMs": 3}, {"id": "audit-1", "archiveElapsedMs": 1}]
+            boot = [{"id": "audit-1", "bootElapsedMs": 1}, {"id": "audit-2", "bootElapsedMs": 1}]
+            a, b = save("archive", archive), save("boot", boot)
+            full = save("full", [dict(row, bootElapsedMs=1) for row in archive])
+            conflict = save("conflict", [dict(archive[0], archiveElapsedMs=4)])
+            stale = save("stale", boot, "0" * 64)
+            for paths, reason in (((conflict, full), b"Conflicting archive duration"),
+                                  ((full, conflict), b"Conflicting archive duration"),
+                                  ((stale, full), b"Checkpoint digest mismatch"),
+                                  ((a, a), b"Missing or invalid boot elapsedMs"),
+                                  ((b,), b"Missing or invalid archive elapsedMs")):
+                with self.subTest(paths=paths):
+                    result = run(*paths)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(reason, result.stderr)
+                    self.assertEqual(result.stdout, b"")
+            hashes = sorted(hashlib.sha256(p.read_bytes()).hexdigest() for p in (a, b))
+            for paths in ((a, b), (b, a, b)):
+                result = run(*paths)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report.pop("timing_source"), {"checkpointSha256": digest,
+                                                               "timingFileSha256s": hashes})
+                self.assertEqual(report, expected)
+            self.assertEqual(snapshot.read_bytes(), raw)
+
     def test_timing_file_rejects_ambiguous_or_incomplete_pairs(self):
         import hashlib
         import json

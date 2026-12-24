@@ -347,7 +347,12 @@ def unique_checkpoint_members(pairs):
 
 
 def replay_timing_file(checkpoint_bytes, timing_bytes):
-    """Join one full-check-elapsed-ms-v1 file to an exact checkpoint snapshot.
+    """Replay one companion file, preserving the original single file API."""
+    return replay_timing_files(checkpoint_bytes, (timing_bytes,))
+
+
+def replay_timing_files(checkpoint_bytes, sources):
+    """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
@@ -361,16 +366,39 @@ def replay_timing_file(checkpoint_bytes, timing_bytes):
                           parse_float=Decimal, parse_constant=reject_constant)
 
     digest = hashlib.sha256(checkpoint_bytes).hexdigest()
-    timing = parse(timing_bytes)
+    checkpoint = parse(checkpoint_bytes)
+    receipts = checkpoint.get("receipts") if isinstance(checkpoint, dict) else None
+    if not isinstance(receipts, list) or not 1 <= len(receipts) <= 64:
+        raise ValueError("Invalid checkpoint receipt count")
+
+    hashes = set()
+    for raw in sources:
+        file_hash = hashlib.sha256(raw).hexdigest()
+        if file_hash not in hashes:
+            merge_timing_rows(receipts, digest, parse(raw))
+            hashes.add(file_hash)
+    if not hashes:
+        raise ValueError("Missing timing file")
+
+    # Score once, only after checking all overlapping claims and full pairs.
+    report = replay_grid_orders(checkpoint, paired_costs=True)
+    source = {"checkpointSha256": digest}
+    if len(hashes) == 1:
+        source["timingsSha256"] = next(iter(hashes))
+    else:
+        source["timingFileSha256s"] = sorted(hashes)
+    report["timing_source"] = source
+    return report
+
+
+def merge_timing_rows(receipts, digest, timing):
+    """IDs must be unique within a file. Across files, shared values must agree."""
     if not isinstance(timing, dict) or timing.get("model") != "full-check-elapsed-ms-v1":
         raise ValueError("Unsupported timing model")
     if timing.get("checkpointSha256") != digest:
         raise ValueError("Checkpoint digest mismatch")
-    checkpoint = parse(checkpoint_bytes)
-    receipts = checkpoint.get("receipts") if isinstance(checkpoint, dict) else None
     rows = timing.get("rows")
-    if (not isinstance(receipts, list) or not 1 <= len(receipts) <= 64
-            or not isinstance(rows, list) or len(rows) > len(receipts)):
+    if not isinstance(rows, list) or len(rows) > len(receipts):
         raise ValueError("Invalid checkpoint or timing row count")
 
     by_id = {}
@@ -410,13 +438,6 @@ def replay_timing_file(checkpoint_bytes, timing_bytes):
             if "elapsedMs" in result and result["elapsedMs"] != value:
                 raise ValueError(f"Conflicting {check} duration in timing row {row_number}")
             result.setdefault("elapsedMs", value)
-
-    # The strict path also checks durations against startup, review and
-    # completion times, and rejects missing pairs on every scored row.
-    report = replay_grid_orders(checkpoint, paired_costs=True)
-    report["timing_source"] = {"checkpointSha256": digest,
-                               "timingsSha256": hashlib.sha256(timing_bytes).hexdigest()}
-    return report
 
 
 def guest_startup_lower_ms(boot):
@@ -1125,15 +1146,16 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
     parser.add_argument("--paired-costs", action="store_true",
                         help="require both full elapsedMs values per scored receipt and compare with v1")
-    parser.add_argument("--timings", type=Path,
-                        help="join full-check-elapsed-ms-v1 timings by checkpoint SHA256 and audit ID")
+    parser.add_argument("--timings", type=Path, action="append",
+                        help="repeat for complementary full-check-elapsed-ms-v1 files on the same checkpoint")
     args = parser.parse_args()
     if args.timings and not args.paired_costs:
         parser.error("--timings requires --paired-costs")
     if args.paired_costs and not args.checkpoint:
         parser.error("--paired-costs requires --checkpoint")
     if args.timings:
-        report = replay_timing_file(Path(args.checkpoint).read_bytes(), args.timings.read_bytes())
+        report = replay_timing_files(Path(args.checkpoint).read_bytes(),
+                                     (path.read_bytes() for path in args.timings))
     elif args.checkpoint:
         with open(args.checkpoint, encoding="utf-8") as source:
             # Preserve the original timing precision for range and startup checks.
