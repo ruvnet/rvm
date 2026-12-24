@@ -390,7 +390,14 @@ def timing_windows(checkpoint, earlier):
             if not same_receipt(known.setdefault(position, row), row):
                 raise ValueError(f"Checkpoint receipt mismatch at generation {position + 1}")
         windows[digest] = (rows, start - first)
-    return windows, [known[i] for i in sorted(known)]
+    history = [known[i] for i in sorted(known)]
+    if len(history) > len(checkpoint["receipts"]):
+        # A later decision can depend on outcomes that were unknown in
+        # its own snapshot but visible in an earlier overlapping window.
+        outcomes = [(r["evidence"]["archive"]["ok"], r["evidence"]["boot"]["ok"])
+                    for r in history]
+        validate_field_orders(history, outcomes, current - len(history))
+    return windows, history
 
 
 def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=()):
@@ -1018,7 +1025,8 @@ def validate_field_orders(rows, outcomes, evicted):
     """
     constraints = {}
     candidates = {}
-    fenced = set()
+    last_use = {}
+    fenced = {}
     required_passes = {}
     for i, row in enumerate(rows):
         evidence = row["evidence"]
@@ -1029,26 +1037,27 @@ def validate_field_orders(rows, outcomes, evicted):
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError(f"Invalid field digest at {row['id']}")
         if delivery["status"] == "rollback":
-            fenced.add(digest)
+            fenced[digest] = i
             continue
         candidate = delivery.get("candidate")
         if type(candidate) is not int or not 0 <= candidate < len(WIDTHS) * len(PRIORS):
             raise ValueError(f"Invalid field candidate at {row['id']}")
-        # Every earlier retained row is still in this decision's 64-row
-        # history. A failed trial or rollback therefore fences the digest.
-        if digest in fenced:
+        # Joined windows may span more than 64 receipts. Match the
+        # history visible to select() at this decision, not the whole join.
+        if digest in fenced and i - fenced[digest] <= 64:
             raise ValueError(f"Fenced field order at {row['id']}")
-        if digest in candidates:
-            if candidates[digest] != candidate or delivery["status"] != "active":
-                raise ValueError(f"Conflicting field order identity at {row['id']}")
-        elif delivery["status"] == "active":
-            # First visible use must have its own prior successful receipt.
-            # Later first uses have fewer evicted receipts still in scope.
-            limit = min(evicted, 64 - i)
+        seen = digest in last_use and i - last_use[digest] <= 64
+        active = delivery["status"] == "active"
+        if candidates.setdefault(digest, candidate) != candidate or (seen and not active):
+            raise ValueError(f"Conflicting field order identity at {row['id']}")
+        if active and not seen:
+            # An active digest needs a distinct success among the still
+            # visible unknown rows. After 64 known rows none can qualify.
+            limit = min(evicted, max(0, 64 - i))
             required_passes[limit] = required_passes.get(limit, 0) + 1
-        candidates[digest] = candidate
+        last_use[digest] = i
         if evidence.get("passed") is not True:
-            fenced.add(digest)
+            fenced[digest] = i
 
         prior_index, width_index = divmod(candidate, len(WIDTHS))
         width, prior = WIDTHS[width_index], PRIORS[prior_index]

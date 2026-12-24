@@ -15,6 +15,24 @@ def probe_row(slot):
                          "archive": archive, "boot": boot}}
 
 
+def field_order(row, first, status, candidate=2):
+    import hashlib
+    import json
+    from reversal_lag import REVIEW_POLICY_V1
+
+    order = [first, "boot" if first == "archive" else "archive"]
+    plan = json.dumps(order, separators=(",", ":")).encode()
+    steps = [(name, "rGi") for name in order]
+    if first == "boot":
+        steps.append(("admit-reorder", "autogenous-wasm"))
+    review = {"version": 1, "policyDigest": REVIEW_POLICY_V1,
+              "planHash": hashlib.sha256(plan).hexdigest(),
+              "steps": [{"step": step, "agent": agent, "runId": row["id"],
+                         "verdict": "pass", "latencyMs": 0} for step, agent in steps]}
+    delivery = {"status": status, "candidate": candidate, "digest": "a"*64}
+    row["evidence"].update(order=order, review=review, delivery=delivery)
+
+
 def first_switch(width, prior, target):
     # Replay individual observations directly, independent of the lag formula.
     history = ["boot" if target == "archive" else "archive"] * width
@@ -1204,26 +1222,76 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Fenced field order"):
             validate_field_orders(rows, outcomes, 2)
 
-    def test_field_orders_must_share_one_evicted_history(self):
+    def test_timing_join_checks_field_order_against_recovered_outcomes(self):
         import hashlib
         import json
-        from reversal_lag import replay_grid_orders, REVIEW_POLICY_V1
+        from reversal_lag import replay_grid_orders, replay_timing_files
+
+        rows = [probe_row(3*i) for i in range(1, 67)]
+        # Only generation 3 is in both windows. Its timing comes from
+        # the old file. The first field decision is in generation 4.
+        del rows[2]["evidence"]["boot"]["elapsedMs"]
+        current = {"schema": 1, "generation": 66, "lastSlot": 198, "receipts": rows[2:]}
+
+        def replay():
+            old = json.dumps({"schema": 1, "generation": 3, "lastSlot": 9, "receipts": rows[:3]}).encode()
+            data = json.dumps({"model": "full-check-elapsed-ms-v1",
+                               "checkpointSha256": hashlib.sha256(old).hexdigest(),
+                               "rows": [{"id": "audit-9", "bootElapsedMs": 1}]}).encode()
+            return replay_timing_files(json.dumps(current).encode(), [data], earlier_checkpoints=[old])
+
+        # With two unknown predecessors, boot first is possible. But
+        # three known passes force cost8p1 to pick archive first.
+        field_order(rows[3], "boot", "canary")
+        replay_grid_orders(current, paired_costs=True)
+        with self.assertRaisesRegex(ValueError, "field order history at audit-12"):
+            replay()
+        field_order(rows[3], "archive", "canary")
+        self.assertEqual(replay()["paired_costs"]["cases"], 32)
+
+        # A previously unknown pass cannot stand in for this digest
+        # when the recovered receipt shows no trial of that policy.
+        field_order(rows[3], "archive", "active")
+        replay_grid_orders(current, paired_costs=True)
+        with self.assertRaisesRegex(ValueError, "successful predecessors"):
+            replay()
+        field_order(rows[0], "archive", "canary")
+        self.assertEqual(replay()["paired_costs"]["cases"], 32)
+
+        rows[0] = probe_row(3)
+        rows[0]["evidence"].update(passed=False, boot={
+            "ok": False, "elapsedMs": 1, "error": "Guest boot verification failed"})
+        field_order(rows[3], "boot", "canary")
+        self.assertEqual(replay()["paired_costs"]["cases"], 32)
+
+    def test_joined_admission_uses_only_the_previous_64_receipts(self):
+        from reversal_lag import validate_field_orders
+        rows = [probe_row(2*i) for i in range(66)]
+        outcomes = [(True, True)] * len(rows)
+        field_order(rows[0], "boot", "canary", 0)
+        field_order(rows[64], "boot", "active", 0)
+        validate_field_orders(rows, outcomes, 0)
+        # One more observation removes the only successful predecessor.
+        rows[64] = probe_row(128)
+        field_order(rows[65], "boot", "active", 0)
+        with self.assertRaisesRegex(ValueError, "successful predecessors"):
+            validate_field_orders(rows, outcomes, 0)
+        field_order(rows[65], "boot", "canary", 0)
+        validate_field_orders(rows, outcomes, 0)
+        rows[0]["evidence"]["delivery"] = {"status": "rollback", "digest": "a"*64}
+        validate_field_orders(rows, outcomes, 0)
+        field_order(rows[64], "boot", "canary", 0)
+        with self.assertRaisesRegex(ValueError, "Fenced field order"):
+            validate_field_orders(rows, outcomes, 0)
+
+    def test_field_orders_must_share_one_evicted_history(self):
+        from reversal_lag import replay_grid_orders
 
         rows = [probe_row(100 + 3*i) for i in range(64)]
         state = {"schema": 1, "generation": 65, "lastSlot": 289, "receipts": rows}
 
         def record(i, first):
-            order = [first, "boot" if first == "archive" else "archive"]
-            plan = json.dumps(order, separators=(",", ":")).encode()
-            steps = [(name, "rGi") for name in order]
-            if first == "boot":
-                steps.append(("admit-reorder", "autogenous-wasm"))
-            review = {"version": 1, "policyDigest": REVIEW_POLICY_V1,
-                      "planHash": hashlib.sha256(plan).hexdigest(),
-                      "steps": [{"step": step, "agent": agent, "runId": rows[i]["id"],
-                                 "verdict": "pass", "latencyMs": 0} for step, agent in steps]}
-            delivery = {"status": "active" if i else "canary", "candidate": 2, "digest": "a"*64}
-            rows[i]["evidence"].update(order=order, review=review, delivery=delivery)
+            field_order(rows[i], first, "active" if i else "canary")
 
         # cost8p1 can start with either order. The first retained pair passes.
         # Boot first requires a hidden boot failure, while archive first on
