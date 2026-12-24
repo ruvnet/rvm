@@ -512,6 +512,40 @@ def compare_paired_costs(rows, slots, groups, traces, *, start=0):
 
     logged, logged_v1 = terms(recorded_archive)
 
+    # Adjacent joint failures may share one cause. Use only scored
+    # observations and never join bursts across an unobserved slot.
+    bursts = []
+    for slot in slots:
+        if not any(by_slot[slot]["evidence"][name]["ok"] for name in v1):
+            if not bursts or slot != bursts[-1][-1] + 1:
+                bursts.append([])
+            bursts[-1].append(slot)
+    logged_bursts = [(burst, terms(recorded_archive, burst)) for burst in bursts]
+
+    def joint_burst_sensitivity(archive_first, measured, modeled):
+        """Omit each burst from both totals, keeping all later decisions fixed.
+
+        This is arithmetic against the logged order, not release eligibility
+        or a claim that distinct bursts represent independent incidents.
+        """
+        def meets_target(cost, base):
+            return 4 * cost <= 3 * base if base else None
+
+        omissions = []
+        for burst, (logged_part, v1_part) in logged_bursts:
+            elapsed, score = terms(archive_first, burst)
+            remaining, remaining_v1 = measured - elapsed, modeled - score
+            base, base_v1 = logged - logged_part, logged_v1 - v1_part
+            omissions.append({
+                "first_slot": burst[0], "last_slot": burst[-1],
+                **difference(remaining, remaining_v1, base, base_v1),
+                "elapsed_meets_25pct": meets_target(remaining, base),
+                "v1_meets_25pct": meets_target(remaining_v1, base_v1),
+            })
+        return {"elapsed_meets_25pct": meets_target(measured, logged),
+                "v1_meets_25pct": meets_target(modeled, logged_v1),
+                "omissions": omissions}
+
     def pass_savings_capacity(trace):
         """Optimistic sensitivity bound, separate from fixed duration scores.
 
@@ -550,6 +584,7 @@ def compare_paired_costs(rows, slots, groups, traces, *, start=0):
             "v1_ms": modeled,
             "reversal_delay": reversal_delay(group),
             "joint_recovery": joint_recovery(group, archive_first),
+            "joint_burst_sensitivity": joint_burst_sensitivity(archive_first, measured, modeled),
             **difference(measured, modeled, logged, logged_v1),
         })
     return {"cases": len(slots), "recorded": {"elapsed_ms": float(logged), "v1_ms": logged_v1},

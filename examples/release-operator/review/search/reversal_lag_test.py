@@ -1051,6 +1051,49 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(direct["recorded"]["extra_v1_ms"], 24)
         self.assertEqual(direct["candidate"]["extra_elapsed_ms"], 303)
 
+    def test_one_joint_burst_can_hide_a_loss_despite_single_case_checks(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        def replay(slots, tail=None, setting="cost2p8"):
+            rows = [{"id": f"audit-{s}", "mode": "audit", "actualMoneyMovedCents": 0,
+                     "evidence": {"order": ["archive", "boot"],
+                                  "archive": {"ok": False, "elapsedMs": 10},
+                                  "boot": {"ok": False, "elapsedMs": 1}}} for s in slots]
+            if tail is not None:
+                rows[-1]["evidence"].update(archive={"ok": tail[0], "elapsedMs": tail[1]},
+                                            boot={"ok": tail[2], "elapsedMs": tail[3]})
+            checkpoint = {"schema": 1, "lastSlot": slots[-1], "receipts": rows,
+                          "generation": len(rows)}
+            costs = replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]
+            group = next(g for g in costs["groups"] if setting in g["settings"])
+            return group["joint_burst_sensitivity"]
+
+        # Logged 21 vs 8. Either single omission gives 11 vs 7, still
+        # above 25% savings. Removing the entire burst gives 1 vs 6.
+        tail = (False, 1, True, 5)
+        result = replay([1, 2, 3], tail)
+        self.assertTrue(result["elapsed_meets_25pct"])
+        self.assertTrue(result["v1_meets_25pct"])
+        self.assertEqual(result["omissions"], [
+            {"first_slot": 1, "last_slot": 2, "elapsed_delta_ms": 5, "v1_delta_ms": 5,
+             "elapsed_meets_25pct": False, "v1_meets_25pct": False}])
+        split = replay([1, 3, 4], tail)["omissions"]
+        self.assertEqual([r["first_slot"] for r in split], [1, 3])
+        self.assertTrue(all(r["elapsed_meets_25pct"] for r in split))
+        # No remaining observations, or zero elapsed comparator.
+        self.assertIsNone(replay([1, 2])["omissions"][0]["elapsed_meets_25pct"])
+        zero, = replay([1, 2], (False, 0, True, 1))["omissions"]
+        self.assertIsNone(zero["elapsed_meets_25pct"])
+        self.assertFalse(zero["v1_meets_25pct"])
+        for duration, expected in [(3, True), (Decimal("3.000000000000000001"), False)]:
+            omitted, = replay([1, 2], (True, 1, False, duration))["omissions"]
+            self.assertIs(omitted["elapsed_meets_25pct"], expected)
+        # cost8p1 starts archive first but the two joint failures induce
+        # boot first on the tail. Omit scores only, never policy history.
+        retained, = replay([1, 2, 3], tail, "cost8p1")["omissions"]
+        self.assertEqual(retained["elapsed_delta_ms"], 5)
+
     def test_paired_joint_savings_can_be_lost_during_recovery(self):
         from reversal_lag import replay_grid_orders
 
