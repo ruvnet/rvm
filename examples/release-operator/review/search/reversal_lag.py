@@ -643,6 +643,44 @@ def validate_history_row(row, slot, pair, *, paired_costs):
             raise ValueError(f"Expected zero audit amounts at audit-{slot}")
 
 
+def grid_archive_first(recent, width, prior):
+    """Frozen v1 decision on at most width prior outcomes."""
+    a = prior + min(23, width - len(recent)) + sum(not x for x, _ in recent)
+    b = prior + sum(not y for _, y in recent)
+    return 5 * a >= 24 * b
+
+
+def persistence_scenarios(slots, outcomes, start):
+    """Project first match if an observed exclusive failure were to persist.
+
+    Require an adjacent, different predecessor to locate onset. Only the
+    prefix before onset seeds the projection. Lag zero means an immediate
+    match. After width identical outcomes the window cannot change again,
+    so None means unreachable under this scenario, not a censored run.
+    """
+    scenarios = []
+    for i in range(max(1, start), len(slots)):
+        pair = outcomes[i]
+        if (pair[0] == pair[1] or outcomes[i - 1] == pair or slots[i - 1] + 1 != slots[i]):
+            continue
+        archive_failed = not pair[0]
+        lags = {}
+        for width in WIDTHS:
+            prefix = outcomes[max(0, i - width):i]
+            for prior in PRIORS:
+                recent = prefix.copy()
+                lag = None
+                for j in range(width + 1):
+                    if grid_archive_first(recent, width, prior) == archive_failed:
+                        lag = j
+                        break
+                    recent = (recent + [pair])[-width:]
+                lags[f"cost{width}p{prior}"] = lag
+        scenarios.append({"start_slot": slots[i], "failed_check": "archive" if archive_failed else "boot",
+                          "first_match_lag_if_persistent": lags})
+    return scenarios
+
+
 def replay_grid_orders(checkpoint, *, paired_costs=False):
     """Group frozen settings by their hypothetical first checks on recorded outcomes."""
     rows = checkpoint["receipts"]
@@ -683,9 +721,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
             archive_slots = []
             for i in range(start, len(rows)):
                 recent = outcomes[max(0, i - width):i]
-                a = prior + min(23, width - len(recent)) + sum(not x for x, _ in recent)
-                b = prior + sum(not y for _, y in recent)
-                if 5 * a >= 24 * b:
+                if grid_archive_first(recent, width, prior):
                     archive_slots.append(slots[i])
             groups.setdefault(tuple(archive_slots), []).append(f"cost{width}p{prior}")
     # With fixed per-check durations, both passes cost archive + boot either
@@ -815,6 +851,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
                        "recorded_order_matches": len(known) - len(different),
                        "recorded_order_mismatches": len(different)})
     report = {
+        "persistence_scenarios": persistence_scenarios(slots, outcomes, start),
         "recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
         "recorded_after_joint_failure": recorded_runs(after_joint=True),
         "recorded_after_both_passed": recorded_runs(after_both_passed=True),

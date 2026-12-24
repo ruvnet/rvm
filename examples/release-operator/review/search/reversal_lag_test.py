@@ -1300,6 +1300,49 @@ class ReversalTests(unittest.TestCase):
         rows[-2]["id"], rows[-1]["id"] = "audit-4", "audit-5"
         self.assertEqual(report()["recorded_after_joint_failure"], [])
 
+    def test_persistence_scenario_uses_only_history_before_onset(self):
+        from reversal_lag import replay_grid_orders
+
+        def replay(history, gap=False, truncated=False):
+            rows = [{"id": f"audit-{i + int(gap and i >= 32)}", "mode": "audit",
+                     "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
+                    for i, (a, b) in enumerate(history)]
+            return replay_grid_orders({"schema": 1, "generation": 65 if truncated else len(rows),
+                                       "lastSlot": len(rows) - 1 + int(gap), "receipts": rows})
+
+        healthy, archive, boot, joint = (True, True), (False, True), (True, False), (False, False)
+        prefix = [healthy] * 32
+        actual = replay(prefix + [archive, healthy])
+        run, = actual["failure_order_groups"][0]["after_both_passed"]
+        self.assertIsNone(run["observations_before_first_match"])
+        scenario, = actual["persistence_scenarios"]
+        self.assertEqual((scenario["start_slot"], scenario["failed_check"]), (32, "archive"))
+        lags = scenario["first_match_lag_if_persistent"]
+        self.assertEqual(lags["cost16p1"], 4)
+        self.assertEqual(sum(lag is None for lag in lags.values()), 10)
+        self.assertEqual(replay(prefix + [archive], gap=True)["persistence_scenarios"], [])
+        clipped = replay(prefix + [archive] + [healthy] * 31, truncated=True)
+        self.assertEqual(clipped["persistence_scenarios"], [scenario])
+
+        # Compare every projection to an explicit continuation of the
+        # same history. No extra receipt enters the short run's scores.
+        for before in (healthy, archive, boot, joint):
+            for failure in (archive, boot):
+                if failure == before:
+                    continue
+                prefix = [before] * 31
+                short = replay(prefix + [failure])
+                projection, = short["persistence_scenarios"]
+                self.assertEqual(len(short["compared_slots"]), 32)
+                full = replay(prefix + [failure] * 33)
+                self.assertEqual(full["persistence_scenarios"], [projection])
+                expected = {}
+                for group in full["groups"]:
+                    lag = next((j for j in range(33)
+                                if ((31 + j in group["archive_first_slots"]) == (failure == archive))), None)
+                    expected.update(dict.fromkeys(group["settings"], lag))
+                self.assertEqual(projection["first_match_lag_if_persistent"], expected)
+
     def test_first_exclusive_failure_after_both_passed(self):
         from reversal_lag import replay_grid_orders
         for failing, other in (("archive", "boot"), ("boot", "archive")):
