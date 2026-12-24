@@ -9,6 +9,7 @@ step responses do not estimate field latency or change a policy score.
 import argparse
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from math import comb, gcd
@@ -356,13 +357,67 @@ def guest_startup_lower_ms(boot):
     return lower
 
 
-def compare_paired_costs(rows, slots, groups):
+def paired_durations(rows, slots, start):
+    """Validate sequential work against the recorded UTC completion intervals.
+
+    Scoring stops at the first failure, but the operator always runs both
+    checks. A completion recorded as t ms is in [t, t + 1). Carry the earliest
+    possible finish forward, including through rows without timestamps.
+    """
+    earliest = 0
+    durations = {}
+    for index, (slot, row) in enumerate(zip(slots, rows, strict=True)):
+        evidence = row["evidence"]
+        earliest = max(earliest, slot * 21_600_000)
+        review = evidence.get("review")
+        if isinstance(review, dict) and review.get("version") == 1:
+            steps = review.get("steps")
+            if not isinstance(steps, list) or not steps:
+                raise ValueError(f"Missing review timings at audit-{slot}")
+            for step in steps:
+                latency = step.get("latencyMs") if isinstance(step, dict) else None
+                if (type(latency) not in (int, float, Decimal)
+                        or not 0 <= latency < float("inf")
+                        or (isinstance(latency, Decimal) and latency and
+                            not 0 < float(latency) < float("inf"))):
+                    raise ValueError(f"Invalid review latency at audit-{slot}")
+                earliest += Fraction(latency) if latency else 0
+
+        startup = guest_startup_lower_ms(evidence["boot"])
+        for check in ("archive", "boot"):
+            # Warmup is unscored. Its known work still limits later audits.
+            if index < start and "elapsedMs" not in evidence[check]:
+                if check == "boot" and startup:
+                    earliest += Fraction(startup)
+                continue
+            elapsed = evidence[check].get("elapsedMs")
+            if (type(elapsed) not in (int, float, Decimal) or not 0 <= elapsed <= 86_400_000
+                    or (elapsed != 0 and float(elapsed) == 0)):
+                raise ValueError(f"Missing or invalid {check} elapsedMs at audit-{slot}")
+            durations[slot, check] = Fraction(elapsed) if elapsed else Fraction(0)
+            earliest += durations[slot, check]
+
+        if "verifiedAt" in row:
+            stamp = row["verifiedAt"]
+            if not isinstance(stamp, str) or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", stamp):
+                raise ValueError(f"Invalid completion timestamp at audit-{slot}")
+            since_epoch = datetime.fromisoformat(stamp) - datetime(1970, 1, 1, tzinfo=UTC)
+            completed = since_epoch // timedelta(milliseconds=1)
+            if earliest >= completed + 1:
+                raise ValueError(f"Sequential work exceeds completion interval at audit-{slot}")
+            earliest = max(earliest, completed)
+    return durations
+
+
+def compare_paired_costs(rows, slots, groups, *, start=0):
     """Replay fixed receipt durations. Deltas are candidate minus recorded order."""
-    if not slots:
+    if not slots[start:]:
         raise ValueError("Paired replay requires scored receipts")
+    durations = paired_durations(rows, slots, start)
+    rows, slots = rows[start:], slots[start:]
     v1 = {"archive": 24, "boot": 5}
     recorded_archive = set()
-    durations = {}
     for slot, row in zip(slots, rows, strict=True):
         evidence = row["evidence"]
         if "order" not in evidence:
@@ -373,15 +428,6 @@ def compare_paired_costs(rows, slots, groups):
                    row.get("simulatedNetCents", 0))
         if any(type(amount) is not int or amount != 0 for amount in amounts):
             raise ValueError("Expected zero audit amounts")
-        for check in v1:
-            elapsed = evidence[check].get("elapsedMs")
-            if (type(elapsed) not in (int, float, Decimal) or not 0 <= elapsed <= 86_400_000
-                    or (elapsed != 0 and float(elapsed) == 0)):
-                raise ValueError(f"Missing or invalid {check} elapsedMs at audit-{slot}")
-            # Preserve the supplied decimal through addition and subtraction.
-            # Rounding individual terms can turn an exact tie into a win.
-            durations[slot, check] = Fraction(elapsed) if elapsed else Fraction(0)
-        guest_startup_lower_ms(evidence["boot"])
 
     by_slot = dict(zip(slots, rows, strict=True))
 
@@ -664,7 +710,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
     if paired_costs:
-        report["paired_costs"] = compare_paired_costs(rows[start:], slots[start:], ranked_groups)
+        report["paired_costs"] = compare_paired_costs(rows, slots, ranked_groups, start=start)
     return report
 
 

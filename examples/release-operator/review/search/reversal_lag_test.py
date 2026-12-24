@@ -506,6 +506,76 @@ class ReversalTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, b"")
 
+    def test_paired_timeline_reserves_both_probes_and_review_after_failure(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        evidence = {"order": ["archive", "boot"], "archive": {"ok": False, "elapsedMs": 7},
+                    "boot": {"ok": True, "elapsedMs": 3}}
+        row = {"id": "audit-1", "mode": "audit", "actualMoneyMovedCents": 0,
+               "verifiedAt": "1970-01-01T06:00:00.010Z", "evidence": evidence}
+        checkpoint = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+
+        def replay():
+            return replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]
+
+        # The first failure reports at 7 ms. Both probes and review must
+        # finish strictly before 11 ms, even for very small decimal margins.
+        evidence["boot"]["elapsedMs"] = 4
+        with self.assertRaisesRegex(ValueError, "completion"):
+            replay()
+        evidence["boot"]["elapsedMs"] = Decimal("3.999999999999999999")
+        self.assertEqual(replay()["recorded"]["elapsed_ms"], 7)
+        evidence["review"] = {"version": 1, "steps": [{"latencyMs": 0}, {"latencyMs": Decimal("1e-18")}]}
+        with self.assertRaisesRegex(ValueError, "completion"):
+            replay()
+        del evidence["review"]
+        for stamp in (None, "1970-01-01T06:00:00Z", "1970-01-01T05:59:59.999Z"):
+            row["verifiedAt"] = stamp
+            with self.assertRaises(ValueError):
+                replay()
+
+    def test_paired_timeline_shares_fractional_slack_across_receipts(self):
+        from reversal_lag import replay_grid_orders
+
+        def replay(rows):
+            return replay_grid_orders({"schema": 1, "generation": len(rows),
+                                       "lastSlot": len(rows) - 1, "receipts": rows}, paired_costs=True)
+
+        # Three completions in one millisecond. Only the first audit can
+        # spend time before that millisecond. A missing middle timestamp
+        # does not free the time spent running its probes.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "verifiedAt": "1970-01-01T12:00:00.000Z",
+                 "evidence": {"order": ["boot", "archive"], "archive": {"ok": True, "elapsedMs": 0.25},
+                              "boot": {"ok": False, "elapsedMs": 0.25}}} for i in range(3)]
+        with self.assertRaisesRegex(ValueError, "completion"):
+            replay(rows)
+        del rows[1]["verifiedAt"]
+        with self.assertRaisesRegex(ValueError, "completion"):
+            replay(rows)
+        rows[2]["verifiedAt"] = "1970-01-01T12:00:00.001Z"
+        self.assertEqual(replay(rows)["paired_costs"]["cases"], 3)
+
+    def test_last_warmup_completion_constrains_first_scored_pair(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"], "archive": {"ok": True},
+                              "boot": {"ok": True}}} for i in range(64)]
+        for row in rows[32:]:
+            for name in ("archive", "boot"):
+                row["evidence"][name]["elapsedMs"] = 1
+        checkpoint = {"schema": 1, "generation": 65, "lastSlot": 63, "receipts": rows}
+        rows[31]["verifiedAt"] = "1970-01-09T00:00:00.010Z"
+        rows[32]["verifiedAt"] = "1970-01-09T00:00:00.011Z"
+        with self.assertRaisesRegex(ValueError, "completion"):
+            replay_grid_orders(checkpoint, paired_costs=True)
+        rows[32]["verifiedAt"] = "1970-01-09T00:00:00.012Z"
+        costs = replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]
+        self.assertEqual(costs["cases"], 32)
+        self.assertEqual(costs["recorded"], {"elapsed_ms": 64, "v1_ms": 32 * 29})
+
     def test_checkpoint_cli_rejects_conflicting_outcomes(self):
         import subprocess
         import sys
