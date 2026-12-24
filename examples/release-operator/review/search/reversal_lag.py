@@ -16,6 +16,7 @@ from fractions import Fraction
 from itertools import accumulate
 from math import comb, gcd
 
+PROBE_ARCHIVE_SHA256 = "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
 REVIEW_POLICY_V1 = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5"
@@ -641,6 +642,28 @@ def validate_reviewed_order(row):
             raise ValueError(f"Invalid review for {name} at {row['id']}")
 
 
+def validate_probe_evidence(evidence, slot):
+    """Match probe.mjs at 8ac319344820, allowing separate full timings for replay."""
+    for name, error in (("archive", "Archive verification failed"),
+                        ("boot", "Guest boot verification failed")):
+        result = evidence[name]
+        fields = result.keys() - {"ok", "elapsedMs"}
+        if not result["ok"]:
+            valid = fields == {"error"} and result["error"] == error
+        elif name == "archive":
+            valid = (fields == {"bytes", "runtime", "sha256"}
+                     and type(result["bytes"]) is int and result["bytes"] == 4459466
+                     and result["runtime"] == "rust-wasmi-wasip1"
+                     and result["sha256"] == PROBE_ARCHIVE_SHA256)
+        else:
+            # validated_durations checks startup type, range and full interval.
+            valid = (fields == {"debianVersion", "bootMs"}
+                     and isinstance(result["debianVersion"], str)
+                     and re.fullmatch(r"13(?:\.[0-9]+)*", result["debianVersion"]))
+        if not valid:
+            raise ValueError(f"Inconsistent {name} probe evidence at audit-{slot}")
+
+
 def validate_history_row(row, slot, pair, *, paired_costs):
     """Check evidence before even an unscored outcome enters a policy window."""
     evidence = row["evidence"]
@@ -649,6 +672,12 @@ def validate_history_row(row, slot, pair, *, paired_costs):
     if "provider" in row and row["provider"] != "internal":
         raise ValueError(f"Unexpected audit provider at audit-{slot}")
     internal = "version" in row and "provider" in row
+    # Minimal outcome fixtures carry no probe details. Stripping the receipt
+    # envelope must not hide an explicit error or contradictory release data.
+    if (internal or "purposeSha256" in row
+            or any({"error", "sha256", "bytes", "runtime", "debianVersion"} & evidence[name].keys()
+                   for name in ("archive", "boot"))):
+        validate_probe_evidence(evidence, slot)
     # Legacy audits predate both delivery and review. Timing-only fixtures
     # without a receipt envelope do not claim a reviewed plan.
     review = evidence.get("review")

@@ -5,6 +5,16 @@ from reversal_lag import (PRIORS, WIDTHS, limits, periodic_placement_totals,
                           recovery_lag_bounds, shared_burst_cost)
 
 
+def probe_row(slot):
+    archive = {"ok": True, "elapsedMs": 1, "bytes": 4459466, "runtime": "rust-wasmi-wasip1",
+               "sha256": "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"}
+    boot = {"ok": True, "elapsedMs": 1, "bootMs": 1, "debianVersion": "13.7"}
+    return {"id": f"audit-{slot}", "mode": "audit", "actualMoneyMovedCents": 0,
+            "version": 1, "provider": "internal",
+            "evidence": {"order": ["archive", "boot"], "passed": True,
+                         "archive": archive, "boot": boot}}
+
+
 def first_switch(width, prior, target):
     # Replay individual observations directly, independent of the lag formula.
     history = ["boot" if target == "archive" else "archive"] * width
@@ -741,11 +751,7 @@ class ReversalTests(unittest.TestCase):
     def test_internal_audit_history_requires_consistent_verdict_and_zero_amounts(self):
         from reversal_lag import replay_grid_orders
 
-        rows = [{"id": f"audit-{i+1}", "mode": "audit", "actualMoneyMovedCents": 0,
-                 "version": 1, "provider": "internal",
-                 "evidence": {"order": ["archive", "boot"], "passed": True,
-                              "archive": {"ok": True, "elapsedMs": 1},
-                              "boot": {"ok": True, "elapsedMs": 1}}} for i in range(64)]
+        rows = [probe_row(slot) for slot in range(1, 65)]
         checkpoint = {"schema": 1, "generation": 65, "lastSlot": 64, "receipts": rows}
         for row in (rows[31], rows[32]):
             del row["evidence"]["passed"]
@@ -769,6 +775,61 @@ class ReversalTests(unittest.TestCase):
                 row[field] = 0
         self.assertEqual(replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]["cases"], 32)
 
+    def test_probe_errors_cannot_be_erased_by_flipping_verdicts(self):
+        from reversal_lag import replay_grid_orders
+
+        for check, error in (("archive", "Archive verification failed"),
+                             ("boot", "Guest boot verification failed")):
+            row = probe_row(1)
+            state = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+            evidence = row["evidence"]
+            evidence[check] = {"ok": False, "elapsedMs": 1, "error": error}
+            evidence["passed"] = False
+            for paired in (False, True):
+                self.assertEqual(replay_grid_orders(state, paired_costs=paired)["failed_slots"], [1])
+            evidence[check]["ok"] = evidence["passed"] = True
+            for paired in (False, True):
+                with self.assertRaisesRegex(ValueError, "audit-1"):
+                    replay_grid_orders(state, paired_costs=paired)
+
+    def test_probe_fields_still_checked_without_envelope(self):
+        from reversal_lag import replay_grid_orders
+
+        row = probe_row(1)
+        del row["version"], row["provider"]
+        state = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+        evidence = row["evidence"]
+        evidence["passed"] = False
+        evidence["boot"] = {"ok": False, "elapsedMs": 1}
+        for detail in ({}, {"error": "Archive verification failed"}, {"error": "unknown"}):
+            evidence["boot"].update(detail)
+            with self.assertRaisesRegex(ValueError, "boot probe evidence at audit-1"):
+                replay_grid_orders(state)
+
+    def test_probe_payload_checked_before_warmup_and_scoring(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [probe_row(slot) for slot in range(1, 65)]
+        state = {"schema": 1, "generation": 65, "lastSlot": 64, "receipts": rows}
+        for slot, paired in product((32, 33), (False, True)):
+            for check, patch in (("archive", {"sha256": "0" * 64}),
+                                 ("archive", {"bytes": 4459465}),
+                                 ("archive", {"runtime": "other"}),
+                                 ("boot", {"debianVersion": "13.7x"}),
+                                 ("boot", {"error": None}),
+                                 ("boot", {"ok": False, "error": "Guest boot verification failed"})):
+                evidence = rows[slot - 1]["evidence"]
+                evidence[check].update(patch)
+                evidence["passed"] = evidence[check]["ok"]
+                with self.subTest(slot=slot, paired=paired, patch=patch):
+                    with self.assertRaisesRegex(ValueError, f"audit-{slot}"):
+                        replay_grid_orders(state, paired_costs=paired)
+                rows[slot - 1] = probe_row(slot)
+            del rows[slot - 1]["evidence"]["boot"]["bootMs"]
+            with self.assertRaisesRegex(ValueError, f"audit-{slot}"):
+                replay_grid_orders(state, paired_costs=paired)
+            rows[slot - 1] = probe_row(slot)
+
     def test_reviewed_order_cannot_turn_a_tie_into_a_false_saving(self):
         from reversal_lag import replay_grid_orders
 
@@ -784,8 +845,8 @@ class ReversalTests(unittest.TestCase):
                   "planHash": "2649cf698659f8584c3d7e08d8bd6bafcc576958aef2adb8464d0ca44d96856d"}
         evidence = {"order": order, "passed": False, "review": review,
                     "delivery": {"status": "baseline"},
-                    "archive": {"ok": False, "elapsedMs": 100},
-                    "boot": {"ok": False, "elapsedMs": 1}}
+                    "archive": {"ok": False, "elapsedMs": 100, "error": "Archive verification failed"},
+                    "boot": {"ok": False, "elapsedMs": 1, "error": "Guest boot verification failed"}}
         row = {"version": 1, "id": "audit-1", "mode": "audit", "provider": "internal",
                "actualMoneyMovedCents": 0, "evidence": evidence}
         checkpoint = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
