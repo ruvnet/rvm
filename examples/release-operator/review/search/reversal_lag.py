@@ -12,6 +12,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from itertools import accumulate
 from math import comb, gcd
 
 WIDTHS = (2, 4, 8, 16, 32)
@@ -410,7 +411,7 @@ def paired_durations(rows, slots, start):
     return durations
 
 
-def compare_paired_costs(rows, slots, groups, *, start=0):
+def compare_paired_costs(rows, slots, groups, traces, *, start=0):
     """Replay fixed receipt durations. Deltas are candidate minus recorded order."""
     if not slots[start:]:
         raise ValueError("Paired replay requires scored receipts")
@@ -512,6 +513,33 @@ def compare_paired_costs(rows, slots, groups, *, start=0):
         return delays
 
     logged, logged_v1 = terms(recorded_archive)
+
+    def pass_savings_capacity(trace):
+        """Optimistic sensitivity bound, separate from fixed duration scores.
+
+        Hold failures and unchanged orders fixed. A reordered double pass
+        can save at most its entire recorded duration. The k largest such
+        durations bound what any k passes can save. None means insufficient
+        capacity or an undefined percentage when the recorded delay is zero.
+        """
+        archive_first = set(trace["archive_first_slots"])
+        changed = archive_first ^ recorded_archive
+        caps = sorted((durations[s, "archive"] + durations[s, "boot"]
+                       for s in changed if all(by_slot[s]["evidence"][c]["ok"] for c in v1)),
+                      reverse=True)
+        required = minimum = None
+        if logged:
+            measured, _ = terms(archive_first)
+            required = max(Fraction(0), measured - 3 * logged / 4)
+            # Compare exact totals before rounding for display. Zero means
+            # the fixed replay already meets this numerical target.
+            totals = accumulate(caps, initial=Fraction(0))
+            minimum = next((k for k, total in enumerate(totals) if total >= required), None)
+        return {"settings": trace["settings"], "reordered_passes": len(caps),
+                "reordered_pass_ms": float(sum(caps)),
+                "required_for_25pct_ms": float(required) if required is not None else None,
+                "minimum_passes": minimum}
+
     comparisons = []
     # Order on a passing receipt cannot affect the sum. Each failure group
     # therefore shares one replay even if its settings differ on passes.
@@ -527,7 +555,8 @@ def compare_paired_costs(rows, slots, groups, *, start=0):
             **difference(measured, modeled, logged, logged_v1),
         })
     return {"cases": len(slots), "recorded": {"elapsed_ms": float(logged), "v1_ms": logged_v1},
-            "groups": comparisons}
+            "groups": comparisons,
+            "pass_savings_capacity": [pass_savings_capacity(trace) for trace in traces]}
 
 
 def replay_grid_orders(checkpoint, *, paired_costs=False):
@@ -710,7 +739,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
     if paired_costs:
-        report["paired_costs"] = compare_paired_costs(rows, slots, ranked_groups, start=start)
+        report["paired_costs"] = compare_paired_costs(rows, slots, ranked_groups, traces, start=start)
     return report
 
 

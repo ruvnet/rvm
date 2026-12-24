@@ -444,6 +444,54 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay_grid_orders(checkpoint, paired_costs=True)
 
+    def test_paired_savings_capacity_depends_on_which_passes_change(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        # The two settings delay the same archive failure by 8 ms but
+        # can recover time on different sets of successful audits.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"],
+                              "archive": {"ok": i != 16, "elapsedMs": 2 if i != 16 else 8},
+                              "boot": {"ok": True, "elapsedMs": 8}}} for i in range(17)]
+
+        def bounds():
+            checkpoint = {"schema": 1, "generation": len(rows),
+                          "lastSlot": len(rows) - 1, "receipts": rows}
+            costs = replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]
+            self.assertTrue(any({"cost16p1", "cost2p8"} <= set(g["settings"]) for g in costs["groups"]))
+            return {name: trace for trace in costs["pass_savings_capacity"]
+                    for name in trace["settings"]}
+
+        result = bounds()
+        self.assertEqual(len(result), 20)
+        # Recorded 168, fixed replay 176. Reaching 126 requires saving 50.
+        self.assertEqual(result["cost16p1"]["required_for_25pct_ms"], 50)
+        self.assertEqual(result["cost16p1"]["reordered_pass_ms"], 30)
+        self.assertIsNone(result["cost16p1"]["minimum_passes"])
+        self.assertEqual(result["cost2p8"]["reordered_pass_ms"], 160)
+        self.assertEqual(result["cost2p8"]["minimum_passes"], 5)
+        # A tiny extra failure penalty breaks an exact five pass tie.
+        rows[-1]["evidence"]["boot"]["elapsedMs"] = Decimal("8.000000000000000001")
+        self.assertEqual(bounds()["cost2p8"]["minimum_passes"], 6)
+        # Concentrating the same 160 ms on a single changed pass allows
+        # one saving to suffice. A zero baseline has no percentage target.
+        for row in rows[:-1]:
+            for name in ("archive", "boot"):
+                row["evidence"][name]["elapsedMs"] = 0
+        rows[14]["evidence"]["archive"]["elapsedMs"] = 160
+        self.assertEqual(bounds()["cost16p1"]["minimum_passes"], 1)
+        rows[14]["evidence"]["archive"]["elapsedMs"] = 0
+        rows[-1]["evidence"]["archive"]["elapsedMs"] = 0
+        self.assertIsNone(bounds()["cost16p1"]["required_for_25pct_ms"])
+        self.assertIsNone(bounds()["cost16p1"]["minimum_passes"])
+        # Reporting a boot failure before a 12 ms passing archive can
+        # suffice without any extra savings on successful audits.
+        rows[-1]["evidence"]["archive"]["ok"] = True
+        rows[-1]["evidence"]["archive"]["elapsedMs"] = 12
+        rows[-1]["evidence"]["boot"]["ok"] = False
+        self.assertEqual(bounds()["cost16p1"]["minimum_passes"], 0)
+
     def test_paired_cli_preserves_decimal_ties_and_direction(self):
         import json
         import subprocess
