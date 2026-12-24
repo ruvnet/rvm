@@ -471,7 +471,31 @@ def extra_duration_bound(missing, timeline):
     return absorbed + pending if last_deadline >= last_missing else None
 
 
+def recorded_delay_floor(slots, recorded_archive, outcomes, durations, startup_bounds):
+    """Minimum logged reporting time and exact v1 total over scored rows."""
+    elapsed = Fraction(0)
+    modeled = 0
+    for slot in slots:
+        order = ("archive", "boot") if slot in recorded_archive else ("boot", "archive")
+        archive_ok, boot_ok = outcomes[slot]
+        for check in order:
+            lower = startup_bounds.get(slot) if check == "boot" else 0
+            elapsed += durations.get((slot, check), Fraction(lower or 0))
+            modeled += V1_MS[check]
+            if not (archive_ok if check == "archive" else boot_ok):
+                break
+    return elapsed, modeled
+
+
 def failure_delta_bounds(reordered, candidate_archive, outcomes, durations, startup_bounds, timeline=()):
+    """Return only the reporting delay comparison for existing callers."""
+    bounds, _ = fixed_duration_bounds(reordered, candidate_archive, outcomes, durations,
+                                      startup_bounds, timeline, recorded=None)
+    return bounds
+
+
+def fixed_duration_bounds(reordered, candidate_archive, outcomes, durations, startup_bounds,
+                          timeline, recorded):
     """Bound total candidate minus recorded delay with fixed durations.
 
     Only failures can change the sum. For archive first minus boot first,
@@ -496,12 +520,24 @@ def failure_delta_bounds(reordered, candidate_archive, outcomes, durations, star
                 missing = added if coefficient > 0 else avoided
                 missing[slot] = Fraction(duration or 0)
             delta += coefficient * Fraction(duration or 0)
-    # Round outward only once, including for negative submicrosecond deltas.
     savings = extra_duration_bound(avoided, timeline)
     penalty = extra_duration_bound(added, timeline)
-    return {"lower_us": None if savings is None else floor((delta - savings) * 1000),
-            "upper_us": None if penalty is None else ceil((delta + penalty) * 1000),
-            "v1_delta_ms": modeled}
+    bounds = {"lower_us": None if savings is None else floor((delta - savings) * 1000),
+              "upper_us": None if penalty is None else ceil((delta + penalty) * 1000),
+              "v1_delta_ms": modeled}
+
+    # For candidate C and recorded B, the gap is C - 3B/4 = delta + B/4.
+    # Extra avoided time increases B too, so each such ms closes only
+    # 3/4 ms of the gap. Common and added work can only widen it. This
+    # can rule out a target, never establish a gain from missing data.
+    if recorded is None:
+        return bounds, None
+    logged_floor, logged_v1 = recorded
+    gap = None if savings is None else delta + (logged_floor - 3 * savings) / 4
+    target = {"gap_lower_us": None if gap is None else floor(gap * 1000),
+              "ruled_out": None if gap is None else gap > 0,
+              "v1_gap_us": 1000 * modeled + 250 * logged_v1}
+    return bounds, target
 
 
 def compare_paired_costs(rows, slots, groups, traces, *, start=0):
@@ -880,7 +916,12 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
     known_failures = failed & known
     outcomes_by_slot = dict(zip(slots, outcomes))
     startup_bounds = {slot: guest_startup_lower_ms(row["evidence"]["boot"])
-                      for slot, row in zip(slots, rows) if slot in archive_only and slot in known}
+                      for slot, row in zip(slots, rows) if slot in compared and row["evidence"]["boot"]["ok"]}
+    # Both passes cost the same in either order. A missing failure order
+    # prevents reconstruction of the comparator.
+    recorded = None
+    if compared and failed == known_failures:
+        recorded = recorded_delay_floor(compared, recorded_archive, outcomes_by_slot, durations, startup_bounds)
     ranked_groups = []
     for key, (joint_choices, wins) in profiles.items():
         dominated = [name for peer, (peer_joint, peer_wins) in profiles.items()
@@ -904,12 +945,13 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
              "guest_startup_lower_ms": startup_bounds[slot], "v1_boot_ms": 5}
             for slot in sorted(reordered & archive_only)
         ]
-        bounds = None
+        bounds = target = None
         if failed == known_failures:
-            bounds = failure_delta_bounds(reordered, set(key), outcomes_by_slot, durations,
-                                          startup_bounds, timeline)
+            bounds, target = fixed_duration_bounds(reordered, set(key), outcomes_by_slot, durations,
+                                                   startup_bounds, timeline, recorded)
         ranked_groups.append({"archive_failure_boot_exposure": exposure,
                               "failure_delta_bounds": bounds,
+                              "target_25pct": target,
                               "exclusive_failure_reversals": exclusive_failure_runs(
                                   archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=False),
                               "after_joint_failure": exclusive_failure_runs(
@@ -938,8 +980,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
                 (lag for lag in range(before) if run_start + lag not in recorded_first), confirmed)
         return logged_runs
 
-    pass_floors = {slot: guest_startup_lower_ms(row["evidence"]["boot"]) or 0
-                   for slot, row in zip(slots[start:], rows[start:]) if slot not in failed}
+    pass_floors = {slot: startup_bounds[slot] or 0 for slot in compared - failed}
     total_floor = sum(pass_floors.values())
 
     def pass_savings_needed(different):

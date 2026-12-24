@@ -623,6 +623,13 @@ class ReversalTests(unittest.TestCase):
         changed = next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
         self.assertEqual(changed["failure_delta_bounds"]["upper_us"], 2316000)
         changed["failure_delta_bounds"]["upper_us"] = 2315625
+        # The 250 us archive also raises the gap floor by 62.5 us for
+        # every group. The 125 us review is outside reporting time.
+        for group in report["failure_order_groups"]:
+            target = group["target_25pct"]
+            self.assertEqual(target["gap_lower_us"], group["failure_delta_bounds"]["lower_us"])
+            target["gap_lower_us"] += 62
+            target["ruled_out"] = True
         self.assertEqual(replay_grid_orders(checkpoint), report)
         evidence["archive"]["elapsedMs"] = False
         with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
@@ -1051,7 +1058,8 @@ class ReversalTests(unittest.TestCase):
                                   "boot": {"ok": boot, "elapsedMs": 11 + i}}}
                     for i, (archive, boot, forward) in enumerate(((a, b, first), (c, d, second)))]
             state = {"schema": 1, "generation": 2, "lastSlot": 1, "receipts": rows}
-            full = replay_grid_orders(state, paired_costs=True)["paired_costs"]["groups"]
+            paired = replay_grid_orders(state, paired_costs=True)["paired_costs"]
+            full = paired["groups"]
             for mask in product((False, True), repeat=4):
                 for i, visible in enumerate(mask):
                     entry = rows[i // 2]["evidence"][checks[i % 2]]
@@ -1062,6 +1070,17 @@ class ReversalTests(unittest.TestCase):
                 partial = replay_grid_orders(state)["failure_order_groups"]
                 for group, score in zip(partial, full, strict=True):
                     self.assertEqual(group["settings"], score["settings"])
+                    target = group["target_25pct"]
+                    gap = score["elapsed_ms"] * 1000 - paired["recorded"]["elapsed_ms"] * 750
+                    v1_gap = score["v1_ms"] * 1000 - paired["recorded"]["v1_ms"] * 750
+                    self.assertEqual(target["v1_gap_us"], v1_gap)
+                    if target["gap_lower_us"] is not None:
+                        self.assertLessEqual(target["gap_lower_us"], gap)
+                    if target["ruled_out"]:
+                        self.assertGreater(gap, 0)
+                    if all(mask):
+                        self.assertEqual(target["gap_lower_us"], gap)
+                        self.assertEqual(target["ruled_out"], gap > 0)
                     bound = group["failure_delta_bounds"]
                     self.assertEqual(bound["v1_delta_ms"], score["v1_delta_ms"])
                     delta = score["elapsed_delta_ms"] * 1000
@@ -1071,6 +1090,49 @@ class ReversalTests(unittest.TestCase):
                         self.assertGreaterEqual(bound["upper_us"], delta)
                     if all(mask):
                         self.assertEqual((bound["lower_us"], bound["upper_us"]), (delta, delta))
+
+    def test_target_gap_accounts_for_avoided_time_in_recorded_total(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        # Boot first saves the archive. The window leaves under 2 ms for
+        # it, so even the best possible saving is under 20% of the total.
+        evidence = {"order": ["archive", "boot"], "archive": {"ok": True},
+                    "boot": {"ok": False, "elapsedMs": 8}}
+        row = {"id": "audit-1", "mode": "audit", "evidence": evidence,
+               "verifiedAt": "1970-01-01T06:00:00.009Z"}
+        state = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+
+        def target():
+            groups = replay_grid_orders(state)["failure_order_groups"]
+            return next(g["target_25pct"] for g in groups if "cost2p8" in g["settings"])
+
+        self.assertEqual(target(), {"gap_lower_us": 500, "ruled_out": True, "v1_gap_us": -16750})
+        del row["verifiedAt"]
+        self.assertIsNone(target()["gap_lower_us"])
+        self.assertIsNone(target()["ruled_out"])
+        evidence["boot"]["elapsedMs"] = 9
+        evidence["archive"]["elapsedMs"] = 3
+        self.assertEqual(target()["gap_lower_us"], 0)
+        self.assertFalse(target()["ruled_out"])
+        # Compare before rounding a positive fraction of a microsecond.
+        evidence["archive"]["elapsedMs"] = Decimal("2.9999")
+        self.assertEqual(target()["gap_lower_us"], 0)
+        self.assertTrue(target()["ruled_out"])
+        del evidence["order"]
+        self.assertIsNone(target())
+
+    def test_target_gap_excludes_warmup_and_counts_passes_without_order(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "archive": {"ok": True, "elapsedMs": 100 if i < 32 else 1},
+            "boot": {"ok": True, "bootMs": 2}}} for i in range(64)]
+        state = {"schema": 1, "generation": 65, "lastSlot": 63, "receipts": rows}
+        group, = replay_grid_orders(state)["failure_order_groups"]
+        # Each scored pass costs at least 1 + 1.5 ms in either order.
+        self.assertEqual(group["target_25pct"],
+                         {"gap_lower_us": 20000, "ruled_out": True, "v1_gap_us": 232000})
 
     def test_failure_delta_shares_later_deadline_across_missing_boot_timings(self):
         from reversal_lag import replay_grid_orders
