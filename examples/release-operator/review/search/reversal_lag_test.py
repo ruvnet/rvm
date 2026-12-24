@@ -822,6 +822,49 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(direct["recorded"]["extra_v1_ms"], 24)
         self.assertEqual(direct["candidate"]["extra_elapsed_ms"], 303)
 
+    def test_paired_joint_savings_can_be_lost_during_recovery(self):
+        from reversal_lag import replay_grid_orders
+
+        def replay(gap_at=None, warmup=False, persistent="archive", onset=16):
+            other = "boot" if persistent == "archive" else "archive"
+            rows = []
+            for i in range(64 if warmup else 39):
+                # In a truncated ledger the first 32 observations are unscored.
+                joint = onset <= i < onset + 7
+                slot = i + int(gap_at is not None and i >= gap_at)
+                evidence = {"order": [persistent, other],
+                            persistent: {"ok": False, "elapsedMs": 24},
+                            other: {"ok": not joint, "elapsedMs": 6}}
+                rows.append({"id": f"audit-{slot}", "mode": "audit",
+                             "actualMoneyMovedCents": 0, "evidence": evidence})
+            report = replay_grid_orders({"schema": 1, "generation": 65 if warmup else len(rows),
+                                         "lastSlot": slot, "receipts": rows}, paired_costs=True)
+            return next(g for g in report["paired_costs"]["groups"] if "cost16p1" in g["settings"])
+
+        # Four faster reports while both fail, then fourteen delayed reports.
+        group = replay()
+        run, = group["joint_recovery"]
+        self.assertEqual(run, {
+            "start_slot": 16, "joint_observations": 7, "scored_joint_observations": 7,
+            "recovery_slot": 23, "failed_check": "archive", "observations": 16,
+            "end_reason": "checkpoint_end",
+            "joint": {"elapsed_delta_ms": -72, "v1_delta_ms": -76},
+            "recovery": {"elapsed_delta_ms": 84, "v1_delta_ms": 70},
+            "combined": {"elapsed_delta_ms": 12, "v1_delta_ms": -6}})
+        self.assertEqual(group["elapsed_delta_ms"], 12)
+        self.assertEqual(group["v1_delta_ms"], -6)
+        partial, = replay(gap_at=25)["joint_recovery"]
+        self.assertEqual((partial["end_reason"], partial["observations"]), ("missing_slot", 2))
+        self.assertEqual(partial["combined"]["elapsed_delta_ms"], -60)
+        self.assertEqual(replay(gap_at=23)["joint_recovery"], [])
+        self.assertEqual(replay(warmup=True, onset=25)["joint_recovery"], [])
+        clipped, = replay(warmup=True, onset=29)["joint_recovery"]
+        self.assertEqual((clipped["joint_observations"], clipped["scored_joint_observations"]), (7, 4))
+        self.assertEqual(clipped["combined"], run["combined"])
+        reverse, = replay(persistent="boot")["joint_recovery"]
+        self.assertEqual(reverse["failed_check"], "boot")
+        self.assertEqual(reverse["combined"], {"elapsed_delta_ms": 0, "v1_delta_ms": 0})
+
     def test_archive_recovery_lag_after_joint_failures(self):
         from reversal_lag import replay_grid_orders
         # A truncated ledger ends warmup with joint failures. Archive keeps

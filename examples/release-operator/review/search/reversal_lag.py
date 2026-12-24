@@ -383,11 +383,13 @@ def compare_paired_costs(rows, slots, groups):
             durations[slot, check] = Fraction(elapsed) if elapsed else Fraction(0)
         guest_startup_lower_ms(evidence["boot"])
 
-    def terms(archive_first):
+    by_slot = dict(zip(slots, rows, strict=True))
+
+    def terms(archive_first, interval=slots):
         measured = Fraction(0)
         modeled = 0
-        for slot, row in zip(slots, rows, strict=True):
-            evidence = row["evidence"]
+        for slot in interval:
+            evidence = by_slot[slot]["evidence"]
             order = ("archive", "boot") if slot in archive_first else ("boot", "archive")
             for check in order:
                 measured += durations[slot, check]
@@ -395,6 +397,42 @@ def compare_paired_costs(rows, slots, groups):
                 if not evidence[check]["ok"]:
                     break
         return measured, modeled
+
+    def difference(measured, modeled, baseline, baseline_v1):
+        # Subtract before conversion, including when two phases cancel.
+        delta = measured - baseline
+        if delta and float(delta) == 0:
+            raise ValueError("Paired delay difference too small to represent")
+        return {"elapsed_delta_ms": float(delta), "v1_delta_ms": modeled - baseline_v1}
+
+    def joint_recovery(group, archive_first):
+        """Compare a joint burst and the contiguous return to the same failure.
+
+        Include every observed recovery decision, even after a first match.
+        Warmup may establish the transition but never contributes a duration.
+        """
+        def compare(start, end):
+            interval = range(start, end)
+            return difference(*terms(archive_first, interval), *terms(recorded_archive, interval))
+
+        results = []
+        for run in group["after_joint_failure"]:
+            if run["joint_transition"] != "same_failure":
+                continue
+            recovery = run["start_slot"]
+            count = run["prior_joint_observations"]
+            if recovery == slots[0]:  # No scored joint receipt to compare.
+                continue
+            start = max(slots[0], recovery - count)
+            end = recovery + run["observations"]
+            results.append({
+                "start_slot": recovery - count, "joint_observations": count,
+                "scored_joint_observations": recovery - start, "recovery_slot": recovery,
+                "failed_check": run["failed_check"], "observations": run["observations"],
+                "end_reason": run["end_reason"], "joint": compare(start, recovery),
+                "recovery": compare(recovery, end), "combined": compare(start, end),
+            })
+        return results
 
     def reversal_delay(group):
         """Passing check cost before the first correct choice on each reversal.
@@ -432,18 +470,15 @@ def compare_paired_costs(rows, slots, groups):
     # Order on a passing receipt cannot affect the sum. Each failure group
     # therefore shares one replay even if its settings differ on passes.
     for group in groups:
-        measured, modeled = terms(set(group["archive_first_failed_slots"]))
-        # Round only at the JSON boundary. Never report a nonzero difference as a tie.
-        delta = measured - logged
-        if delta and float(delta) == 0:
-            raise ValueError("Paired delay difference too small to represent")
+        archive_first = set(group["archive_first_failed_slots"])
+        measured, modeled = terms(archive_first)
         comparisons.append({
             "settings": group["settings"],
             "elapsed_ms": float(measured),
             "v1_ms": modeled,
             "reversal_delay": reversal_delay(group),
-            "elapsed_delta_ms": float(delta),
-            "v1_delta_ms": modeled - logged_v1,
+            "joint_recovery": joint_recovery(group, archive_first),
+            **difference(measured, modeled, logged, logged_v1),
         })
     return {"cases": len(slots), "recorded": {"elapsed_ms": float(logged), "v1_ms": logged_v1},
             "groups": comparisons}
