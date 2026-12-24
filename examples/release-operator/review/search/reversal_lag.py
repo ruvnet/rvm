@@ -351,9 +351,53 @@ def replay_timing_file(checkpoint_bytes, timing_bytes):
     return replay_timing_files(checkpoint_bytes, (timing_bytes,))
 
 
-def replay_timing_files(checkpoint_bytes, sources):
+def same_receipt(left, right):
+    """Compare parsed JSON without conflating booleans and numbers."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(same_receipt(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(map(same_receipt, left, right))
+    return left == right
+
+
+def timing_windows(checkpoint, earlier):
+    """Map each earlier digest to its retained rows and shift into the target.
+
+    The ledger advances one generation per receipt, even across slot gaps.
+    Check every shared generation before merging any measured durations.
+    This establishes content consistency only, not Git ancestry or trust.
+    """
+    windows = {}
+    known = {}
+    for digest, state in earlier:
+        if not windows:
+            validate_grid_history(checkpoint)
+            current = checkpoint["generation"]
+            start = current - len(checkpoint["receipts"])
+            known.update(enumerate(checkpoint["receipts"], start))
+        if digest in windows:
+            continue
+        if not isinstance(state, dict) or type(state.get("generation")) is not int:
+            raise ValueError("Invalid earlier checkpoint")
+        generation = state["generation"]
+        if not start < generation < current:
+            raise ValueError("Expected an overlapping earlier generation")
+        rows, *_ = validate_grid_history(state)
+        first = generation - len(rows)
+        for position, row in enumerate(rows, first):
+            if not same_receipt(known.setdefault(position, row), row):
+                raise ValueError(f"Checkpoint receipt mismatch at generation {position + 1}")
+        windows[digest] = (rows, start - first)
+    return windows, [known[i] for i in sorted(known)]
+
+
+def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=()):
     """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
+    Earlier files require their original checkpoint and unchanged overlap.
+    Only receipts retained by the target can contribute timing claims.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
@@ -371,14 +415,36 @@ def replay_timing_files(checkpoint_bytes, sources):
     if not isinstance(receipts, list) or not 1 <= len(receipts) <= 64:
         raise ValueError("Invalid checkpoint receipt count")
 
+    def snapshots():
+        for raw in earlier_checkpoints:
+            yield hashlib.sha256(raw).hexdigest(), parse(raw)
+
+    windows, history = timing_windows(checkpoint, snapshots())
+    unused = set(windows)
     hashes = set()
     for raw in sources:
         file_hash = hashlib.sha256(raw).hexdigest()
         if file_hash not in hashes:
-            merge_timing_rows(receipts, digest, parse(raw))
+            timing = parse(raw)
+            origin = timing.get("checkpointSha256") if isinstance(timing, dict) else None
+            if isinstance(origin, str) and origin in windows:
+                rows, shift = windows[origin]
+                merge_timing_rows(rows, origin, timing, target=receipts, shift=shift)
+                if timing["rows"]:
+                    unused.discard(origin)
+            else:
+                merge_timing_rows(receipts, digest, timing)
             hashes.add(file_hash)
     if not hashes:
         raise ValueError("Missing timing file")
+
+    if unused:
+        raise ValueError("Unused earlier checkpoint")
+
+    if history:
+        # The selected rows reference the current snapshot. Check newly
+        # merged durations against earlier work even across the eviction edge.
+        validated_durations(history, [int(row["id"][6:]) for row in history])
 
     # Score once, only after checking all overlapping claims and full pairs.
     report = replay_grid_orders(checkpoint, paired_costs=True)
@@ -387,11 +453,13 @@ def replay_timing_files(checkpoint_bytes, sources):
         source["timingsSha256"] = next(iter(hashes))
     else:
         source["timingFileSha256s"] = sorted(hashes)
+    if windows:
+        source["earlierCheckpointSha256s"] = sorted(windows)
     report["timing_source"] = source
     return report
 
 
-def merge_timing_rows(receipts, digest, timing):
+def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0):
     """IDs must be unique within a file. Across files, shared values must agree."""
     if not isinstance(timing, dict) or timing.get("model") != "full-check-elapsed-ms-v1":
         raise ValueError("Unsupported timing model")
@@ -425,7 +493,10 @@ def merge_timing_rows(receipts, digest, timing):
                 or len(set(requested)) != len(requested) or not supplied.issubset(requested)):
             raise ValueError(f"Invalid diagnostic fields in timing row {row_number}")
 
-        evidence = receipts[index].get("evidence")
+        if index < shift:
+            raise ValueError(f"Timing row {row_number} refers to an evicted receipt")
+        destination = receipts if target is None else target
+        evidence = destination[index - shift].get("evidence")
         if not isinstance(evidence, dict) or not all(
                 isinstance(evidence.get(check), dict) for check in fields.values()):
             raise ValueError(f"Missing diagnostic in timing row {row_number}")
@@ -1057,10 +1128,10 @@ def persistence_scenarios(slots, outcomes, start):
     return scenarios
 
 
-def replay_grid_orders(checkpoint, *, paired_costs=False):
-    """Group frozen settings by their hypothetical first checks on recorded outcomes."""
-    rows = checkpoint["receipts"]
-    generation = checkpoint["generation"]
+def validate_grid_history(checkpoint, *, paired_costs=False):
+    """Validate the source receipt window independently of timing coverage."""
+    rows = checkpoint.get("receipts")
+    generation = checkpoint.get("generation")
     if (checkpoint.get("schema") != 1 or type(generation) is not int or generation < 0
             or not isinstance(rows, list) or len(rows) != min(64, generation)):
         raise ValueError("Expected a complete retained audit checkpoint")
@@ -1089,6 +1160,13 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
         raise ValueError("Checkpoint cursor differs from retained history")
 
     validate_field_orders(rows, outcomes, generation - len(rows))
+    return rows, slots, recorded_first, outcomes
+
+
+def replay_grid_orders(checkpoint, *, paired_costs=False):
+    """Group frozen settings by their hypothetical first checks on recorded outcomes."""
+    rows, slots, recorded_first, outcomes = validate_grid_history(checkpoint, paired_costs=paired_costs)
+    generation = checkpoint["generation"]
 
     # If earlier generations were evicted, the initial fixture is no longer
     # valid. Start comparing only once every setting has a full known window.
@@ -1276,15 +1354,20 @@ if __name__ == "__main__":
     parser.add_argument("--paired-costs", action="store_true",
                         help="require both full elapsedMs values per scored receipt and compare with v1")
     parser.add_argument("--timings", type=Path, action="append",
-                        help="repeat for complementary full-check-elapsed-ms-v1 files on the same checkpoint")
+                        help="repeat for complementary full-check-elapsed-ms-v1 files")
+    parser.add_argument("--earlier-checkpoint", type=Path, action="append", default=[],
+                        help="allow timings bound to unchanged receipts in this older snapshot")
     args = parser.parse_args()
+    if args.earlier_checkpoint and not args.timings:
+        parser.error("--earlier-checkpoint requires --timings")
     if args.timings and not args.paired_costs:
         parser.error("--timings requires --paired-costs")
     if args.paired_costs and not args.checkpoint:
         parser.error("--paired-costs requires --checkpoint")
     if args.timings:
         report = replay_timing_files(Path(args.checkpoint).read_bytes(),
-                                     (path.read_bytes() for path in args.timings))
+                                     (path.read_bytes() for path in args.timings),
+                                     earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint))
     elif args.checkpoint:
         with open(args.checkpoint, encoding="utf-8") as source:
             # Preserve the original timing precision for range and startup checks.

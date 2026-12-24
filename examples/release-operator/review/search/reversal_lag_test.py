@@ -703,6 +703,100 @@ class ReversalTests(unittest.TestCase):
                 self.assertEqual(report, expected)
             self.assertEqual(snapshot.read_bytes(), raw)
 
+    def test_grid_reuses_only_unchanged_receipts_at_the_same_generation(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_files
+
+        def snapshot(generation, rows):
+            return json.dumps({"schema": 1, "generation": generation, "lastSlot": generation,
+                               "receipts": rows}).encode()
+
+        def file(raw, *claims):
+            return json.dumps({"model": "full-check-elapsed-ms-v1",
+                               "checkpointSha256": hashlib.sha256(raw).hexdigest(),
+                               "rows": claims}).encode()
+
+        # The retained index changes from 33 to 32, but the generation
+        # and the complete original receipt are identical.
+        rows = [probe_row(i) for i in range(1, 66)]
+        expected = replay_grid_orders(json.loads(snapshot(65, rows[1:])), paired_costs=True)
+        del rows[33]["evidence"]["archive"]["elapsedMs"]
+        del rows[33]["evidence"]["boot"]["elapsedMs"]
+        old, current = snapshot(64, rows[:-1]), snapshot(65, rows[1:])
+        claim = {"id": "audit-34", "receiptIndex": 33, "archiveElapsedMs": 1}
+        archive = file(old, claim)
+        boot = file(current, {"id": "audit-34", "receiptIndex": 32, "bootElapsedMs": 1})
+        with self.assertRaisesRegex(ValueError, "Checkpoint digest mismatch"):
+            replay_timing_files(current, [archive, boot])
+        for sources in ([archive, boot], [boot, archive, archive]):
+            report = replay_timing_files(current, sources, earlier_checkpoints=[old, old])
+            provenance = report.pop("timing_source")
+            self.assertEqual(provenance["earlierCheckpointSha256s"], [hashlib.sha256(old).hexdigest()])
+            self.assertEqual(provenance["timingFileSha256s"],
+                             sorted(hashlib.sha256(s).hexdigest() for s in (archive, boot)))
+            self.assertEqual(report, expected)
+
+        # A different, unmeasured row in the overlap still invalidates the join.
+        rows[2]["evidence"]["boot"]["bootMs"] = 0
+        fork = snapshot(64, rows[:-1])
+        for source, files, reason in (
+                (fork, [file(fork, claim), boot], "receipt mismatch"),
+                (old, [file(old, dict(claim, receiptIndex=32)), boot], "Source mismatch"),
+                (old, [file(old, claim, {"id": "audit-1", "archiveElapsedMs": 1}), boot], "evicted"),
+                (old, [archive], "boot elapsedMs"),
+                (old, [archive, boot, file(current, {"id": "audit-34", "archiveElapsedMs": 2})],
+                 "Conflicting archive"),
+                (old, [boot], "Unused earlier"),
+                (old + b" ", [archive, boot], "Checkpoint digest mismatch"),
+                (current, [boot], "earlier generation")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                replay_timing_files(current, files, earlier_checkpoints=[source])
+
+        # Timing the first retained row must account for earlier work.
+        # The evicted receipt completed at 12:00:00.002. A 3 ms archive
+        # and 1 ms boot cannot both finish before 12:00:00.005.
+        rows[0]["verifiedAt"] = "1970-01-01T12:00:00.002Z"
+        rows[1]["verifiedAt"] = "1970-01-01T12:00:00.004Z"
+        del rows[1]["evidence"]["archive"]["elapsedMs"]
+        old, current = snapshot(64, rows[:-1]), snapshot(65, rows[1:])
+        late = file(old, claim, {"id": "audit-2", "archiveElapsedMs": 3})
+        boot = file(current, {"id": "audit-34", "bootElapsedMs": 1})
+        with self.assertRaisesRegex(ValueError, "completion interval at audit-2"):
+            replay_timing_files(current, [late, boot], earlier_checkpoints=[old])
+
+    def test_timing_cli_joins_at_generation_across_slot_gaps(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        rows = [probe_row(i) for i in (5, 9, 21)]
+        del rows[0]["evidence"]["archive"]["elapsedMs"]
+        del rows[0]["evidence"]["boot"]["elapsedMs"]
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--paired-costs"]
+            for count, field in enumerate(("archiveElapsedMs", "bootElapsedMs", None), 1):
+                checkpoint = root / f"snapshot{count}.json"
+                checkpoint.write_text(json.dumps({"schema": 1, "generation": count,
+                    "lastSlot": (5, 9, 21)[count - 1], "receipts": rows[:count]}))
+                if field is None:
+                    command.extend(["--checkpoint", str(checkpoint)])
+                    break
+                table = root / f"timing{count}.json"
+                table.write_text(json.dumps({"model": "full-check-elapsed-ms-v1",
+                    "checkpointSha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+                    "rows": [{"id": "audit-5", field: 7}]}))
+                command.extend(["--earlier-checkpoint", str(checkpoint), "--timings", str(table)])
+            report = json.loads(subprocess.check_output(command))
+            self.assertEqual(report["compared_slots"], [5, 9, 21])
+            self.assertEqual(report["paired_costs"]["recorded"], {"elapsed_ms": 18, "v1_ms": 87})
+            self.assertEqual(len(report["timing_source"]["earlierCheckpointSha256s"]), 2)
+
     def test_timing_file_rejects_ambiguous_or_incomplete_pairs(self):
         import hashlib
         import json
