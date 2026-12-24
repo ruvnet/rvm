@@ -587,6 +587,56 @@ class ReversalTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, b"")
 
+    def test_partial_history_bounds_require_feasible_timings(self):
+        from reversal_lag import replay_grid_orders
+
+        evidence = {"order": ["archive", "boot"], "archive": {"ok": False},
+                    "boot": {"ok": True, "bootMs": 2316}}
+        row = {"id": "audit-1", "mode": "audit", "actualMoneyMovedCents": 0,
+               "verifiedAt": "1970-01-01T06:00:00.010Z", "evidence": evidence}
+        checkpoint = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+        # Startup alone cannot fit. Neither full duration is available.
+        with self.assertRaisesRegex(ValueError, "completion.*audit-1"):
+            replay_grid_orders(checkpoint)
+        row["verifiedAt"] = "1970-01-01T06:00:02.315Z"
+        report = replay_grid_orders(checkpoint)
+        self.assertNotIn("paired_costs", report)
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
+            replay_grid_orders(checkpoint, paired_costs=True)
+        # The known archive and review work share the remaining 0.5 ms.
+        evidence["archive"]["elapsedMs"] = 0.25
+        evidence["review"] = {"version": 1, "steps": [{"latencyMs": 0.25}]}
+        with self.assertRaisesRegex(ValueError, "completion.*audit-1"):
+            replay_grid_orders(checkpoint)
+        evidence["review"]["steps"][0]["latencyMs"] = 0.125
+        self.assertEqual(replay_grid_orders(checkpoint), report)
+        evidence["archive"]["elapsedMs"] = False
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
+            replay_grid_orders(checkpoint)
+
+    def test_partial_cli_preserves_fractional_completion_boundary(self):
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--checkpoint", str(path)]
+            row = {"id": "audit-1", "mode": "audit", "verifiedAt": "1970-01-01T06:00:00.009Z",
+                   "evidence": {"order": ["archive", "boot"], "archive": {"ok": False, "elapsedMs": 0.5},
+                                "boot": {"ok": True, "bootMs": 10}}}
+            data = json.dumps({"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]})
+            path.write_text(data.replace("0.5", "0.499999999999999999"))
+            self.assertNotIn("paired_costs", json.loads(subprocess.check_output(command)))
+            path.write_text(data)
+            result = subprocess.run(command, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"completion interval at audit-1", result.stderr)
+            self.assertEqual(result.stdout, b"")
+
     def test_paired_timeline_reserves_both_probes_and_review_after_failure(self):
         from decimal import Decimal
         from reversal_lag import replay_grid_orders

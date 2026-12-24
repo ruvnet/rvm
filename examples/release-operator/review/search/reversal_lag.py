@@ -360,12 +360,14 @@ def guest_startup_lower_ms(boot):
     return lower
 
 
-def paired_durations(rows, slots, start):
+def validated_durations(rows, slots, *, require_pairs_from=None):
     """Validate sequential work against the recorded UTC completion intervals.
 
     Scoring stops at the first failure, but the operator always runs both
     checks. A completion recorded as t ms is in [t, t + 1). Carry the earliest
     possible finish forward, including through rows without timestamps.
+    Partial replay and unscored warmup may lack full durations. Reserve
+    known work but never return a startup floor as a measured duration.
     """
     earliest = 0
     durations = {}
@@ -388,8 +390,7 @@ def paired_durations(rows, slots, start):
 
         startup = guest_startup_lower_ms(evidence["boot"])
         for check in ("archive", "boot"):
-            # Warmup is unscored. Its known work still limits later audits.
-            if index < start and "elapsedMs" not in evidence[check]:
+            if (require_pairs_from is None or index < require_pairs_from) and "elapsedMs" not in evidence[check]:
                 if check == "boot" and startup:
                     earliest += Fraction(startup)
                 continue
@@ -438,7 +439,7 @@ def compare_paired_costs(rows, slots, groups, traces, *, start=0):
     """Replay fixed receipt durations. Deltas are candidate minus recorded order."""
     if not slots[start:]:
         raise ValueError("Paired replay requires scored receipts")
-    durations = paired_durations(rows, slots, start)
+    durations = validated_durations(rows, slots, require_pairs_from=start)
     rows, slots = rows[start:], slots[start:]
     v1 = {"archive": 24, "boot": 5}
     recorded_archive = set()
@@ -734,6 +735,10 @@ def replay_grid_orders(checkpoint, *, paired_costs=False):
     if checkpoint["lastSlot"] != (slots[-1] if slots else -1):
         raise ValueError("Checkpoint cursor differs from retained history")
 
+    if not paired_costs:
+        # The bounds below depend on partial timings even without a score.
+        validated_durations(rows, slots)
+
     # If earlier generations were evicted, the initial fixture is no longer
     # valid. Start comparing only once every setting has a full known window.
     start = max(WIDTHS) if generation > len(rows) else 0
@@ -907,7 +912,7 @@ if __name__ == "__main__":
         with open(args.checkpoint, encoding="utf-8") as source:
             # Preserve the original timing precision for range and startup checks.
             checkpoint = json.load(source, object_pairs_hook=unique_checkpoint_members,
-                                   parse_float=Decimal if args.paired_costs else float)
+                                   parse_float=Decimal)
         report = replay_grid_orders(checkpoint, paired_costs=args.paired_costs)
     else:
         report = [limits(w, p) for p in PRIORS for w in WIDTHS]
