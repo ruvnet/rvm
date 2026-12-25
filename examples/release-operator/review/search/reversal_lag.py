@@ -350,6 +350,15 @@ def unique_checkpoint_members(pairs):
     return result
 
 
+def parse_replay_json(raw):
+    """Use the same strict JSON and decimal precision for every replay input."""
+    def reject_constant(_):
+        raise ValueError("Nonfinite JSON number")
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_checkpoint_members,
+                      parse_float=Decimal, parse_constant=reject_constant)
+
+
 def replay_timing_file(checkpoint_bytes, timing_bytes):
     """Replay one companion file, preserving the original single file API."""
     return replay_timing_files(checkpoint_bytes, (timing_bytes,))
@@ -417,22 +426,15 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
     """
-    def reject_constant(_):
-        raise ValueError("Nonfinite JSON number")
-
-    def parse(raw):
-        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_checkpoint_members,
-                          parse_float=Decimal, parse_constant=reject_constant)
-
     digest = hashlib.sha256(checkpoint_bytes).hexdigest()
-    checkpoint = parse(checkpoint_bytes)
+    checkpoint = parse_replay_json(checkpoint_bytes)
     receipts = checkpoint.get("receipts") if isinstance(checkpoint, dict) else None
     if not isinstance(receipts, list) or not 1 <= len(receipts) <= 64:
         raise ValueError("Invalid checkpoint receipt count")
 
     def snapshots():
         for raw in earlier_checkpoints:
-            yield hashlib.sha256(raw).hexdigest(), parse(raw)
+            yield hashlib.sha256(raw).hexdigest(), parse_replay_json(raw)
 
     windows, history = timing_windows(checkpoint, snapshots())
     prefix = history[:-len(receipts)] if recover_warmup else []
@@ -445,7 +447,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     for raw in sources:
         file_hash = hashlib.sha256(raw).hexdigest()
         if file_hash not in hashes:
-            timing = parse(raw)
+            timing = parse_replay_json(raw)
             origin = timing.get("checkpointSha256") if isinstance(timing, dict) else None
             if isinstance(origin, str) and origin in windows:
                 rows, shift = windows[origin]
@@ -1418,7 +1420,13 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
     """Validate the source receipt window independently of timing coverage."""
     rows = checkpoint.get("receipts")
     generation = checkpoint.get("generation")
-    if (checkpoint.get("schema") != 1 or type(generation) is not int or generation < 0
+    # Preserve the operator's safe integer range and distinguish booleans
+    # from 0 and 1. Legacy offline fixtures may omit the pause flag.
+    cursor = checkpoint.get("lastSlot")
+    if (type(checkpoint.get("schema")) is not int or checkpoint["schema"] != 1
+            or type(generation) is not int or not 0 <= generation < 2**53
+            or type(cursor) is not int or not -1 <= cursor < 2**53
+            or ("paused" in checkpoint and type(checkpoint["paused"]) is not bool)
             or not isinstance(rows, list) or len(rows) != min(64, generation)):
         raise ValueError("Expected a complete retained audit checkpoint")
     slots = []
@@ -1442,7 +1450,7 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
             raise ValueError("Expected paired diagnostic outcomes")
         validate_history_row(row, slot, pair, paired_costs=paired_costs)
         outcomes.append(pair)
-    if checkpoint["lastSlot"] != (slots[-1] if slots else -1):
+    if cursor != (slots[-1] if slots else -1):
         raise ValueError("Checkpoint cursor differs from retained history")
 
     # Each evicted receipt needs a distinct nonnegative slot before
@@ -1883,10 +1891,7 @@ if __name__ == "__main__":
                                      earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint),
                                      recover_warmup=args.recover_warmup, failure_pairs=args.failure_pairs)
     elif args.checkpoint:
-        with open(args.checkpoint, encoding="utf-8") as source:
-            # Preserve the original timing precision for range and startup checks.
-            checkpoint = json.load(source, object_pairs_hook=unique_checkpoint_members,
-                                   parse_float=Decimal)
+        checkpoint = parse_replay_json(Path(args.checkpoint).read_bytes())
         report = replay_grid_orders(checkpoint, paired_costs=args.paired_costs, failure_pairs=args.failure_pairs)
     else:
         report = [limits(w, p) for p in PRIORS for w in WIDTHS]

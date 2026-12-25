@@ -1197,6 +1197,53 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(report["paired_costs"]["recorded"], {"elapsed_ms": 18, "v1_ms": 87})
             self.assertEqual(len(report["timing_source"]["earlierCheckpointSha256s"]), 2)
 
+    def test_paired_replay_rejects_ambiguous_checkpoint_metadata(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_file
+
+        def companion(state):
+            raw = json.dumps(state).encode()
+            timing = {"model": "full-check-elapsed-ms-v1",
+                      "checkpointSha256": hashlib.sha256(raw).hexdigest(),
+                      "rows": [{"id": state["receipts"][0]["id"], "bootElapsedMs": 1}]}
+            return replay_timing_file(raw, json.dumps(timing).encode())
+
+        def single(slot):
+            return {"schema": 1, "paused": False, "generation": 1,
+                    "lastSlot": slot, "receipts": [probe_row(slot)]}
+
+        # Python compares True == 1 and False == 0. Neither boolean is a
+        # schema number or a slot, even when the companion digest matches.
+        for state in (dict(single(1), schema=True), dict(single(1), lastSlot=True),
+                      dict(single(0), lastSlot=False), dict(single(1), paused=0),
+                      dict(single(1), paused="false"), single(2**53)):
+            for replay in (lambda s: replay_grid_orders(s, paired_costs=True), companion):
+                with self.subTest(state=state, replay=replay), self.assertRaises(ValueError):
+                    replay(state)
+        for slot in (0, 1, 2**53 - 1):
+            state = single(slot)
+            self.assertEqual(companion(state)["paired_costs"]["cases"], 1)
+            self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 1)
+
+    def test_embedded_replay_rejects_nonfinite_json_before_scoring(self):
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        state = {"schema": 1, "generation": 1, "lastSlot": 1, "paused": False,
+                 "receipts": [probe_row(1)], "extra": float("nan")}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            path.write_text(json.dumps(state))
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                                     "--checkpoint", str(path), "--paired-costs"], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"Nonfinite JSON number", result.stderr)
+            self.assertEqual(result.stdout, b"")
+
     def test_timing_file_rejects_ambiguous_or_incomplete_pairs(self):
         import hashlib
         import json
