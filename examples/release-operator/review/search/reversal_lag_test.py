@@ -28,6 +28,7 @@ def field_order(row, first, status, candidate=2):
     review = {"version": 1, "policyDigest": REVIEW_POLICY_V1,
               "planHash": hashlib.sha256(plan).hexdigest(),
               "steps": [{"step": step, "agent": agent, "runId": row["id"],
+                         "model": "deterministic", "costUsd": 0,
                          "verdict": "pass", "latencyMs": 0} for step, agent in steps]}
     delivery = {"status": status, "candidate": candidate, "digest": "a"*64}
     row["evidence"].update(order=order, review=review, delivery=delivery)
@@ -1888,6 +1889,51 @@ class ReversalTests(unittest.TestCase):
                         replay_grid_orders(state, paired_costs=True)
             rows[i] = probe_row(i)
 
+    def test_paired_replay_requires_consistent_charter_and_review_costs(self):
+        import hashlib
+        import json
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders, replay_timing_file
+
+        row = probe_row(1)
+        field_order(row, "boot", "canary", 0)
+        row["purposeSha256"] = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec"
+        checkpoint = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+        replay_grid_orders(checkpoint, paired_costs=True)
+        for step in row["evidence"]["review"]["steps"]:
+            for key, bad in (("model", "other"), ("costUsd", False), ("costUsd", 0.01),
+                             ("costUsd", Decimal("1e-500")), ("costUsd", None), ("model", None)):
+                original = step.pop(key)
+                if bad is not None:
+                    step[key] = bad
+                with self.subTest(step=step["step"], key=key, bad=bad), self.assertRaisesRegex(
+                        ValueError, "audit-1"):
+                    replay_grid_orders(checkpoint, paired_costs=True)
+                step[key] = original
+
+        # A correctly bound timing file cannot repair a foreign charter.
+        del row["evidence"]["boot"]["elapsedMs"]
+
+        def paired():
+            raw = json.dumps(checkpoint).encode()
+            timing = {"model": "full-check-elapsed-ms-v1",
+                      "checkpointSha256": hashlib.sha256(raw).hexdigest(),
+                      "rows": [{"id": "audit-1", "bootElapsedMs": 5}]}
+            return replay_timing_file(raw, json.dumps(timing).encode())
+
+        paired()
+        row["purposeSha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "audit-1"):
+            paired()
+        del row["purposeSha256"], row["evidence"]["review"], row["evidence"]["delivery"]
+        self.assertEqual(paired()["paired_costs"]["cases"], 1)
+
+        # Stripping the envelope cannot turn a billed step into a timing fixture.
+        del row["provider"], row["version"]
+        row["evidence"]["review"] = {"version": 1, "steps": [{"latencyMs": 0, "costUsd": 1}]}
+        with self.assertRaisesRegex(ValueError, "audit-1"):
+            paired()
+
     def test_reviewed_order_cannot_turn_a_tie_into_a_false_saving(self):
         from reversal_lag import replay_grid_orders
 
@@ -1895,6 +1941,7 @@ class ReversalTests(unittest.TestCase):
         # only the recorded order would inflate the comparator to 100 ms.
         order = ["boot", "archive"]
         steps = [{"runId": "audit-1", "step": name, "agent": agent,
+                  "model": "deterministic", "costUsd": 0,
                   "verdict": "pass", "latencyMs": 0}
                  for name, agent in (("boot", "rGi"), ("archive", "rGi"),
                                      ("admit-reorder", "autogenous-wasm"))]

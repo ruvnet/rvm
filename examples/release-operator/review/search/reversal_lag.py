@@ -23,6 +23,8 @@ V1_MS = {"archive": 24, "boot": 5}
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
 REVIEW_POLICY_V1 = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5"
+# SHA256 of PURPOSE.md at the ADR 162 operator pin.
+AUDIT_PURPOSE_V1 = "45d7822c8b37f08ee4bce080347bef2a58321980a28385f51d5616f8217d9cec"
 
 
 def shared_burst_cost(width, prior, length):
@@ -1079,7 +1081,8 @@ def validate_reviewed_order(row):
     for step, (name, agent) in zip(steps, expected, strict=True):
         if (not isinstance(step, dict) or step.get("runId") != row["id"]
                 or step.get("step") != name or step.get("agent") != agent
-                or step.get("verdict") != "pass"):
+                or step.get("verdict") != "pass" or step.get("model") != "deterministic"
+                or type(step.get("costUsd")) not in (int, float, Decimal) or step["costUsd"] != 0):
             raise ValueError(f"Invalid review for {name} at {row['id']}")
 
 
@@ -1112,6 +1115,10 @@ def validate_history_row(row, slot, pair, *, paired_costs):
         raise ValueError(f"Unsupported receipt version at audit-{slot}")
     if "provider" in row and row["provider"] != "internal":
         raise ValueError(f"Unexpected audit provider at audit-{slot}")
+    # Legacy receipts can predate the charter. Check every explicit
+    # claim, including unscored context used by subsequent decisions.
+    if "purposeSha256" in row and row["purposeSha256"] != AUDIT_PURPOSE_V1:
+        raise ValueError(f"Unexpected audit charter at audit-{slot}")
     internal = "version" in row and "provider" in row
     # Minimal outcome fixtures carry no probe details. Stripping the receipt
     # envelope must not hide an explicit error or contradictory release data.
@@ -1123,7 +1130,10 @@ def validate_history_row(row, slot, pair, *, paired_costs):
     # without a receipt envelope do not claim a reviewed plan.
     review = evidence.get("review")
     has_plan = isinstance(review, dict) and ("planHash" in review or "policyDigest" in review)
-    if "delivery" in evidence or has_plan or (internal and "review" in evidence):
+    steps = review.get("steps") if isinstance(review, dict) else None
+    claims_reviewer = isinstance(steps, list) and any(
+        isinstance(step, dict) and ("model" in step or "costUsd" in step) for step in steps)
+    if "delivery" in evidence or has_plan or claims_reviewer or (internal and "review" in evidence):
         validate_reviewed_order(row)
     # Minimal outcome fixtures can omit the summary. The pinned probe
     # records an actual boolean, so 0 and 1 must not compare as verdicts.
