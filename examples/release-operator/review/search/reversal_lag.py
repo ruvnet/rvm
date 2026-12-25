@@ -785,6 +785,16 @@ def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, 
     return bounds, target, gap, avoided
 
 
+def consecutive_runs(slots):
+    """Group increasing UTC slots without bridging a pass or a missing audit."""
+    runs = []
+    for slot in slots:
+        if not runs or slot != runs[-1][-1] + 1:
+            runs.append([])
+        runs[-1].append(slot)
+    return runs
+
+
 def compare_paired_costs(rows, slots, groups, traces, *, start=0):
     durations = validated_durations(rows, slots, require_pairs_from=start)
     return _compare_paired_costs(rows, slots, groups, traces, durations, start)
@@ -920,12 +930,8 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
 
     # Adjacent joint failures may share one cause. Use only scored
     # observations and never join bursts across an unobserved slot.
-    bursts = []
-    for slot in slots:
-        if not any(by_slot[slot]["evidence"][name]["ok"] for name in v1):
-            if not bursts or slot != bursts[-1][-1] + 1:
-                bursts.append([])
-            bursts[-1].append(slot)
+    bursts = consecutive_runs(slot for slot in slots
+                              if not any(by_slot[slot]["evidence"][name]["ok"] for name in v1))
     logged_bursts = [(burst, terms(recorded_archive, burst)) for burst in bursts]
 
     def joint_burst_omissions(archive_first, measured, modeled):
@@ -1330,6 +1336,31 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
     recorded = None
     if compared and failed == known_failures:
         recorded = recorded_delay_floor(compared, recorded_archive, outcomes_by_slot, durations, startup_bounds)
+    # A single incident can span both joint and exclusive failures.
+    # Omit each contiguous run from scores only. Its outcomes still inform
+    # later decisions and its work still constrains completion deadlines.
+    omissions = []
+    for run in consecutive_runs(sorted(failed)):
+        remaining = compared.difference(run)
+        floor_pair = None
+        if remaining and (remaining & failed) <= known_failures:
+            floor_pair = recorded_delay_floor(remaining, recorded_archive, outcomes_by_slot,
+                                               durations, startup_bounds)
+        omissions.append((run, len(remaining), floor_pair))
+
+    def failure_run_omissions(reordered, candidate_archive):
+        results = []
+        for run, count, floor_pair in omissions:
+            bounds = target = None
+            if floor_pair is not None:
+                bounds, target = fixed_duration_bounds(
+                    reordered.difference(run), candidate_archive, outcomes_by_slot,
+                    durations, startup_bounds, timeline, floor_pair)
+            results.append({"first_slot": run[0], "last_slot": run[-1],
+                            "remaining_cases": count, "failure_delta_bounds": bounds,
+                            "target_25pct": target})
+        return results
+
     ranked_groups = []
     exact_gaps = {}
     avoided_floors = {}
@@ -1361,6 +1392,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                 reordered, set(key), outcomes_by_slot, durations, startup_bounds, timeline, recorded)
         ranked_groups.append({"archive_failure_boot_exposure": exposure,
                               "failure_delta_bounds": bounds,
+                              "failure_run_omissions": failure_run_omissions(reordered, set(key)),
                               "target_25pct": target,
                               "exclusive_failure_reversals": exclusive_failure_runs(
                                   archive_only, boot_only, wins, outcomes_by_slot, checkpoint["lastSlot"], after_joint=False),

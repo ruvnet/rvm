@@ -1847,6 +1847,71 @@ class ReversalTests(unittest.TestCase):
                     if all(mask):
                         self.assertEqual((bound["lower_us"], bound["upper_us"]), (delta, delta))
 
+    def test_failure_run_omissions_bound_partial_timings_and_split_at_gaps(self):
+        from reversal_lag import replay_grid_orders
+
+        def replay(rows):
+            state = {"schema": 1, "generation": len(rows), "receipts": rows,
+                     "lastSlot": int(rows[-1]["id"][6:])}
+            groups = replay_grid_orders(state)["failure_order_groups"]
+            return next(g for g in groups if "cost2p8" in g["settings"])
+
+        # Only the passing check is timed on each exclusive failure.
+        # Boot first saves 10 ms twice, then costs 6 ms after a pass.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "order": ["archive", "boot"],
+            "archive": {"ok": True, "elapsedMs": 10} if i < 2 else {"ok": i == 2},
+            "boot": {"ok": True, "elapsedMs": 6} if i == 3 else {"ok": i == 2}}}
+            for i in range(4)]
+        group = replay(rows)
+        self.assertEqual(group["failure_delta_bounds"]["upper_us"], -14000)
+        first, last = group["failure_run_omissions"]
+        self.assertEqual((first["first_slot"], first["last_slot"], first["remaining_cases"]), (0, 1, 2))
+        self.assertEqual(first["failure_delta_bounds"],
+                         {"lower_us": 6000, "upper_us": 6000, "v1_delta_ms": 5})
+        self.assertTrue(first["target_25pct"]["ruled_out"])
+        self.assertEqual(last["failure_delta_bounds"]["lower_us"], -20000)
+
+        # Removing the only run leaves no comparison. An unknown order
+        # blocks only those comparisons that still include that failure.
+        empty, = replay(rows[:2])["failure_run_omissions"]
+        self.assertEqual(empty["remaining_cases"], 0)
+        self.assertIsNone(empty["failure_delta_bounds"])
+        self.assertIsNone(empty["target_25pct"])
+        del rows[0]["evidence"]["order"]
+        missing, retained = replay(rows)["failure_run_omissions"]
+        self.assertEqual(missing, first)
+        self.assertIsNone(retained["failure_delta_bounds"])
+        self.assertIsNone(retained["target_25pct"])
+        rows[0]["evidence"]["order"] = ["archive", "boot"]
+        for i in (1, 2, 3):
+            rows[i]["id"] = f"audit-{i + 1}"
+        split = replay(rows)["failure_run_omissions"]
+        self.assertEqual([(o["first_slot"], o["failure_delta_bounds"]["upper_us"]) for o in split],
+                         [(0, -4000), (2, -4000), (4, -20000)])
+
+    def test_omitted_mixed_failure_run_still_constrains_prior_boot(self):
+        from reversal_lag import replay_grid_orders
+
+        pairs = [(True, True), (False, True), (True, True), (False, False), (True, False)]
+        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+            "order": ["archive", "boot"],
+            "archive": {"ok": archive, "elapsedMs": 2},
+            "boot": {"ok": boot, "elapsedMs": 1}}}
+            for i, (archive, boot) in enumerate(pairs)]
+        del rows[1]["evidence"]["boot"]["elapsedMs"]
+        rows[0]["verifiedAt"] = "1970-01-02T00:00:00.000Z"
+        rows[4]["verifiedAt"] = "1970-01-02T00:00:00.017Z"
+        state = {"schema": 1, "generation": 5, "lastSlot": 4, "receipts": rows}
+        groups = replay_grid_orders(state)["failure_order_groups"]
+        group = next(g for g in groups if "cost2p8" in g["settings"])
+        _, mixed = group["failure_run_omissions"]
+        self.assertEqual((mixed["first_slot"], mixed["last_slot"]), (3, 4))
+        # Four audits share under 18 ms. All four archives and three
+        # known boots consume 11 ms, even with the last two scores omitted.
+        self.assertEqual(mixed["failure_delta_bounds"],
+                         {"lower_us": 0, "upper_us": 7000, "v1_delta_ms": 5})
+
     def test_target_gap_accounts_for_avoided_time_in_recorded_total(self):
         from decimal import Decimal
         from reversal_lag import replay_grid_orders
