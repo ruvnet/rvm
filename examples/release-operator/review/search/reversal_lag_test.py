@@ -458,6 +458,52 @@ class ReversalTests(unittest.TestCase):
                 distinct += 1
         self.assertEqual((equivalent, distinct), (45, 145))
 
+    def test_order_disagreement_uses_the_retained_suffix_without_scoring_it_again(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [probe_row(i) for i in range(1, 33)]
+        rows[-9]["evidence"].update(passed=False, archive={
+            "ok": False, "error": "Archive verification failed", "elapsedMs": 1})
+        state = {"schema": 1, "generation": 32, "lastSlot": 32, "receipts": rows}
+        report = replay_grid_orders(state, paired_costs=True)
+        lags = report["earliest_order_disagreement"]
+        # The old archive failure is still inside 16, but outside 8.
+        self.assertEqual(lags["cost2p1"]["cost16p1"], 3)
+        self.assertEqual(lags["cost2p1"]["cost8p1"], 4)
+        self.assertIsNone(lags["cost2p1"]["cost2p2"])
+        self.assertEqual(report["paired_costs"]["cases"], 32)
+        self.assertEqual(report["failed_slots"], [24])
+        self.assertEqual(len(rows), 32)
+
+    def test_disagreement_requires_one_common_continuation(self):
+        from reversal_lag import earliest_order_disagreement, grid_archive_first
+
+        settings = list(product(WIDTHS, PRIORS))
+        outcomes = list(product((True, False), repeat=2))
+        for history in ([], [(True, True)] * 32, [(False, False)] * 32,
+                        outcomes * 5, [(False, True)] * 16 + [(True, True)] * 13):
+            lags = earliest_order_disagreement(history)
+            # Brute force every continuation up to four observations,
+            # including failures shared by both checks and fixture padding.
+            expected = {}
+            for length in range(5):
+                for suffix in product(outcomes, repeat=length):
+                    combined = history + list(suffix)
+                    orders = {f"cost{w}p{p}": grid_archive_first(combined[-w:], w, p)
+                              for w, p in settings}
+                    for left, right in combinations(orders, 2):
+                        if orders[left] != orders[right]:
+                            expected.setdefault((left, right), length)
+            actual = {(a, b): n for a, peers in lags.items() for b, n in peers.items()}
+            self.assertEqual(len(actual), 190)
+            self.assertEqual(sum(n is None for n in actual.values()), 45)
+            self.assertEqual({k: n for k, n in actual.items() if n is not None and n <= 4},
+                             expected)
+        # Identical thresholds after a clear window. Neither rule can
+        # disagree until the shorter window loses a new failure.
+        clear = earliest_order_disagreement([(True, True)] * 32)
+        self.assertEqual(clear["cost16p1"]["cost32p1"], 17)
+
     def test_paired_grid_replay_can_reverse_the_v1_preference(self):
         from reversal_lag import replay_grid_orders
         # Both checks fail. v1 favors boot by 19 ms, while the measured

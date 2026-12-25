@@ -10,9 +10,11 @@ import argparse
 import hashlib
 import json
 import re
+from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 from itertools import accumulate, combinations
 from math import ceil, comb, floor, gcd
 from pathlib import Path
@@ -1453,6 +1455,58 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
     return rows, slots, recorded_first, outcomes
 
 
+@lru_cache(maxsize=max(WIDTHS) + 1)
+def _possible_margins(count):
+    # Joint failures are legal, so both counts can independently reach count.
+    return tuple(sorted({5 * archive - 24 * boot
+                         for archive in range(count + 1) for boot in range(count + 1)}))
+
+
+def earliest_order_disagreement(outcomes):
+    """Fewest additional paired observations before two grid orders can differ.
+
+    Zero refers to the next decision. None means no common continuation can
+    separate the pair. Each minimum is a possibility, not a prediction or a
+    scored failure. After the longer window fills, all histories are reachable.
+    """
+    def threshold(width, prior, lag):
+        # Hold the surviving history and the v1 initial fixture fixed.
+        # Archive comes first when the new margin reaches this threshold.
+        remaining = max(0, width - lag)
+        known = outcomes[-remaining:] if remaining else []
+        archive = min(23, remaining - len(known)) + sum(not a for a, _ in known)
+        boot = sum(not b for _, b in known)
+        return 19 * prior - 5 * archive + 24 * boot
+
+    rules = [(w, p) for w in WIDTHS for p in PRIORS]
+    thresholds = {(w, p): [threshold(w, p, lag) for lag in range(w + 1)]
+                  for w, p in rules}
+
+    def first_difference(short, long):
+        for lag in range(long[0] + 1):
+            shared = min(lag, short[0])
+            extra = lag - shared
+            margins = _possible_margins(shared)
+            left = thresholds[short][shared]
+            right = thresholds[long][lag]
+            # Both rules see one common suffix. Only the longer rule sees
+            # the extra prefix. Boot failures there minimize its margin,
+            # archive failures maximize it. Equality selects archive.
+            split = bisect_left(margins, left)
+            if split < len(margins) and margins[split] < right + 24 * extra:
+                return lag
+            if split and margins[split - 1] >= right - 5 * extra:
+                return lag
+        return None
+
+    result = {}
+    for short, long in combinations(rules, 2):
+        left = f"cost{short[0]}p{short[1]}"
+        right = f"cost{long[0]}p{long[1]}"
+        result.setdefault(left, {})[right] = first_difference(short, long)
+    return result
+
+
 def failure_contrast_rank(contrasts):
     """Dimension of signed order differences, independent of measured values.
 
@@ -1754,6 +1808,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                        "recorded_order_matches": len(known) - len(different),
                        "recorded_order_mismatches": len(different)})
     report = {
+        "earliest_order_disagreement": earliest_order_disagreement(outcomes),
         "persistence_scenarios": persistence_scenarios(slots, outcomes, start),
         "recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
         "recorded_after_joint_failure": recorded_runs(after_joint=True),
