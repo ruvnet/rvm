@@ -1310,21 +1310,49 @@ class ReversalTests(unittest.TestCase):
         rows[2]["verifiedAt"] = "1970-01-01T12:00:00.001Z"
         self.assertEqual(replay(rows)["paired_costs"]["cases"], 3)
 
+    def test_eviction_requires_distinct_slots_before_the_retained_window(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_file
+
+        # A late gap cannot supply a missing predecessor before slot zero.
+        rows = [probe_row(i) for i in range(63)] + [probe_row(100)]
+        del rows[0]["evidence"]["archive"]["elapsedMs"]
+        state = {"schema": 1, "generation": 64, "lastSlot": 100, "receipts": rows}
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
+            replay_grid_orders(state, paired_costs=True)
+        # A fictitious eviction would turn the incomplete pair into warmup.
+        state["generation"] = 65
+        raw = json.dumps(state).encode()
+        timing = json.dumps({"model": "full-check-elapsed-ms-v1",
+                             "checkpointSha256": hashlib.sha256(raw).hexdigest(),
+                             "rows": []}).encode()
+        with self.assertRaisesRegex(ValueError, "evicted"):
+            replay_timing_file(raw, timing)
+        # Slot zero is available for one real predecessor, but never two.
+        for i, row in enumerate(rows[:-1], 1):
+            row["id"] = f"audit-{i}"
+        report = replay_grid_orders(state, paired_costs=True)
+        self.assertEqual(report["paired_costs"]["cases"], 32)
+        state["generation"] = 66
+        with self.assertRaisesRegex(ValueError, "evicted"):
+            replay_grid_orders(state, paired_costs=True)
+
     def test_last_warmup_completion_constrains_first_scored_pair(self):
         from reversal_lag import replay_grid_orders
 
-        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+        rows = [{"id": f"audit-{i + 1}", "mode": "audit", "actualMoneyMovedCents": 0,
                  "evidence": {"order": ["archive", "boot"], "archive": {"ok": True},
                               "boot": {"ok": True}}} for i in range(64)]
         for row in rows[32:]:
             for name in ("archive", "boot"):
                 row["evidence"][name]["elapsedMs"] = 1
-        checkpoint = {"schema": 1, "generation": 65, "lastSlot": 63, "receipts": rows}
-        rows[31]["verifiedAt"] = "1970-01-09T00:00:00.010Z"
-        rows[32]["verifiedAt"] = "1970-01-09T00:00:00.011Z"
+        checkpoint = {"schema": 1, "generation": 65, "lastSlot": 64, "receipts": rows}
+        rows[31]["verifiedAt"] = "1970-01-09T06:00:00.010Z"
+        rows[32]["verifiedAt"] = "1970-01-09T06:00:00.011Z"
         with self.assertRaisesRegex(ValueError, "completion"):
             replay_grid_orders(checkpoint, paired_costs=True)
-        rows[32]["verifiedAt"] = "1970-01-09T00:00:00.012Z"
+        rows[32]["verifiedAt"] = "1970-01-09T06:00:00.012Z"
         costs = replay_grid_orders(checkpoint, paired_costs=True)["paired_costs"]
         self.assertEqual(costs["cases"], 32)
         self.assertEqual(costs["recorded"], {"elapsed_ms": 64, "v1_ms": 32 * 29})
@@ -1890,8 +1918,8 @@ class ReversalTests(unittest.TestCase):
         from reversal_lag import replay_grid_orders
 
         baseline = "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"
-        rows = [probe_row(i) for i in range(64)]
-        state = {"schema": 1, "generation": 65, "lastSlot": 63, "receipts": rows}
+        rows = [probe_row(i + 1) for i in range(64)]
+        state = {"schema": 1, "generation": 65, "lastSlot": 64, "receipts": rows}
         for i in (31, 32):  # Last warmup and first scored audit.
             field_order(rows[i], "boot", "canary", 0)
             evidence = rows[i]["evidence"]
@@ -1906,10 +1934,10 @@ class ReversalTests(unittest.TestCase):
                              {"status": "rollback", "digest": "a" * 64, "candidate": 0},
                              {"status": "canary", "candidate": 0, "digest": baseline}):
                 evidence["delivery"] = delivery
-                with self.subTest(slot=i, delivery=delivery):
-                    with self.assertRaisesRegex(ValueError, f"audit-{i}"):
+                with self.subTest(slot=i + 1, delivery=delivery):
+                    with self.assertRaisesRegex(ValueError, f"audit-{i + 1}"):
                         replay_grid_orders(state, paired_costs=True)
-            rows[i] = probe_row(i)
+            rows[i] = probe_row(i + 1)
 
     def test_review_latency_matches_js_number_format_without_rounding_input(self):
         from decimal import Decimal
@@ -2199,22 +2227,22 @@ class ReversalTests(unittest.TestCase):
 
     def test_recorded_order_agreement_excludes_unknown_and_warmup(self):
         from reversal_lag import replay_grid_orders
-        rows = [{"id": f"audit-{i}", "mode": "audit",
+        rows = [{"id": f"audit-{i + 1}", "mode": "audit",
                  "evidence": {"archive": {"ok": True}, "boot": {"ok": True}}}
                 for i in range(64)]
         for i, row in enumerate(rows):
             if i % 3:
                 row["evidence"]["order"] = (["archive", "boot"] if i % 2
                                             else ["boot", "archive"])
-        checkpoint = {"schema": 1, "generation": 65, "lastSlot": 63, "receipts": rows}
+        checkpoint = {"schema": 1, "generation": 65, "lastSlot": 64, "receipts": rows}
         report = replay_grid_orders(checkpoint)
-        unknown = [i for i in range(32, 64) if i % 3 == 0]
+        unknown = [i + 1 for i in range(32, 64) if i % 3 == 0]
         self.assertEqual(report["unknown_order_slots"], unknown)
         for group in report["groups"]:
             expected = []
             for i in range(32, 64):
-                if i not in unknown:
-                    first = "archive" if i in group["archive_first_slots"] else "boot"
+                if i + 1 not in unknown:
+                    first = "archive" if i + 1 in group["archive_first_slots"] else "boot"
                     expected.append(first == rows[i]["evidence"]["order"][0])
             self.assertEqual(group["recorded_order_matches"], expected.count(True))
             self.assertEqual(group["recorded_order_mismatches"], expected.count(False))
@@ -2386,10 +2414,10 @@ class ReversalTests(unittest.TestCase):
     def test_target_gap_excludes_warmup_and_counts_passes_without_order(self):
         from reversal_lag import replay_grid_orders
 
-        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+        rows = [{"id": f"audit-{i + 1}", "mode": "audit", "evidence": {
             "archive": {"ok": True, "elapsedMs": 100 if i < 32 else 1},
             "boot": {"ok": True, "bootMs": 2}}} for i in range(64)]
-        state = {"schema": 1, "generation": 65, "lastSlot": 63, "receipts": rows}
+        state = {"schema": 1, "generation": 65, "lastSlot": 64, "receipts": rows}
         group, = replay_grid_orders(state)["failure_order_groups"]
         # Each scored pass costs at least 1 + 1.5 ms in either order.
         self.assertEqual(group["target_25pct"],
@@ -2587,14 +2615,14 @@ class ReversalTests(unittest.TestCase):
         from reversal_lag import replay_grid_orders
 
         # cost2p8 always puts boot first. Only the middle pass can save time.
-        rows = [{"id": f"audit-{i}", "mode": "audit", "evidence": {
+        rows = [{"id": f"audit-{i + 1}", "mode": "audit", "evidence": {
             "archive": {"ok": i != 2}, "boot": {"ok": True, "bootMs": ms},
             "order": ["archive", "boot"] if i else ["boot", "archive"]}}
             for i, ms in enumerate((12, 1, 4))]
 
         def target(generation=3):
             report = replay_grid_orders({"schema": 1, "generation": generation,
-                                         "lastSlot": len(rows) - 1, "receipts": rows})
+                                         "lastSlot": len(rows), "receipts": rows})
             group = next(g for g in report["groups"] if "cost2p8" in g["settings"])
             return group["pass_savings_needed"]["target_25pct_mean_lower_us"]
 
@@ -2611,7 +2639,7 @@ class ReversalTests(unittest.TestCase):
             "archive": {"ok": True}, "boot": {"ok": True, "bootMs": 9000 if i < 32 else 0},
             "order": ["boot", "archive"]}} for i in range(61)]
         for i, row in enumerate(rows):
-            row["id"] = f"audit-{i}"
+            row["id"] = f"audit-{i + 1}"
         self.assertEqual(target(65), 8500)
 
     def test_fewest_failure_runs_to_erase_preference(self):
@@ -2784,7 +2812,7 @@ class ReversalTests(unittest.TestCase):
         def replay(onset, length, *, gap=None, truncated=False):
             rows = []
             for i in range(64 if truncated else onset + length + 1):
-                slot = i + int(gap is not None and i >= gap)
+                slot = i + int(truncated) + int(gap is not None and i >= gap)
                 joint = onset <= i < onset + length
                 evidence = {"order": ["archive", "boot"],
                             "archive": {"ok": i >= onset + length, "elapsedMs": 2 if joint else 7},
@@ -2911,7 +2939,7 @@ class ReversalTests(unittest.TestCase):
             for i in range(64 if warmup else 39):
                 # In a truncated ledger the first 32 observations are unscored.
                 joint = onset <= i < onset + 7
-                slot = i + int(gap_at is not None and i >= gap_at)
+                slot = i + int(warmup) + int(gap_at is not None and i >= gap_at)
                 evidence = {"order": [persistent, other],
                             persistent: {"ok": False, "elapsedMs": 24},
                             other: {"ok": not joint, "elapsedMs": 6}}
@@ -3112,11 +3140,11 @@ class ReversalTests(unittest.TestCase):
         from reversal_lag import replay_grid_orders
 
         def replay(history, gap=False, truncated=False):
-            rows = [{"id": f"audit-{i + int(gap and i >= 32)}", "mode": "audit",
+            rows = [{"id": f"audit-{i + 1 + int(gap and i >= 32)}", "mode": "audit",
                      "evidence": {"archive": {"ok": a}, "boot": {"ok": b}}}
                     for i, (a, b) in enumerate(history)]
             return replay_grid_orders({"schema": 1, "generation": 65 if truncated else len(rows),
-                                       "lastSlot": len(rows) - 1 + int(gap), "receipts": rows})
+                                       "lastSlot": len(rows) + int(gap), "receipts": rows})
 
         healthy, archive, boot, joint = (True, True), (False, True), (True, False), (False, False)
         prefix = [healthy] * 32
@@ -3124,7 +3152,7 @@ class ReversalTests(unittest.TestCase):
         run, = actual["failure_order_groups"][0]["after_both_passed"]
         self.assertIsNone(run["observations_before_first_match"])
         scenario, = actual["persistence_scenarios"]
-        self.assertEqual((scenario["start_slot"], scenario["failed_check"]), (32, "archive"))
+        self.assertEqual((scenario["start_slot"], scenario["failed_check"]), (33, "archive"))
         lags = scenario["first_match_lag_if_persistent"]
         self.assertEqual(lags["cost16p1"], 4)
         self.assertEqual(sum(lag is None for lag in lags.values()), 10)
@@ -3147,7 +3175,7 @@ class ReversalTests(unittest.TestCase):
                 expected = {}
                 for group in full["groups"]:
                     lag = next((j for j in range(33)
-                                if ((31 + j in group["archive_first_slots"]) == (failure == archive))), None)
+                                if ((32 + j in group["archive_first_slots"]) == (failure == archive))), None)
                     expected.update(dict.fromkeys(group["settings"], lag))
                 self.assertEqual(projection["first_match_lag_if_persistent"], expected)
 

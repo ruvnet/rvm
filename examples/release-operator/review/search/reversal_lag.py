@@ -1444,7 +1444,12 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
     if checkpoint["lastSlot"] != (slots[-1] if slots else -1):
         raise ValueError("Checkpoint cursor differs from retained history")
 
-    validate_field_orders(rows, outcomes, generation - len(rows))
+    # Each evicted receipt needs a distinct nonnegative slot before
+    # the oldest retained audit. Later gaps cannot count as predecessors.
+    evicted = generation - len(rows)
+    if slots and evicted > slots[0]:
+        raise ValueError(f"Too many evicted receipts before audit-{slots[0]}")
+    validate_field_orders(rows, outcomes, evicted)
     return rows, slots, recorded_first, outcomes
 
 
