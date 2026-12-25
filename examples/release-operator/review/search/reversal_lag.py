@@ -1338,20 +1338,31 @@ def failure_pair_coverage(groups, durations, recorded):
     passes cancel in a delay difference. Count a disagreement as covered
     only with both full durations at every differing slot. This inventory
     never scores a partial window or replaces the strict replay checks.
+
+    A contrast is a nonzero difference of order traces, up to overall
+    sign. It can recur across many pairs of settings. Distinct contrasts
+    can still share failure slots and need not be independent observations.
     """
     traces = [frozenset(key) for key, names in groups.items() for _ in names]
 
     def summarize(comparisons):
         same = covered = incomplete = 0
         missing = {}
+        contrasts, paired, slots = set(), set(), set()
         for left, right in comparisons:
             different = left ^ right
             if not different:
                 same += 1
                 continue
+            # Cancel common choices. Swapping sides negates the whole
+            # delay difference, but swapping only one slot changes it.
+            contrast = frozenset((different & left, different & right))
+            contrasts.add(contrast)
+            slots.update(different)
             gaps = [slot for slot in different
                     if (slot, "archive") not in durations or (slot, "boot") not in durations]
             if not gaps:
+                paired.add(contrast)
                 covered += 1
                 continue
             incomplete += 1
@@ -1364,6 +1375,8 @@ def failure_pair_coverage(groups, durations, recorded):
                 if len(gaps) == 1:
                     missing[slot]["sole_missing_pair_for"] += 1
         return {"same_failure_order": same, "fully_paired_disagreements": covered,
+                "distinct_contrasts": len(contrasts), "fully_paired_contrasts": len(paired),
+                "distinct_failure_slots_compared": len(slots),
                 "comparisons_missing_timings": incomplete, "missing_by_slot": [missing[s] for s in sorted(missing)]}
 
     return {"within_grid": summarize(combinations(traces, 2)),
