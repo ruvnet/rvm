@@ -10,7 +10,6 @@ import argparse
 import hashlib
 import json
 import re
-from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -1456,18 +1455,45 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
 
 
 @lru_cache(maxsize=max(WIDTHS) + 1)
-def _possible_margins(count):
-    # Joint failures are legal, so both counts can independently reach count.
-    return tuple(sorted({5 * archive - 24 * boot
-                         for archive in range(count + 1) for boot in range(count + 1)}))
+def _margin_costs(count):
+    # Align failures as much as possible. A joint failure costs one
+    # failed audit, so a pair of counts needs exactly max(a, b) failures.
+    return sorted((max(a, b), 5 * a - 24 * b)
+                  for a in range(count + 1) for b in range(count + 1))
+
+
+@lru_cache(maxsize=8192)
+def _minimum_failed_audits(shared, extra, left, right):
+    """Cheapest split for fixed retained thresholds and added history length."""
+    best = None
+    for failed, margin in _margin_costs(shared):
+        if best is not None and failed >= best:
+            break
+        # Only the longer window sees the extra prefix. Use boot failures
+        # there to put it strictly below threshold, or archive failures
+        # to reach threshold. Fill unused positions with double passes.
+        if margin >= left:
+            needed = max(0, (margin - right) // 24 + 1)
+        else:
+            needed = max(0, (right - margin + 4) // 5)
+        if needed <= extra and (best is None or failed + needed < best):
+            best = failed + needed
+    return best
 
 
 def earliest_order_disagreement(outcomes):
-    """Fewest additional paired observations before two grid orders can differ.
+    """Fewest observations before each pair can choose different orders."""
+    return disagreement_bounds(outcomes)[0]
 
-    Zero refers to the next decision. None means no common continuation can
-    separate the pair. Each minimum is a possibility, not a prediction or a
-    scored failure. After the longer window fills, all histories are reachable.
+
+def disagreement_bounds(outcomes):
+    """Return the earliest split and the failed audit counts for each pair.
+
+    at_earliest minimizes failures among the fastest continuations. minimum
+    permits waiting for history to expire. lag_at_minimum breaks ties by time.
+    None means no split. Once the longer window fills, every possible suffix
+    is reachable and any older failures can be omitted. These hypothetical
+    continuations are pair specific and never contribute to replay scores.
     """
     def threshold(width, prior, lag):
         # Hold the surviving history and the v1 initial fixture fixed.
@@ -1482,29 +1508,26 @@ def earliest_order_disagreement(outcomes):
     thresholds = {(w, p): [threshold(w, p, lag) for lag in range(w + 1)]
                   for w, p in rules}
 
-    def first_difference(short, long):
+    lags, counts = {}, {}
+    for short, long in combinations(rules, 2):
+        choices = []
         for lag in range(long[0] + 1):
             shared = min(lag, short[0])
-            extra = lag - shared
-            margins = _possible_margins(shared)
-            left = thresholds[short][shared]
-            right = thresholds[long][lag]
-            # Both rules see one common suffix. Only the longer rule sees
-            # the extra prefix. Boot failures there minimize its margin,
-            # archive failures maximize it. Equality selects archive.
-            split = bisect_left(margins, left)
-            if split < len(margins) and margins[split] < right + 24 * extra:
-                return lag
-            if split and margins[split - 1] >= right - 5 * extra:
-                return lag
-        return None
-
-    result = {}
-    for short, long in combinations(rules, 2):
+            failed = _minimum_failed_audits(shared, lag - shared,
+                                            thresholds[short][shared], thresholds[long][lag])
+            if failed is not None:
+                choices.append((failed, lag))
+                if failed == 0:
+                    break
         left = f"cost{short[0]}p{short[1]}"
         right = f"cost{long[0]}p{long[1]}"
-        result.setdefault(left, {})[right] = first_difference(short, long)
-    return result
+        lags.setdefault(left, {})[right] = choices[0][1] if choices else None
+        bounds = None
+        if choices:
+            minimum, lag = min(choices)
+            bounds = {"at_earliest": choices[0][0], "minimum": minimum, "lag_at_minimum": lag}
+        counts.setdefault(left, {})[right] = bounds
+    return lags, counts
 
 
 def failure_contrast_rank(contrasts):
@@ -1807,8 +1830,10 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                        "pass_savings_needed": pass_savings_needed(different),
                        "recorded_order_matches": len(known) - len(different),
                        "recorded_order_mismatches": len(different)})
+    lags, failed_audits = disagreement_bounds(outcomes)
     report = {
-        "earliest_order_disagreement": earliest_order_disagreement(outcomes),
+        "earliest_order_disagreement": lags,
+        "disagreement_failed_audits": failed_audits,
         "persistence_scenarios": persistence_scenarios(slots, outcomes, start),
         "recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
         "recorded_after_joint_failure": recorded_runs(after_joint=True),

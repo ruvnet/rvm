@@ -475,6 +475,59 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(report["failed_slots"], [24])
         self.assertEqual(len(rows), 32)
 
+    def test_waiting_can_reduce_the_failures_needed_for_disagreement(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [probe_row(i) for i in range(32)]
+        rows[-1]["evidence"].update(passed=False, boot={
+            "ok": False, "error": "Guest boot verification failed", "elapsedMs": 1})
+        state = {"schema": 1, "generation": 32, "lastSlot": 31, "receipts": rows}
+        report = replay_grid_orders(state, paired_costs=True)
+        # cost2p1 always selects boot. cost16p1 needs 9 archive failures
+        # with the boot failure in view, but only 4 once it ages out.
+        self.assertEqual(report["earliest_order_disagreement"]["cost2p1"]["cost16p1"], 9)
+        bounds = report["disagreement_failed_audits"]
+        self.assertEqual(bounds["cost2p1"]["cost16p1"],
+                         {"at_earliest": 9, "minimum": 4, "lag_at_minimum": 16})
+        self.assertIsNone(bounds["cost2p1"]["cost2p2"])
+        self.assertEqual(report["failed_slots"], [31])
+        self.assertEqual(report["paired_costs"]["cases"], 32)
+
+    def test_disagreement_failure_counts_match_common_continuations(self):
+        from reversal_lag import disagreement_bounds, grid_archive_first
+
+        outcomes = list(product((True, False), repeat=2))
+        from itertools import combinations_with_replacement
+        rules = list(product((4, 8), PRIORS))
+        for history in ([], [(True, True)] * 8, [(False, True)] * 4,
+                        [(False, False)] + [(False, True)] * 4):
+            lags, counts = disagreement_bounds(history)
+            best = {}
+            # Permuting within either block cannot change the 4 or 8
+            # window decision. Enumerate all multisets for both blocks.
+            for length in range(9):
+                older = combinations_with_replacement(outcomes, max(0, length - 4))
+                recent = combinations_with_replacement(outcomes, min(4, length))
+                for prefix, tail in product(older, recent):
+                    suffix = prefix + tail
+                    full = history + list(suffix)
+                    failed = length - suffix.count((True, True))
+                    orders = {f"cost{w}p{p}": grid_archive_first(full[-w:], w, p)
+                              for w, p in rules}
+                    for a, b in combinations(orders, 2):
+                        if orders[a] != orders[b]:
+                            key = (a, b, length)
+                            best[key] = min(failed, best.get(key, length))
+            for a, b in combinations(orders, 2):
+                choices = [(best[a, b, n], n) for n in range(9) if (a, b, n) in best]
+                if not choices:
+                    self.assertIsNone(counts[a][b])
+                    continue
+                minimum, lag = min(choices)
+                self.assertEqual(lags[a][b], choices[0][1])
+                self.assertEqual(counts[a][b], {"at_earliest": choices[0][0],
+                                                "minimum": minimum, "lag_at_minimum": lag})
+
     def test_disagreement_requires_one_common_continuation(self):
         from reversal_lag import earliest_order_disagreement, grid_archive_first
 
