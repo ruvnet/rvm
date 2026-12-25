@@ -2140,8 +2140,14 @@ class ReversalTests(unittest.TestCase):
                                             "extra_v1_ms": 70})
         self.assertEqual(run["recorded"], {"first_match_lag": 1, "extra_elapsed_ms": 100,
                                            "extra_v1_ms": 5})
+        # The recorded order matches earlier but misses 14 more checks.
+        # Across the full reversal it pays 1619 ms compared with 1491 ms.
+        self.assertEqual(run["run_delta"], {"elapsed_delta_ms": -128, "v1_delta_ms": -5})
+        self.assertEqual(run["misses_after_first_match"], {"candidate": 0, "recorded": 14})
         partial = replay(gap=True)
         self.assertEqual(partial["end_reason"], "missing_slot")
+        self.assertEqual(partial["run_delta"], {"elapsed_delta_ms": 101, "v1_delta_ms": 5})
+        self.assertEqual(partial["misses_after_first_match"], {"candidate": None, "recorded": 0})
         self.assertEqual(partial["observations"], 2)
         self.assertEqual(partial["candidate"], {"first_match_lag": None, "extra_elapsed_ms": 201,
                                                 "extra_v1_ms": 10})
@@ -2149,6 +2155,7 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(direct["prior_joint_observations"], 0)
         self.assertEqual(direct["recorded"]["extra_v1_ms"], 24)
         self.assertEqual(direct["candidate"]["extra_elapsed_ms"], 303)
+        self.assertEqual(direct["run_delta"], {"elapsed_delta_ms": -1316, "v1_delta_ms": -288})
 
     def test_failure_pairs_preserve_reversal_and_joint_recovery_intervals(self):
         from reversal_lag import replay_grid_orders

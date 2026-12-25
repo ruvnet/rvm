@@ -839,16 +839,16 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
             raise ValueError("Paired delay difference too small to represent")
         return {"elapsed_delta_ms": float(delta), "v1_delta_ms": modeled - baseline_v1}
 
+    def interval_delta(archive_first, start, end):
+        interval = range(start, end)
+        return difference(*terms(archive_first, interval), *terms(recorded_archive, interval))
+
     def joint_recovery(group, archive_first):
         """Compare a joint burst and the contiguous return to the same failure.
 
         Include every observed recovery decision, even after a first match.
         Warmup may establish the transition but never contributes a duration.
         """
-        def compare(start, end):
-            interval = range(start, end)
-            return difference(*terms(archive_first, interval), *terms(recorded_archive, interval))
-
         results = []
         for run in group["after_joint_failure"]:
             if run["joint_transition"] != "same_failure":
@@ -863,17 +863,19 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
                 "start_slot": recovery - count, "joint_observations": count,
                 "scored_joint_observations": recovery - start, "recovery_slot": recovery,
                 "failed_check": run["failed_check"], "observations": run["observations"],
-                "end_reason": run["end_reason"], "joint": compare(start, recovery),
-                "recovery": compare(recovery, end), "combined": compare(start, end),
+                "end_reason": run["end_reason"],
+                "joint": interval_delta(archive_first, start, recovery),
+                "recovery": interval_delta(archive_first, recovery, end),
+                "combined": interval_delta(archive_first, start, end),
             })
         return results
 
-    def reversal_delay(group):
-        """Passing check cost before the first correct choice on each reversal.
+    def reversal_delay(group, archive_first):
+        """Compare initial lag and total delay over each observed reversal.
 
-        Count only observed misses. A null lag means the run ended before
-        a match. Use the same scored interval for both orders, including
-        when the preceding failure was in the unscored warmup.
+        A null lag leaves no interval after a match. The full run still
+        includes every observed miss. Exclude any preceding joint failures
+        and stop at the first gap or change of outcome.
         """
         runs = group["exclusive_failure_reversals"] + [
             run for run in group["after_joint_failure"] if run["joint_transition"] == "reversal"
@@ -886,6 +888,14 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
             recorded_lag = next((i for i in range(count)
                                  if (start + i in recorded_archive) == (failed == "archive")), None)
 
+            candidate_lag = run["observations_before_first_match"]
+
+            def later_misses(order, lag):
+                if lag is None:
+                    return None
+                return sum((slot in order) != (failed == "archive")
+                           for slot in range(start + lag + 1, start + count))
+
             def penalty(lag):
                 misses = count if lag is None else lag
                 elapsed = float(sum(durations[start + i, passing] for i in range(misses)))
@@ -895,8 +905,13 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
             delays.append({"start_slot": start, "failed_check": failed, "observations": count,
                            "prior_joint_observations": run.get("prior_joint_observations", 0),
                            "end_reason": run["end_reason"],
-                           "candidate": penalty(run["observations_before_first_match"]),
-                           "recorded": penalty(recorded_lag)})
+                           "candidate": penalty(candidate_lag),
+                           "recorded": penalty(recorded_lag),
+                           "misses_after_first_match": {
+                               "candidate": later_misses(archive_first, candidate_lag),
+                               "recorded": later_misses(recorded_archive, recorded_lag),
+                           },
+                           "run_delta": interval_delta(archive_first, start, start + count)})
         return delays
 
     logged, logged_v1 = terms(recorded_archive)
@@ -972,7 +987,7 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
         # determined before filtering, so untimed passes still end runs.
         comparison = {
             "settings": group["settings"], "elapsed_ms": float(measured), "v1_ms": modeled,
-            "reversal_delay": reversal_delay(group),
+            "reversal_delay": reversal_delay(group, archive_first),
             "joint_recovery": joint_recovery(group, archive_first),
         }
         if not failure_pairs:
