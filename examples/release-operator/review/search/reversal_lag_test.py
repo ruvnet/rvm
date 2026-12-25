@@ -1599,6 +1599,83 @@ class ReversalTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "candidate"):
                 replay_grid_orders(state)
 
+    def test_pass_floor_matches_distinct_predecessor_placements(self):
+        from collections import Counter
+        from itertools import combinations_with_replacement, permutations
+        from reversal_lag import minimum_suffix_passes
+
+        # Position 1 is the newest hidden receipt. Enumerate assignments
+        # independently of the forward and backward bounds in the replay.
+        for size in range(7):
+            positions = range(1, size + 1)
+            for count in range(size + 1):
+                for deadlines in combinations_with_replacement(positions, count):
+                    valid = [p for p in permutations(positions, count)
+                             if all(x <= d for x, d in zip(p, deadlines, strict=True))]
+                    if valid:
+                        expected = [min(sum(x <= k for x in p) for p in valid)
+                                    for k in range(size + 1)]
+                        self.assertEqual(minimum_suffix_passes(Counter(deadlines), size),
+                                         expected, (size, deadlines))
+
+    def test_active_pass_cannot_also_reverse_incumbent(self):
+        from reversal_lag import BASELINE_SHA256, replay_grid_orders
+
+        rows = [probe_row(100 + 3*i) for i in range(64)]
+        state = {"schema": 1, "generation": 65, "lastSlot": 289, "receipts": rows}
+        field_order(rows[0], "boot", "active", 0)
+        # Three train and two holdout boot failures force boot first if
+        # the sole evicted outcome passed, as the active digest requires.
+        for i in (1, 2, 3, 6, 8):
+            rows[i]["evidence"].update(passed=False, boot={
+                "ok": False, "elapsedMs": 1, "error": "Guest boot verification failed"})
+        target = rows[32]
+        target["evidence"].update(passed=False,
+                                  archive={"ok": False, "elapsedMs": 100, "error": "Archive verification failed"},
+                                  boot={"ok": False, "elapsedMs": 1, "error": "Guest boot verification failed"})
+        for delivery in ({"status": "baseline", "digest": BASELINE_SHA256},
+                         {"status": "rejected"}, {"status": "rollback", "digest": "b"*64}):
+            state["generation"] = 65
+            field_order(target, "archive", delivery["status"])
+            target["evidence"]["delivery"] = delivery
+            # An impossible archive-first comparator used to turn a tie
+            # into a 99 ms saving for every setting in the grid.
+            for options in ({}, {"paired_costs": True}, {"failure_pairs": True}):
+                with self.subTest(delivery=delivery, options=options):
+                    with self.assertRaisesRegex(ValueError, "incumbent.*audit-196"):
+                        replay_grid_orders(state, **options)
+            # A second evicted row can supply an independent archive failure.
+            state["generation"] = 66
+            replay_grid_orders(state, paired_costs=True)
+            state["generation"] = 65
+            field_order(target, "boot", delivery["status"])
+            target["evidence"]["delivery"] = delivery
+            costs = replay_grid_orders(state, paired_costs=True)["paired_costs"]
+            self.assertEqual([g["elapsed_delta_ms"] for g in costs["groups"]], [0])
+
+    def test_incumbent_shares_nested_pass_deadlines_with_later_active_orders(self):
+        from reversal_lag import validate_field_orders
+
+        rows = [probe_row(100 + 3*i) for i in range(64)]
+        outcomes = [(True, True)] * 64
+        for i in (1, 2, 6, 8):
+            outcomes[i] = (True, False)
+        # A missing training failure is needed at 62. At 63 only the
+        # newest hidden row can supply this active digest's earlier pass.
+        field_order(rows[62], "boot", "rejected")
+        rows[62]["evidence"]["delivery"] = {"status": "rejected"}
+        field_order(rows[63], "boot", "active", 0)
+        with self.assertRaisesRegex(ValueError, "incumbent.*audit-286"):
+            validate_field_orders(rows, outcomes, 1)
+        validate_field_orders(rows, outcomes, 2)
+        # A different digest with an earlier, wider deadline now needs
+        # the second pass. It may fall out of the later 2-row suffix.
+        field_order(rows[0], "boot", "active", 0)
+        rows[0]["evidence"]["delivery"]["digest"] = "c"*64
+        with self.assertRaisesRegex(ValueError, "incumbent.*audit-286"):
+            validate_field_orders(rows, outcomes, 2)
+        validate_field_orders(rows, outcomes, 3)
+
     def test_impossible_incumbent_cannot_create_savings(self):
         from reversal_lag import BASELINE_SHA256, replay_grid_orders
 

@@ -1106,7 +1106,7 @@ def grid_archive_first(recent, width, prior):
     return 5 * a >= 24 * b
 
 
-def validate_incumbent_order(rows, outcomes, i, evicted):
+def validate_incumbent_order(rows, outcomes, i, evicted, pass_floor=None):
     """Check ledger.mjs checkOrder and policy.rs boot_first at the ADR 162 pin.
 
     With evictions, reject only orders ruled out by the visible suffix.
@@ -1114,6 +1114,9 @@ def validate_incumbent_order(rows, outcomes, i, evicted):
     """
     start = max(0, i - 64)
     hidden = min(evicted, 64 - (i - start))
+    # A successful predecessor for an active digest cannot also supply
+    # a cohort failure or contribute to the recent archive veto.
+    possible_failures = hidden - (pass_floor[hidden] if pass_floor is not None else 0)
     # Each cohort needs a minimum boot-only count and a strictly positive
     # boot - 5*archive - 4*joint margin. The current row is never history.
     boots = [0, 0]
@@ -1134,11 +1137,11 @@ def validate_incumbent_order(rows, outcomes, i, evicted):
     # A missing boot-only failure can improve just one cohort by one.
     needed = sum(max(0, minimum - count, 1 - score)
                  for minimum, count, score in zip((3, 2), boots, margin, strict=True))
-    can_boot = reversions < 2 and needed <= hidden
-    # Even assigning every unknown to the weaker cohort as archive-only
+    can_boot = reversions < 2 and needed <= possible_failures
+    # Even assigning every possible failure to the weaker cohort as archive-only
     # cannot reverse the choice if both margins survive and no veto is possible.
-    must_boot = (needed == 0 and min(margin) > 5 * hidden
-                 and reversions + min(hidden, 3 - len(recent)) < 2)
+    must_boot = (needed == 0 and min(margin) > 5 * possible_failures
+                 and reversions + min(possible_failures, 3 - len(recent)) < 2)
     boot_first = rows[i]["evidence"]["order"][0] == "boot"
     if (boot_first and not can_boot) or (not boot_first and must_boot):
         raise ValueError(f"Inconsistent incumbent order at {rows[i]['id']}")
@@ -1156,6 +1159,7 @@ def validate_field_orders(rows, outcomes, evicted):
     last_use = {}
     fenced = {}
     required_passes = {}
+    incumbents = []
     for i, row in enumerate(rows):
         evidence = row["evidence"]
         # Legacy receipts omit delivery. An explicit record must match a
@@ -1164,7 +1168,7 @@ def validate_field_orders(rows, outcomes, evicted):
             continue
         delivery = evidence["delivery"]
         if delivery == {"status": "rejected"} or delivery == {"status": "baseline", "digest": BASELINE_SHA256}:
-            validate_incumbent_order(rows, outcomes, i, evicted)
+            incumbents.append(i)
             continue
         status = delivery.get("status") if isinstance(delivery, dict) else None
         if status not in ("canary", "active", "rollback"):
@@ -1176,7 +1180,7 @@ def validate_field_orders(rows, outcomes, evicted):
         if digest == BASELINE_SHA256 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError(f"Invalid field digest at {row['id']}")
         if status == "rollback":
-            validate_incumbent_order(rows, outcomes, i, evicted)
+            incumbents.append(i)
             fenced[digest] = i
             continue
         candidate = delivery.get("candidate")
@@ -1211,6 +1215,21 @@ def validate_field_orders(rows, outcomes, evicted):
         constraints.setdefault(hidden, []).append((threshold, archive_first, row["id"]))
 
     check_field_suffixes(constraints, required_passes)
+    if incumbents:
+        # Later active orders can require passes in shorter suffixes.
+        pass_floor = minimum_suffix_passes(required_passes, min(64, evicted))
+        for i in incumbents:
+            validate_incumbent_order(rows, outcomes, i, evicted, pass_floor)
+
+
+def minimum_suffix_passes(required_passes, limit):
+    """Minimum passes in each hidden suffix given feasible admission deadlines."""
+    floor_by_size = list(accumulate(required_passes.get(k, 0) for k in range(limit + 1)))
+    # Dropping the oldest row removes at most one mandatory pass.
+    # This is a necessary bound, not a reconstruction of unknown rows.
+    for k in range(limit, 0, -1):
+        floor_by_size[k - 1] = max(floor_by_size[k - 1], floor_by_size[k] - 1)
+    return floor_by_size
 
 
 def check_field_suffixes(constraints, required_passes):
