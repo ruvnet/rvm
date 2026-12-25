@@ -843,15 +843,17 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
         interval = range(start, end)
         return difference(*terms(archive_first, interval), *terms(recorded_archive, interval))
 
-    def joint_recovery(group, archive_first):
-        """Compare a joint burst and the contiguous return to the same failure.
+    def joint_transition_costs(group, archive_first, transition):
+        """Score a joint burst and the next contiguous exclusive failure run.
 
+        Recovery means one check passes again. For a reversal the recovery
+        interval duplicates run_delta in reversal_delay, so do not add them.
         Include every observed recovery decision, even after a first match.
         Warmup may establish the transition but never contributes a duration.
         """
         results = []
         for run in group["after_joint_failure"]:
-            if run["joint_transition"] != "same_failure":
+            if run["joint_transition"] != transition:
                 continue
             recovery = run["start_slot"]
             count = run["prior_joint_observations"]
@@ -983,12 +985,13 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
     for group in groups:
         archive_first = set(group["archive_first_failed_slots"])
         measured, modeled = terms(archive_first)
-        # Both intervals contain only failed audits. Their boundaries were
+        # These intervals contain only failed audits. Their boundaries were
         # determined before filtering, so untimed passes still end runs.
         comparison = {
             "settings": group["settings"], "elapsed_ms": float(measured), "v1_ms": modeled,
             "reversal_delay": reversal_delay(group, archive_first),
-            "joint_recovery": joint_recovery(group, archive_first),
+            "joint_recovery": joint_transition_costs(group, archive_first, "same_failure"),
+            "joint_reversal": joint_transition_costs(group, archive_first, "reversal"),
         }
         if not failure_pairs:
             comparison["joint_burst_sensitivity"] = joint_burst_sensitivity(archive_first, measured, modeled)

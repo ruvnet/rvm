@@ -2182,7 +2182,7 @@ class ReversalTests(unittest.TestCase):
         self.assertNotIn("pass_savings_capacity", sparse)
         for group, expected in zip(sparse["groups"], full["groups"], strict=True):
             self.assertNotIn("joint_burst_sensitivity", group)
-            for key in ("settings", "reversal_delay", "joint_recovery"):
+            for key in ("settings", "reversal_delay", "joint_recovery", "joint_reversal"):
                 self.assertEqual(group[key], expected[key])
         group = next(g for g in sparse["groups"] if "cost2p8" in g["settings"])
         reversal, = group["reversal_delay"]
@@ -2192,6 +2192,45 @@ class ReversalTests(unittest.TestCase):
         recovery, = group["joint_recovery"]
         self.assertEqual(recovery["recovery_slot"], 8)
         self.assertEqual(recovery["combined"], {"elapsed_delta_ms": 6, "v1_delta_ms": -14})
+
+    def test_joint_cost_can_outweigh_an_immediate_reversal_match(self):
+        from reversal_lag import replay_grid_orders
+
+        def replay(onset, length, *, gap=None, truncated=False):
+            rows = []
+            for i in range(64 if truncated else onset + length + 1):
+                slot = i + int(gap is not None and i >= gap)
+                joint = onset <= i < onset + length
+                evidence = {"order": ["archive", "boot"],
+                            "archive": {"ok": i >= onset + length, "elapsedMs": 2 if joint else 7},
+                            "boot": {"ok": i < onset, "elapsedMs": 30}}
+                rows.append({"id": f"audit-{slot}", "mode": "audit",
+                             "actualMoneyMovedCents": 0, "evidence": evidence})
+            state = {"schema": 1, "generation": 65 if truncated else len(rows),
+                     "lastSlot": slot, "receipts": rows}
+            report = replay_grid_orders(state, failure_pairs=True)["failure_pairs"]
+            return next(g for g in report["groups"] if "cost2p8" in g["settings"])
+
+        # Archive fails, both fail, boot fails. Boot first saves 7 ms on
+        # the last audit but loses 28 ms on the preceding joint failure.
+        group = replay(1, 1)
+        self.assertEqual(group["joint_recovery"], [])
+        reversal, = group["reversal_delay"]
+        self.assertEqual(reversal["candidate"]["first_match_lag"], 0)
+        burst, = group["joint_reversal"]
+        self.assertEqual(burst["joint"], {"elapsed_delta_ms": 28, "v1_delta_ms": -19})
+        self.assertEqual(burst["recovery"], reversal["run_delta"])
+        self.assertEqual(burst["combined"], {"elapsed_delta_ms": 21, "v1_delta_ms": -43})
+
+        # Missing context on either side of the burst prevents attribution.
+        for gap in (1, 2):
+            self.assertEqual(replay(1, 1, gap=gap)["joint_reversal"], [])
+        self.assertEqual(replay(30, 2, truncated=True)["joint_reversal"], [])
+        clipped, = replay(30, 4, gap=36, truncated=True)["joint_reversal"]
+        self.assertEqual((clipped["joint_observations"], clipped["scored_joint_observations"]),
+                         (4, 2))
+        self.assertEqual((clipped["observations"], clipped["end_reason"]), (2, "missing_slot"))
+        self.assertEqual(clipped["combined"], {"elapsed_delta_ms": 42, "v1_delta_ms": -86})
 
     def test_one_joint_burst_can_hide_a_loss_despite_single_case_checks(self):
         from decimal import Decimal
