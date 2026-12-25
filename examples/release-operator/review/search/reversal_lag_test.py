@@ -2465,6 +2465,48 @@ class ReversalTests(unittest.TestCase):
             row["id"] = f"audit-{i}"
         self.assertEqual(target(65), 8500)
 
+    def test_delay_after_pass_can_reverse_v1_ranking(self):
+        from reversal_lag import replay_grid_orders
+
+        # After 32 clear slots, cost16p1 misses the first four archive
+        # failures. The recorded order misses only the last three, but
+        # the final boot takes 100 ms. The initial match hides that cost.
+        rows = []
+        for slot in range(37):
+            order = ["archive", "boot"] if slot < 34 else ["boot", "archive"]
+            evidence = {"order": order, "archive": {"ok": slot < 32, "elapsedMs": 3},
+                        "boot": {"ok": True, "elapsedMs": 100 if slot == 36 else 1}}
+            rows.append({"id": f"audit-{slot}", "mode": "audit",
+                         "actualMoneyMovedCents": 0, "evidence": evidence})
+        state = {"schema": 1, "generation": len(rows), "lastSlot": 36, "receipts": rows}
+
+        def replay(mode):
+            groups = replay_grid_orders(state, **{mode: True})[mode]["groups"]
+            group = next(g for g in groups if "cost16p1" in g["settings"])
+            self.assertEqual(group["reversal_delay"], [])
+            return group["after_both_passed_delay"]
+
+        run, = replay("paired_costs")
+        self.assertEqual((run["start_slot"], run["observations"], run["end_reason"]),
+                         (32, 5, "checkpoint_end"))
+        self.assertEqual(run["candidate"], {"first_match_lag": 4, "extra_elapsed_ms": 4,
+                                            "extra_v1_ms": 20})
+        self.assertEqual(run["recorded"]["first_match_lag"], 0)
+        self.assertEqual(run["misses_after_first_match"]["recorded"], 3)
+        self.assertEqual(run["run_delta"], {"elapsed_delta_ms": -98, "v1_delta_ms": 5})
+        for row in rows[:32]:
+            for check in ("archive", "boot"):
+                del row["evidence"][check]["elapsedMs"]
+        self.assertEqual(replay("failure_pairs"), [run])
+        # A missing predecessor prevents attributing an onset to a pass.
+        for i in range(32, 37):
+            rows[i]["id"] = f"audit-{i + 1}"
+        state["lastSlot"] = 37
+        self.assertEqual(replay("failure_pairs"), [])
+        del rows[-1]["evidence"]["boot"]["elapsedMs"]
+        with self.assertRaisesRegex(ValueError, "audit-37"):
+            replay("failure_pairs")
+
     def test_paired_reversal_delay_stops_at_first_match_or_gap(self):
         from reversal_lag import replay_grid_orders
 
@@ -2538,7 +2580,8 @@ class ReversalTests(unittest.TestCase):
         self.assertNotIn("pass_savings_capacity", sparse)
         for group, expected in zip(sparse["groups"], full["groups"], strict=True):
             self.assertNotIn("joint_burst_sensitivity", group)
-            for key in ("settings", "reversal_delay", "joint_recovery", "joint_reversal"):
+            for key in ("settings", "reversal_delay", "after_both_passed_delay",
+                        "joint_recovery", "joint_reversal"):
                 self.assertEqual(group[key], expected[key])
         group = next(g for g in sparse["groups"] if "cost2p8" in g["settings"])
         reversal, = group["reversal_delay"]

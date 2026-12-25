@@ -883,16 +883,13 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
             })
         return results
 
-    def reversal_delay(group, archive_first):
-        """Compare initial lag and total delay over each observed reversal.
+    def exclusive_delay(runs, archive_first):
+        """Compare initial lag and total delay over each exclusive failure run.
 
         A null lag leaves no interval after a match. The full run still
         includes every observed miss. Exclude any preceding joint failures
         and stop at the first gap or change of outcome.
         """
-        runs = group["exclusive_failure_reversals"] + [
-            run for run in group["after_joint_failure"] if run["joint_transition"] == "reversal"
-        ]
         delays = []
         for run in sorted(runs, key=lambda item: item["start_slot"]):
             start, count = run["start_slot"], run["observations"]
@@ -994,9 +991,13 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
         measured, modeled = terms(archive_first)
         # These intervals contain only failed audits. Their boundaries were
         # determined before filtering, so untimed passes still end runs.
+        reversals = group["exclusive_failure_reversals"] + [
+            run for run in group["after_joint_failure"] if run["joint_transition"] == "reversal"
+        ]
         comparison = {
             "settings": group["settings"], "elapsed_ms": float(measured), "v1_ms": modeled,
-            "reversal_delay": reversal_delay(group, archive_first),
+            "reversal_delay": exclusive_delay(reversals, archive_first),
+            "after_both_passed_delay": exclusive_delay(group["after_both_passed"], archive_first),
             "joint_recovery": joint_transition_costs(group, archive_first, "same_failure"),
             "joint_reversal": joint_transition_costs(group, archive_first, "reversal"),
         }
