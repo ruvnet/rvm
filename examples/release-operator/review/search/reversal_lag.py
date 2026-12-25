@@ -932,6 +932,41 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
                               if not any(by_slot[slot]["evidence"][name]["ok"] for name in v1))
     logged_bursts = [(burst, terms(recorded_archive, burst)) for burst in bursts]
 
+    # Include both joint and exclusive failures in each contiguous run.
+    # Runs are sensitivity units only. A pass or slot gap separates them.
+    failure_runs = consecutive_runs(s for s in slots
+                                    if not all(by_slot[s]["evidence"][c]["ok"] for c in v1))
+    logged_runs = [(run, terms(recorded_archive, run)) for run in failure_runs]
+
+    def minimum_run_omissions(archive_first):
+        """Fewest whole runs whose score removal erases the strict preference.
+
+        Keep all decisions fixed. For any k, the k largest contributions
+        in the direction of the net delta remove the most support for it.
+        Break equal contributions by earliest slot. Omitting every run
+        leaves no failure evidence, even if the remaining delta is zero.
+        """
+        elapsed, modeled = [], []
+        for run, (base, base_v1) in logged_runs:
+            cost, score = terms(archive_first, run)
+            elapsed.append((run[0], cost - base))
+            modeled.append((run[0], score - base_v1))
+
+        def witness(parts):
+            remaining = sum(delta for _, delta in parts)
+            direction = 1 if remaining > 0 else -1
+            omitted = []
+            for slot, delta in sorted(parts, key=lambda item: -direction * item[1]):
+                if direction * remaining <= 0:
+                    break
+                omitted.append(slot)
+                remaining -= delta
+            if remaining and float(remaining) == 0:
+                raise ValueError("Remaining delay difference too small to represent")
+            return {"omitted_starts": omitted, "remaining_delta_ms": float(remaining)}
+
+        return {"failure_runs": len(logged_runs), "elapsed": witness(elapsed), "v1": witness(modeled)}
+
     def joint_burst_omissions(archive_first, measured, modeled):
         """Omit each burst from both totals, keeping all later decisions fixed.
 
@@ -996,6 +1031,7 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
         ]
         comparison = {
             "settings": group["settings"], "elapsed_ms": float(measured), "v1_ms": modeled,
+            "minimum_run_omissions": minimum_run_omissions(archive_first),
             "reversal_delay": exclusive_delay(reversals, archive_first),
             "after_both_passed_delay": exclusive_delay(group["after_both_passed"], archive_first),
             "joint_recovery": joint_transition_costs(group, archive_first, "same_failure"),

@@ -2465,6 +2465,43 @@ class ReversalTests(unittest.TestCase):
             row["id"] = f"audit-{i}"
         self.assertEqual(target(65), 8500)
 
+    def test_fewest_failure_runs_to_erase_preference(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        def replay(second=2, last_cost=6, mode="paired_costs"):
+            # cost2p8 always chooses boot. Against archive first, the
+            # three failure deltas are +8, +7, -6 ms versus +5, +5, -24.
+            rows = []
+            for slot in (0, second, 3, 4):
+                evidence = {"order": ["archive", "boot"],
+                            "archive": {"ok": slot >= 3, "elapsedMs": last_cost},
+                            "boot": {"ok": slot != 4, "elapsedMs": 8 if slot == 0 else 7}}
+                if mode == "failure_pairs" and slot == 3:
+                    for check in ("boot", "archive"):
+                        del evidence[check]["elapsedMs"]
+                rows.append({"id": f"audit-{slot}", "mode": "audit",
+                             "actualMoneyMovedCents": 0, "evidence": evidence})
+            state = {"schema": 1, "generation": 4, "lastSlot": 4, "receipts": rows}
+            groups = replay_grid_orders(state, **{mode: True})[mode]["groups"]
+            return next(g["minimum_run_omissions"] for g in groups if "cost2p8" in g["settings"])
+
+        result = replay()
+        self.assertEqual(result, {
+            "failure_runs": 3,
+            "elapsed": {"omitted_starts": [0, 2], "remaining_delta_ms": -6},
+            "v1": {"omitted_starts": [4], "remaining_delta_ms": 10}})
+        self.assertEqual(replay(mode="failure_pairs"), result)
+        # Joining the archive failures changes the minimum, not the total.
+        joined = replay(second=1)
+        self.assertEqual(joined["failure_runs"], 2)
+        self.assertEqual(joined["elapsed"], {"omitted_starts": [0], "remaining_delta_ms": -6})
+        self.assertEqual(replay(last_cost=15)["elapsed"], {"omitted_starts": [], "remaining_delta_ms": 0})
+        self.assertEqual(replay(last_cost=7)["elapsed"], {"omitted_starts": [0], "remaining_delta_ms": 0})
+        # Rounding to binary64 before the subtraction would drop the second run.
+        near = replay(last_cost=Decimal("6.9999999999999999999"))
+        self.assertEqual(near["elapsed"]["omitted_starts"], [0, 2])
+
     def test_delay_after_pass_can_reverse_v1_ranking(self):
         from reversal_lag import replay_grid_orders
 
