@@ -607,6 +607,47 @@ class ReversalTests(unittest.TestCase):
         rows[0]["verifiedAt"] = "1970-01-01T06:00:00.000Z"
         self.assertFalse(sensitivity()["ruled_out"])
 
+    def test_avoided_archive_and_reordered_pass_share_one_deadline(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        # Boot first skips waiting for the passing archive in slot 2.
+        # The pass in slot 1 can also save its archive time. Each unknown
+        # millisecond contributes 3/4 ms toward closing the 27/4 ms gap.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"], "archive": {"ok": True},
+                              "boot": {"ok": i != 2, "elapsedMs": 1.5}}} for i in range(3)]
+        rows[0]["evidence"] = {"order": ["boot", "archive"],
+                               "archive": {"ok": True, "elapsedMs": 12},
+                               "boot": {"ok": True, "elapsedMs": 12}}
+        rows[1]["evidence"]["boot"]["bootMs"] = 2
+        rows[0]["verifiedAt"] = "1970-01-01T12:00:00.000Z"
+        rows[2]["verifiedAt"] = "1970-01-01T12:00:00.012Z"
+        step = {"latencyMs": Decimal("1.0000001")}
+        rows[2]["evidence"]["review"] = {"version": 1, "steps": [step]}
+        state = {"schema": 1, "generation": 3, "lastSlot": 2, "receipts": rows}
+
+        def sensitivity():
+            groups = replay_grid_orders(state)["groups"]
+            return next(g["preserved_startup_25pct"] for g in groups if "cost2p8" in g["settings"])
+
+        # The two archives together have strictly less than 9 ms available.
+        self.assertEqual(sensitivity(), {"ruled_out": True, "peak_saving_lower_us": None})
+        with self.assertRaisesRegex(ValueError, "elapsedMs"):
+            replay_grid_orders(state, paired_costs=True)
+        # Moving the first completion earlier gives slot 1 separate time.
+        # Leave only 8.5 ms in slot 2, so it still needs pass savings.
+        step["latencyMs"] = 3
+        rows[0]["verifiedAt"] = "1970-01-01T06:00:00.000Z"
+        self.assertFalse(sensitivity()["ruled_out"])
+        rows[0]["verifiedAt"] = "1970-01-01T12:00:00.000Z"
+        # A 4 ms pass saving and a 5 ms avoided archive now suffice.
+        step["latencyMs"] = Decimal("0.9999999")
+        rows[2]["evidence"]["archive"]["elapsedMs"] = 5
+        self.assertEqual(sensitivity(), {"ruled_out": False, "peak_saving_lower_us": 4000})
+        rows[1]["evidence"]["archive"]["elapsedMs"] = 4
+        self.assertEqual(sensitivity(), {"ruled_out": False, "peak_saving_lower_us": 4000})
+
     def test_paired_savings_capacity_depends_on_which_passes_change(self):
         from decimal import Decimal
         from reversal_lag import replay_grid_orders

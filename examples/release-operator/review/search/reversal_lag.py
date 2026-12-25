@@ -630,7 +630,8 @@ def peak_saving_lower_us(required, caps, *, uncapped=0):
     return int(peak * 1000)
 
 
-def preserved_startup_target(changed_passes, gap, durations, startup_bounds, timeline=()):
+def preserved_startup_target(changed_passes, gap, durations, startup_bounds, timeline=(),
+                             *, avoided_floors=None):
     """Necessary peak saving if reordering keeps each guest startup floor.
 
     Hold failure costs and unchanged orders fixed. This is a sensitivity
@@ -660,12 +661,15 @@ def preserved_startup_target(changed_passes, gap, durations, startup_bounds, tim
                                      for check, floor_ms in (("archive", 0), ("boot", startup))
                                      if (slot, check) not in durations)
     # Missing work X can increase total savings by at most X, but also
-    # raises the target by X/4. Allocate the shared completion budget
-    # once across passes. Even this optimistic bound lets avoided failure
-    # work use the same slack, so it can only disprove feasibility.
+    # raises the target by X/4. The gap already credits the maximum
+    # avoided work on failures. Both kinds of work close 3/4 ms per ms,
+    # so only the increase in their combined capacity can help further.
     if missing_room:
+        credited = extra_duration_bound(avoided_floors or {}, timeline)
+        for slot, lower in (avoided_floors or {}).items():
+            missing_room[slot] = 86_400_000 - lower
         room = shared_duration_bound(missing_room, timeline)
-        if room is not None and 4 * excess_total + 3 * room < 4 * gap:
+        if room is not None and 4 * excess_total + 3 * (room - credited) < 4 * gap:
             return {"ruled_out": True, "peak_saving_lower_us": None}
     peak = peak_saving_lower_us(4 * gap, caps, uncapped=uncapped)
     return {"ruled_out": peak is None, "peak_saving_lower_us": peak}
@@ -765,13 +769,13 @@ def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, 
     # 3/4 ms of the gap. Common and added work can only widen it. This
     # can rule out a target, never establish a gain from missing data.
     if recorded is None:
-        return bounds, None, None
+        return bounds, None, None, avoided
     logged_floor, logged_v1 = recorded
     gap = None if savings is None else delta + (logged_floor - 3 * savings) / 4
     target = {"gap_lower_us": None if gap is None else floor(gap * 1000),
               "ruled_out": None if gap is None else gap > 0,
               "v1_gap_us": 1000 * modeled + 250 * logged_v1}
-    return bounds, target, gap
+    return bounds, target, gap, avoided
 
 
 def compare_paired_costs(rows, slots, groups, traces, *, start=0):
@@ -1269,6 +1273,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix):
         recorded = recorded_delay_floor(compared, recorded_archive, outcomes_by_slot, durations, startup_bounds)
     ranked_groups = []
     exact_gaps = {}
+    avoided_floors = {}
     for key, (joint_choices, wins) in profiles.items():
         dominated = [name for peer, (peer_joint, peer_wins) in profiles.items()
                      if joint_choices == peer_joint and wins > peer_wins
@@ -1293,7 +1298,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix):
         ]
         bounds = target = None
         if failed == known_failures:
-            bounds, target, exact_gaps[key] = _duration_bounds_and_gap(
+            bounds, target, exact_gaps[key], avoided_floors[key] = _duration_bounds_and_gap(
                 reordered, set(key), outcomes_by_slot, durations, startup_bounds, timeline, recorded)
         ranked_groups.append({"archive_failure_boot_exposure": exposure,
                               "failure_delta_bounds": bounds,
@@ -1375,7 +1380,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix):
         different = known.intersection(key) ^ recorded_archive
         failed_key = tuple(slot for slot in key if slot in failed)
         sensitivity = preserved_startup_target(
-            different - failed, exact_gaps.get(failed_key), durations, startup_bounds, timeline
+            different - failed, exact_gaps.get(failed_key), durations, startup_bounds, timeline,
+            avoided_floors=avoided_floors.get(failed_key),
         ) if known == compared else None
         traces.append({"archive_first_slots": key, "settings": names,
                        "preserved_startup_25pct": sensitivity,
