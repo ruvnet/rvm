@@ -1994,6 +1994,79 @@ class ReversalTests(unittest.TestCase):
             validate_field_orders(rows, outcomes, 2)
         validate_field_orders(rows, outcomes, 3)
 
+    def test_incumbent_cannot_switch_on_passes_with_the_same_hidden_history(self):
+        from reversal_lag import BASELINE_SHA256, replay_grid_orders
+
+        rows = [probe_row(100 + 3*i) for i in range(64)]
+        state = {"schema": 1, "generation": 65, "lastSlot": 289, "receipts": rows}
+        # Three training and two holdout boot failures. One unseen
+        # archive failure could flip either decision, but must affect both.
+        for i in (1, 2, 3, 6, 8):
+            rows[i]["evidence"].update(passed=False, boot={
+                "ok": False, "elapsedMs": 1, "error": "Guest boot verification failed"})
+        rows[32]["evidence"].update(passed=False,
+            archive={"ok": False, "elapsedMs": 100, "error": "Archive verification failed"},
+            boot={"ok": False, "elapsedMs": 1, "error": "Guest boot verification failed"})
+
+        def incumbent(i, first, status):
+            field_order(rows[i], first, status)
+            delivery = {"status": status}
+            if status == "baseline":
+                delivery["digest"] = BASELINE_SHA256
+            if status == "rollback":
+                delivery["digest"] = "b" * 64
+            rows[i]["evidence"]["delivery"] = delivery
+
+        # The first scored audit formerly credited all 20 settings with a
+        # 99 ms saving against an impossible recorded archive-first order.
+        for status in ("baseline", "rollback", "rejected"):
+            for first, second in (("boot", "archive"), ("archive", "boot")):
+                incumbent(29, first, "baseline")
+                incumbent(32, second, status)
+                for mode in ({}, {"paired_costs": True}, {"failure_pairs": True}):
+                    with self.subTest(status=status, first=first, mode=mode):
+                        with self.assertRaisesRegex(ValueError, "incumbent"):
+                            replay_grid_orders(state, **mode)
+                incumbent(32, first, status)
+                replay_grid_orders(state, paired_costs=True)
+
+        # The current joint failure is visible only to the next order.
+        incumbent(29, "boot", "baseline")
+        incumbent(32, "boot", "baseline")
+        incumbent(33, "archive", "baseline")
+        replay_grid_orders(state, paired_costs=True)
+
+    def test_incumbent_switch_can_follow_eviction_of_a_hidden_failure(self):
+        from reversal_lag import validate_field_orders
+
+        rows = [probe_row(100 + 3*i) for i in range(64)]
+        outcomes = [(True, True)] * 64
+        for i in (1, 2, 3, 6, 8):
+            outcomes[i] = (True, False)
+        for i, first in ((62, "archive"), (63, "boot")):
+            rows[i]["evidence"].update(order=[first, "boot" if first == "archive" else "archive"],
+                                       delivery={"status": "rejected"})
+        # The first of two hidden rows can be an archive failure that
+        # expires at the second decision. With only one it cannot expire.
+        validate_field_orders(rows, outcomes, 2)
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            validate_field_orders(rows, outcomes, 1)
+        # Conversely, one of the two required holdout failures can expire.
+        outcomes[8] = (True, True)
+        for i in (62, 63):
+            rows[i]["evidence"]["order"].reverse()
+        validate_field_orders(rows, outcomes, 2)
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            validate_field_orders(rows, outcomes, 1)
+
+        # With six holdout boots even a hidden archive failure cannot
+        # break that cohort. A new training boot at 62 replaces at least
+        # what the training cohort could lose from one hidden eviction.
+        for i in (0, 8, 12, 15, 17, 62):
+            outcomes[i] = (True, False)
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            validate_field_orders(rows, outcomes, 2)
+
     def test_impossible_incumbent_cannot_create_savings(self):
         from reversal_lag import BASELINE_SHA256, replay_grid_orders
 

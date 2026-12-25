@@ -1226,7 +1226,7 @@ def grid_archive_first(recent, width, prior):
     return 5 * a >= 24 * b
 
 
-def validate_incumbent_order(rows, outcomes, i, evicted, pass_floor=None):
+def validate_incumbent_order(rows, outcomes, i, evicted, pass_floor=None, *, boot_claims=()):
     """Check ledger.mjs checkOrder and policy.rs boot_first at the ADR 162 pin.
 
     With evictions, reject only orders ruled out by the visible suffix.
@@ -1254,17 +1254,32 @@ def validate_incumbent_order(rows, outcomes, i, evicted, pass_floor=None):
 
     recent = outcomes[max(0, i - 3):i]
     reversions = recent.count((False, True))
-    # A missing boot-only failure can improve just one cohort by one.
-    needed = sum(max(0, minimum - count, 1 - score)
-                 for minimum, count, score in zip((3, 2), boots, margin, strict=True))
-    can_boot = reversions < 2 and needed <= possible_failures
-    # Even assigning every possible failure to the weaker cohort as archive-only
-    # cannot reverse the choice if both margins survive and no veto is possible.
-    must_boot = (needed == 0 and min(margin) > 5 * possible_failures
-                 and reversions + min(possible_failures, 3 - len(recent)) < 2)
-    boot_first = rows[i]["evidence"]["order"][0] == "boot"
-    if (boot_first and not can_boot) or (not boot_first and must_boot):
-        raise ValueError(f"Inconsistent incumbent order at {rows[i]['id']}")
+    # Each boot-first claim gives lower bounds on the hidden contribution
+    # to both cohorts. Keep negative bounds: visible surplus can absorb loss.
+    required = [(minimum - count, 1 - score)
+                for minimum, count, score in zip((3, 2), boots, margin, strict=True)]
+    if rows[i]["evidence"]["order"][0] == "boot":
+        needed = sum(max(0, count, score) for count, score in required)
+        if reversions >= 2 or needed > possible_failures:
+            raise ValueError(f"Inconsistent incumbent order at {rows[i]['id']}")
+        return hidden, required
+
+    if reversions + min(possible_failures, 3 - len(recent)) >= 2:
+        return  # A possible recent archive veto suffices for this bound.
+    for cohort, (count, score) in enumerate(required):
+        min_count, min_score = 0, -5 * possible_failures
+        for size, bounds in boot_claims:
+            # The two unknown histories are nested suffixes. Dropping a
+            # row costs at most one boot and one margin point. Restoring
+            # a row cannot remove a boot, but can cost five margin points.
+            dropped = max(0, size - hidden)
+            restored = max(0, hidden - size)
+            boots_needed, margin_needed = bounds[cohort]
+            min_count = max(min_count, boots_needed - dropped)
+            min_score = max(min_score, margin_needed - dropped - 5 * restored)
+        if min_count < count or min_score < score:
+            return  # Cannot rule out archive first.
+    raise ValueError(f"Inconsistent incumbent order at {rows[i]['id']}")
 
 
 def validate_field_orders(rows, outcomes, evicted):
@@ -1338,8 +1353,13 @@ def validate_field_orders(rows, outcomes, evicted):
     if incumbents:
         # Later active orders can require passes in shorter suffixes.
         pass_floor = minimum_suffix_passes(required_passes, min(64, evicted))
+        # A later decision can constrain an earlier one. Collect all
+        # necessary boot bounds before testing any archive-first claim.
+        boot_claims = [validate_incumbent_order(rows, outcomes, i, evicted, pass_floor)
+                       for i in incumbents if rows[i]["evidence"]["order"][0] == "boot"]
         for i in incumbents:
-            validate_incumbent_order(rows, outcomes, i, evicted, pass_floor)
+            if rows[i]["evidence"]["order"][0] == "archive":
+                validate_incumbent_order(rows, outcomes, i, evicted, pass_floor, boot_claims=boot_claims)
 
 
 def minimum_suffix_passes(required_passes, limit):
