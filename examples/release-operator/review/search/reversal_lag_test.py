@@ -23,7 +23,15 @@ def link_steps(steps):
     previous = "0" * 64
     for step in steps:
         step.pop("thisHash", None)
-        step.update(prevHash=previous, inputHash="1" * 64, outputHash="2" * 64)
+        step["prevHash"] = previous
+        # Fixed vectors for the pinned reviewer. The mutation input varies with time.
+        inputs = {"archive": "43f021c2063178af9bd6156b005cd906715cc4c48cf7510a6bdaa792996fb012",
+                  "boot": "1a84bc693836cc61244d08938d05dce2390d80299eb9814f6d0b8636bc5e9277"}
+        step.setdefault("inputHash", inputs.get(step["step"], "1" * 64))
+        step.setdefault("outputHash", (
+            "5dd6935def1b31ac8198c07752fd029389d23a4941e91123106147cbe70dd9da"
+            if step["step"] == "admit-reorder" else
+            "360eeedd54cda227947ec77e3e196f4bce9e7377b8f85e289cfe7a0256f0c1f3"))
         body = json.dumps(step, sort_keys=True, separators=(",", ":")).encode()
         previous = step["thisHash"] = hashlib.sha256(body).hexdigest()
 
@@ -1914,6 +1922,33 @@ class ReversalTests(unittest.TestCase):
         for value in (True, Decimal("1e-500"), Decimal("1.00000000000000001")):
             with self.assertRaisesRegex(ValueError, "audit-1"):
                 review_latency_json(value, "audit-1")
+
+    def test_relinked_reviews_must_match_diagnostic_and_approval(self):
+        import hashlib
+        from reversal_lag import replay_grid_orders
+
+        for first, candidate in (("archive", 2), ("boot", 0)):
+            row = probe_row(1)
+            field_order(row, first, "canary", candidate)
+            state = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+            replay_grid_orders(state, paired_costs=True)
+            steps = row["evidence"]["review"]["steps"]
+            # Relink every edit so a valid chain alone cannot pass the test.
+            for i, step in enumerate(steps):
+                changes = {"outputHash": hashlib.sha256(b'{"allowed":false,"reason":"denied"}').hexdigest()}
+                if i < 2:
+                    changes["inputHash"] = steps[1 - i]["inputHash"]
+                else:
+                    changes["outputHash"] = steps[0]["outputHash"]
+                for field, wrong in changes.items():
+                    original = step[field]
+                    step[field] = wrong
+                    link_steps(steps)
+                    with self.subTest(first=first, step=step["step"], field=field):
+                        with self.assertRaisesRegex(ValueError, "payload.*audit-1"):
+                            replay_grid_orders(state, paired_costs=True)
+                    step[field] = original
+                    link_steps(steps)
 
     def test_review_chain_binds_latency_before_paired_scoring(self):
         from reversal_lag import replay_grid_orders

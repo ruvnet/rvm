@@ -1080,6 +1080,25 @@ def review_latency_json(value, audit_id):
     return f"{mantissa}e{int(exponent):+d}"
 
 
+def _review_digest(payload):
+    """Canonical JSON for the fixed ASCII review payloads in review/index.mjs."""
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+# Pin the request to its diagnostic even if all links were recomputed.
+_REVIEW_INPUTS = {
+    name: _review_digest({
+        "capability": "release." + name,
+        "allowedCapabilities": ["release.archive", "release.boot"],
+        "spentMicros": 0, "reservedMicros": 0, "requestedMicros": 0, "budgetMicros": 0,
+        "confidence": 1, "minConfidence": 1, "stopped": False,
+    })
+    for name in ("archive", "boot")
+}
+_ALLOWED = _review_digest({"allowed": True, "reason": "allowed"})
+_ADMITTED = _review_digest({"admissible": True})
+
+
 def validate_review_links(steps, audit_id):
     """Check the flat v1 review bodies and links, not signer identity."""
     previous = "0" * 64
@@ -1090,6 +1109,13 @@ def validate_review_links(steps, audit_id):
                 or any(not isinstance(step[k], str) or not re.fullmatch("[0-9a-f]{64}", step[k])
                        for k in ("inputHash", "outputHash"))):
             raise ValueError(f"Invalid review link at {audit_id}")
+        # The reorder input includes an expiry based on an unrecorded
+        # review start time. Only its approval has a fixed digest.
+        name = step["step"]
+        expected = _ADMITTED if name == "admit-reorder" else _ALLOWED
+        if (step["outputHash"] != expected
+                or (name in _REVIEW_INPUTS and step["inputHash"] != _REVIEW_INPUTS[name])):
+            raise ValueError(f"Unexpected {name} review payload at {audit_id}")
         # All other fields are validated ASCII strings. The reviewer
         # emits numeric zero for cost and sorts the keys before hashing.
         latency = review_latency_json(step["latencyMs"], audit_id)
