@@ -2150,6 +2150,42 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(direct["recorded"]["extra_v1_ms"], 24)
         self.assertEqual(direct["candidate"]["extra_elapsed_ms"], 303)
 
+    def test_failure_pairs_preserve_reversal_and_joint_recovery_intervals(self):
+        from reversal_lag import replay_grid_orders
+
+        # A reversal through a joint failure, then a return to the same
+        # failure. Untimed passes must still break runs between the two.
+        sequence = ("boot", "both", "archive", "pass", "boot", "pass",
+                    "archive", "both", "archive", "pass")
+        rows = []
+        for slot, failure in enumerate(sequence):
+            evidence = {"order": ["archive", "boot"],
+                        "archive": {"ok": failure in ("pass", "boot"), "elapsedMs": 7},
+                        "boot": {"ok": failure in ("pass", "archive"),
+                                 "elapsedMs": 2 if failure == "both" else 11}}
+            rows.append({"id": f"audit-{slot}", "mode": "audit",
+                         "actualMoneyMovedCents": 0, "evidence": evidence})
+        state = {"schema": 1, "generation": len(rows), "lastSlot": 9, "receipts": rows}
+        full = replay_grid_orders(state, paired_costs=True)["paired_costs"]
+        for slot, failure in enumerate(sequence):
+            if failure == "pass":
+                for check in ("archive", "boot"):
+                    del rows[slot]["evidence"][check]["elapsedMs"]
+        sparse = replay_grid_orders(state, failure_pairs=True)["failure_pairs"]
+        self.assertNotIn("pass_savings_capacity", sparse)
+        for group, expected in zip(sparse["groups"], full["groups"], strict=True):
+            self.assertNotIn("joint_burst_sensitivity", group)
+            for key in ("settings", "reversal_delay", "joint_recovery"):
+                self.assertEqual(group[key], expected[key])
+        group = next(g for g in sparse["groups"] if "cost2p8" in g["settings"])
+        reversal, = group["reversal_delay"]
+        self.assertEqual((reversal["start_slot"], reversal["end_reason"]), (2, "both_passed"))
+        self.assertEqual(reversal["candidate"], {"first_match_lag": None, "extra_elapsed_ms": 11,
+                                                 "extra_v1_ms": 5})
+        recovery, = group["joint_recovery"]
+        self.assertEqual(recovery["recovery_slot"], 8)
+        self.assertEqual(recovery["combined"], {"elapsed_delta_ms": 6, "v1_delta_ms": -14})
+
     def test_one_joint_burst_can_hide_a_loss_despite_single_case_checks(self):
         from decimal import Decimal
         from reversal_lag import replay_grid_orders

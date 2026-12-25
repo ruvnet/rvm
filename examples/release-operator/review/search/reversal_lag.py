@@ -968,13 +968,15 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
     for group in groups:
         archive_first = set(group["archive_first_failed_slots"])
         measured, modeled = terms(archive_first)
-        comparison = {"settings": group["settings"], "elapsed_ms": float(measured), "v1_ms": modeled}
+        # Both intervals contain only failed audits. Their boundaries were
+        # determined before filtering, so untimed passes still end runs.
+        comparison = {
+            "settings": group["settings"], "elapsed_ms": float(measured), "v1_ms": modeled,
+            "reversal_delay": reversal_delay(group),
+            "joint_recovery": joint_recovery(group, archive_first),
+        }
         if not failure_pairs:
-            comparison.update({
-                "reversal_delay": reversal_delay(group),
-                "joint_recovery": joint_recovery(group, archive_first),
-                "joint_burst_sensitivity": joint_burst_sensitivity(archive_first, measured, modeled),
-            })
+            comparison["joint_burst_sensitivity"] = joint_burst_sensitivity(archive_first, measured, modeled)
         comparison.update(difference(measured, modeled, logged, logged_v1))
         comparisons.append(comparison)
     recorded = {"elapsed_ms": float(logged), "v1_ms": logged_v1}
@@ -1440,7 +1442,7 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--failure-pairs", action="store_true",
-                      help="require full pairs on every scored failure and compare failure delays with v1")
+                      help="require full pairs on all scored failures and compare delays, reversals and recovery with v1")
     mode.add_argument("--paired-costs", action="store_true",
                       help="require both full elapsedMs values per scored receipt and compare with v1")
     parser.add_argument("--timings", type=Path, action="append",
