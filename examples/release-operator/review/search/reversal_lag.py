@@ -1059,6 +1059,48 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
             "pass_savings_capacity": [pass_savings_capacity(trace) for trace in traces]}
 
 
+def review_latency_json(value, audit_id):
+    """Reproduce the pinned JS number spelling for the review hash."""
+    if type(value) not in (int, float, Decimal) or not 0 <= value < float("inf"):
+        raise ValueError(f"Invalid review latency at {audit_id}")
+    if not value:
+        return "0"
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError(f"Invalid review latency at {audit_id}") from None
+    # Never let two decimal timings use the same binary64 hash while
+    # reserving different amounts of work on the exact replay timeline.
+    shortest = Decimal(repr(number))
+    if not 0 < number < float("inf") or (type(value) is not float and shortest != value):
+        raise ValueError(f"Unrepresentable review latency at {audit_id}")
+    if 1e-6 <= number < 1e21:
+        return format(shortest, "f").removesuffix(".0")
+    mantissa, exponent = repr(number).split("e")
+    return f"{mantissa}e{int(exponent):+d}"
+
+
+def validate_review_links(steps, audit_id):
+    """Check the flat v1 review bodies and links, not signer identity."""
+    previous = "0" * 64
+    fields = {"runId", "step", "agent", "model", "verdict", "costUsd", "latencyMs",
+              "inputHash", "outputHash", "prevHash", "thisHash"}
+    for step in steps:
+        if (step.keys() != fields or step["prevHash"] != previous
+                or any(not isinstance(step[k], str) or not re.fullmatch("[0-9a-f]{64}", step[k])
+                       for k in ("inputHash", "outputHash"))):
+            raise ValueError(f"Invalid review link at {audit_id}")
+        # All other fields are validated ASCII strings. The reviewer
+        # emits numeric zero for cost and sorts the keys before hashing.
+        latency = review_latency_json(step["latencyMs"], audit_id)
+        parts = {key: json.dumps(step[key]) for key in fields - {"latencyMs", "costUsd", "thisHash"}}
+        parts.update(costUsd="0", latencyMs=latency)
+        encoded = "{" + ",".join(f'"{key}":{parts[key]}' for key in sorted(parts)) + "}"
+        previous = hashlib.sha256(encoded.encode()).hexdigest()
+        if previous != step["thisHash"]:
+            raise ValueError(f"Review digest mismatch at {audit_id}")
+
+
 def validate_reviewed_order(row):
     """Check consistency with review/index.mjs, without authenticating the log."""
     evidence = row["evidence"]
@@ -1084,6 +1126,7 @@ def validate_reviewed_order(row):
                 or step.get("verdict") != "pass" or step.get("model") != "deterministic"
                 or type(step.get("costUsd")) not in (int, float, Decimal) or step["costUsd"] != 0):
             raise ValueError(f"Invalid review for {name} at {row['id']}")
+    validate_review_links(steps, row["id"])
 
 
 def validate_probe_evidence(evidence, slot):
@@ -1132,7 +1175,8 @@ def validate_history_row(row, slot, pair, *, paired_costs):
     has_plan = isinstance(review, dict) and ("planHash" in review or "policyDigest" in review)
     steps = review.get("steps") if isinstance(review, dict) else None
     claims_reviewer = isinstance(steps, list) and any(
-        isinstance(step, dict) and ("model" in step or "costUsd" in step) for step in steps)
+        isinstance(step, dict) and {"model", "costUsd", "prevHash", "thisHash"} & step.keys()
+        for step in steps)
     if "delivery" in evidence or has_plan or claims_reviewer or (internal and "review" in evidence):
         validate_reviewed_order(row)
     # Minimal outcome fixtures can omit the summary. The pinned probe

@@ -15,6 +15,19 @@ def probe_row(slot):
                          "archive": archive, "boot": boot}}
 
 
+def link_steps(steps):
+    """Build synthetic review links with integer fixture timings."""
+    import hashlib
+    import json
+
+    previous = "0" * 64
+    for step in steps:
+        step.pop("thisHash", None)
+        step.update(prevHash=previous, inputHash="1" * 64, outputHash="2" * 64)
+        body = json.dumps(step, sort_keys=True, separators=(",", ":")).encode()
+        previous = step["thisHash"] = hashlib.sha256(body).hexdigest()
+
+
 def field_order(row, first, status, candidate=2):
     import hashlib
     import json
@@ -31,6 +44,7 @@ def field_order(row, first, status, candidate=2):
                          "model": "deterministic", "costUsd": 0,
                          "verdict": "pass", "latencyMs": 0} for step, agent in steps]}
     delivery = {"status": status, "candidate": candidate, "digest": "a"*64}
+    link_steps(review["steps"])
     row["evidence"].update(order=order, review=review, delivery=delivery)
 
 
@@ -1889,6 +1903,58 @@ class ReversalTests(unittest.TestCase):
                         replay_grid_orders(state, paired_costs=True)
             rows[i] = probe_row(i)
 
+    def test_review_latency_matches_js_number_format_without_rounding_input(self):
+        from decimal import Decimal
+        from reversal_lag import review_latency_json
+
+        for spelling in ("0", "1", "1e-7", "0.000001", "0.01121699999998782",
+                         "100000000000000000000", "1e+21"):
+            for value in (Decimal(spelling), float(spelling)):
+                self.assertEqual(review_latency_json(value, "audit-1"), spelling)
+        for value in (True, Decimal("1e-500"), Decimal("1.00000000000000001")):
+            with self.assertRaisesRegex(ValueError, "audit-1"):
+                review_latency_json(value, "audit-1")
+
+    def test_review_chain_binds_latency_before_paired_scoring(self):
+        from reversal_lag import replay_grid_orders
+
+        row = probe_row(1)
+        field_order(row, "boot", "canary", 0)
+        row["verifiedAt"] = "1970-01-01T06:00:00.002Z"
+        steps = row["evidence"]["review"]["steps"]
+        state = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+
+        def replay():
+            return replay_grid_orders(state, paired_costs=True)
+
+        # Two 1 ms probes fit before 3 ms only without the 1 ms review.
+        steps[-1]["latencyMs"] = 1
+        link_steps(steps)
+        with self.assertRaisesRegex(ValueError, "completion"):
+            replay()
+        steps[-1]["latencyMs"] = 0
+        with self.assertRaisesRegex(ValueError, "audit-1"):
+            replay()
+        # Relink the complete fixture, then splice a valid suffix from
+        # a different timing history with the same run and plan.
+        link_steps(steps)
+        replay()
+        old_last = steps[-1].copy()
+        steps[0]["latencyMs"] = 1
+        row["verifiedAt"] = "1970-01-01T06:00:00.003Z"
+        link_steps(steps)
+        replay()
+        steps[-1] = old_last
+        with self.assertRaisesRegex(ValueError, "audit-1"):
+            replay()
+        link_steps(steps)
+        for step in steps:
+            for field in ("prevHash", "thisHash", "inputHash", "outputHash"):
+                original = step.pop(field)
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "audit-1"):
+                    replay()
+                step[field] = original
+
     def test_paired_replay_requires_consistent_charter_and_review_costs(self):
         import hashlib
         import json
@@ -1945,6 +2011,7 @@ class ReversalTests(unittest.TestCase):
                   "verdict": "pass", "latencyMs": 0}
                  for name, agent in (("boot", "rGi"), ("archive", "rGi"),
                                      ("admit-reorder", "autogenous-wasm"))]
+        link_steps(steps)
         review = {"version": 1, "steps": steps,
                   "policyDigest": "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
                   "planHash": "2649cf698659f8584c3d7e08d8bd6bafcc576958aef2adb8464d0ca44d96856d"}
