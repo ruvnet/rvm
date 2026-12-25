@@ -18,6 +18,7 @@ from math import ceil, comb, floor, gcd
 from pathlib import Path
 
 PROBE_ARCHIVE_SHA256 = "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
+BASELINE_SHA256 = "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"
 V1_MS = {"archive": 24, "boot": 5}
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
@@ -1119,13 +1120,23 @@ def validate_field_orders(rows, outcomes, evicted):
     required_passes = {}
     for i, row in enumerate(rows):
         evidence = row["evidence"]
-        delivery = evidence.get("delivery")
-        if not isinstance(delivery, dict) or delivery.get("status") not in ("canary", "active", "rollback"):
+        # Legacy receipts omit delivery. An explicit record must match a
+        # final selector outcome, never an intermediate result like "eligible".
+        if "delivery" not in evidence:
             continue
-        digest = delivery.get("digest")
-        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        delivery = evidence["delivery"]
+        if delivery == {"status": "rejected"} or delivery == {"status": "baseline", "digest": BASELINE_SHA256}:
+            continue
+        status = delivery.get("status") if isinstance(delivery, dict) else None
+        if status not in ("canary", "active", "rollback"):
+            raise ValueError(f"Invalid delivery status or evidence at {row['id']}")
+        expected = {"status", "digest"} if status == "rollback" else {"status", "digest", "candidate"}
+        if delivery.keys() != expected:
+            raise ValueError(f"Invalid delivery fields at {row['id']}")
+        digest = delivery["digest"]
+        if digest == BASELINE_SHA256 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError(f"Invalid field digest at {row['id']}")
-        if delivery["status"] == "rollback":
+        if status == "rollback":
             fenced[digest] = i
             continue
         candidate = delivery.get("candidate")
@@ -1136,7 +1147,7 @@ def validate_field_orders(rows, outcomes, evicted):
         if digest in fenced and i - fenced[digest] <= 64:
             raise ValueError(f"Fenced field order at {row['id']}")
         seen = digest in last_use and i - last_use[digest] <= 64
-        active = delivery["status"] == "active"
+        active = status == "active"
         if candidates.setdefault(digest, candidate) != candidate or (seen and not active):
             raise ValueError(f"Conflicting field order identity at {row['id']}")
         if active and not seen:
