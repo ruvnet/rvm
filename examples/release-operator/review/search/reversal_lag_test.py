@@ -2232,6 +2232,48 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual((clipped["observations"], clipped["end_reason"]), (2, "missing_slot"))
         self.assertEqual(clipped["combined"], {"elapsed_delta_ms": 42, "v1_delta_ms": -86})
 
+    def test_failure_pairs_measure_burst_dependence_without_pass_times(self):
+        from reversal_lag import replay_grid_orders
+
+        def replay(sequence):
+            rows = []
+            for slot, outcome in enumerate(sequence):
+                if outcome == "gap":
+                    continue
+                evidence = {"order": ["archive", "boot"],
+                            "archive": {"ok": outcome == "pass", "elapsedMs": 10},
+                            "boot": {"ok": outcome != "both", "elapsedMs": 1 if outcome == "both" else 5}}
+                rows.append({"id": f"audit-{slot}", "mode": "audit",
+                             "actualMoneyMovedCents": 0, "evidence": evidence})
+            state = {"schema": 1, "generation": len(rows), "lastSlot": slot, "receipts": rows}
+            full = replay_grid_orders(state, paired_costs=True)["paired_costs"]
+            for row in rows:
+                if row["evidence"]["archive"]["ok"]:
+                    for check in ("archive", "boot"):
+                        del row["evidence"][check]["elapsedMs"]
+            sparse = replay_grid_orders(state, failure_pairs=True)["failure_pairs"]
+            for group, reference in zip(sparse["groups"], full["groups"], strict=True):
+                self.assertEqual(group["settings"], reference["settings"])
+                expected = [{key: item[key] for key in ("first_slot", "last_slot",
+                                                         "elapsed_delta_ms", "v1_delta_ms")}
+                            for item in reference["joint_burst_sensitivity"]["omissions"]]
+                self.assertEqual(group["joint_burst_omissions"], expected)
+                self.assertNotIn("joint_burst_sensitivity", group)
+            return next(g for g in sparse["groups"] if "cost2p8" in g["settings"])
+
+        # Boot first saves 9 ms twice but loses 5 ms on the archive failure.
+        group = replay(["pass", "both", "both", "archive"])
+        self.assertEqual(group["elapsed_delta_ms"], -13)
+        self.assertEqual(group["joint_burst_omissions"], [
+            {"first_slot": 1, "last_slot": 2, "elapsed_delta_ms": 5, "v1_delta_ms": 5}])
+        for separator in ("pass", "gap"):
+            split = replay(["both", separator, "both", "archive"])["joint_burst_omissions"]
+            self.assertEqual([(o["first_slot"], o["last_slot"], o["elapsed_delta_ms"])
+                              for o in split], [(0, 0, -4), (2, 2, -4)])
+        self.assertEqual(replay(["pass", "archive"])["joint_burst_omissions"], [])
+        only, = replay(["both", "both", "pass"])["joint_burst_omissions"]
+        self.assertEqual((only["elapsed_delta_ms"], only["v1_delta_ms"]), (0, 0))
+
     def test_one_joint_burst_can_hide_a_loss_despite_single_case_checks(self):
         from decimal import Decimal
         from reversal_lag import replay_grid_orders

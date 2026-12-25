@@ -928,29 +928,29 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
             bursts[-1].append(slot)
     logged_bursts = [(burst, terms(recorded_archive, burst)) for burst in bursts]
 
-    def joint_burst_sensitivity(archive_first, measured, modeled):
+    def joint_burst_omissions(archive_first, measured, modeled):
         """Omit each burst from both totals, keeping all later decisions fixed.
 
         This is arithmetic against the logged order, not release eligibility
         or a claim that distinct bursts represent independent incidents.
         """
-        def meets_target(cost, base):
-            return 4 * cost <= 3 * base if base else None
-
         omissions = []
         for burst, (logged_part, v1_part) in logged_bursts:
             elapsed, score = terms(archive_first, burst)
             remaining, remaining_v1 = measured - elapsed, modeled - score
             base, base_v1 = logged - logged_part, logged_v1 - v1_part
-            omissions.append({
-                "first_slot": burst[0], "last_slot": burst[-1],
-                **difference(remaining, remaining_v1, base, base_v1),
-                "elapsed_meets_25pct": meets_target(remaining, base),
-                "v1_meets_25pct": meets_target(remaining_v1, base_v1),
-            })
-        return {"elapsed_meets_25pct": meets_target(measured, logged),
-                "v1_meets_25pct": meets_target(modeled, logged_v1),
-                "omissions": omissions}
+            omission = {"first_slot": burst[0], "last_slot": burst[-1],
+                        **difference(remaining, remaining_v1, base, base_v1)}
+            # Untimed passes cancel in the difference, but their duration
+            # still belongs in the denominator of any relative saving.
+            if not failure_pairs:
+                omission.update(elapsed_meets_25pct=meets_target(remaining, base),
+                                v1_meets_25pct=meets_target(remaining_v1, base_v1))
+            omissions.append(omission)
+        return omissions
+
+    def meets_target(cost, base):
+        return 4 * cost <= 3 * base if base else None
 
     def pass_savings_capacity(trace):
         """Optimistic sensitivity bound, separate from fixed duration scores.
@@ -993,8 +993,15 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
             "joint_recovery": joint_transition_costs(group, archive_first, "same_failure"),
             "joint_reversal": joint_transition_costs(group, archive_first, "reversal"),
         }
-        if not failure_pairs:
-            comparison["joint_burst_sensitivity"] = joint_burst_sensitivity(archive_first, measured, modeled)
+        omissions = joint_burst_omissions(archive_first, measured, modeled)
+        if failure_pairs:
+            comparison["joint_burst_omissions"] = omissions
+        else:
+            comparison["joint_burst_sensitivity"] = {
+                "elapsed_meets_25pct": meets_target(measured, logged),
+                "v1_meets_25pct": meets_target(modeled, logged_v1),
+                "omissions": omissions,
+            }
         comparison.update(difference(measured, modeled, logged, logged_v1))
         comparisons.append(comparison)
     recorded = {"elapsed_ms": float(logged), "v1_ms": logged_v1}
@@ -1252,7 +1259,8 @@ def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
     """Group frozen settings by first check on recorded outcomes.
 
     failure_pairs scores every failed audit after warmup. Absolute deltas
-    match full replay under fixed durations. Totals cover failures alone.
+    match full replay under fixed durations, including when a joint burst
+    is omitted from the scores. Totals cover failures alone.
     """
     return _replay_grid_orders(checkpoint, paired_costs=paired_costs, prefix=[], failure_pairs=failure_pairs)
 
@@ -1460,7 +1468,8 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--failure-pairs", action="store_true",
-                      help="require full pairs on all scored failures and compare delays, reversals and recovery with v1")
+                      help="require pairs on all scored failures and compare delays, reversals, recovery "
+                           "and joint burst omissions with v1")
     mode.add_argument("--paired-costs", action="store_true",
                       help="require both full elapsedMs values per scored receipt and compare with v1")
     parser.add_argument("--timings", type=Path, action="append",
