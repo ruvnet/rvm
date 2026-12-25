@@ -698,6 +698,81 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(bounds()["cost16p1"]["minimum_passes"], 0)
         self.assertEqual(bounds()["cost16p1"]["target_25pct_peak_lower_us"], 0)
 
+    def test_failure_pairs_keep_pass_history_and_match_full_deltas(self):
+        from reversal_lag import replay_grid_orders
+
+        # The 32 preceding passes force boot first for all twenty settings.
+        # Deleting the passes before replay would change the initial choices.
+        rows = [probe_row(i) for i in range(34)]
+        state = {"schema": 1, "generation": len(rows), "lastSlot": 33, "receipts": rows}
+        with self.assertRaisesRegex(ValueError, "no scored failures"):
+            replay_grid_orders(state, failure_pairs=True)
+        for row in rows[32:]:
+            row["evidence"]["archive"] = {"ok": False, "error": "Archive verification failed",
+                                           "elapsedMs": 3}
+            row["evidence"]["passed"] = False
+        rows[32]["evidence"]["boot"]["elapsedMs"] = 11
+        rows[33]["evidence"]["boot"] = {"ok": False, "error": "Guest boot verification failed",
+                                        "elapsedMs": 2}
+        full = replay_grid_orders(state, paired_costs=True)["paired_costs"]
+        for row in rows[:32]:
+            for check in ("archive", "boot"):
+                del row["evidence"][check]["elapsedMs"]
+        with self.assertRaisesRegex(ValueError, "elapsedMs"):
+            replay_grid_orders(state, paired_costs=True)
+        report = replay_grid_orders(state, failure_pairs=True)
+        self.assertNotIn("paired_costs", report)
+        pairs = report["failure_pairs"]
+        self.assertEqual(pairs["slots"], [32, 33])
+        self.assertEqual(pairs["recorded"], {"elapsed_ms": 6, "v1_ms": 48})
+        self.assertEqual(sum(len(group["settings"]) for group in pairs["groups"]), 20)
+        for group, expected in zip(pairs["groups"], full["groups"], strict=True):
+            self.assertEqual(group["elapsed_delta_ms"], 10)
+            self.assertEqual(group["v1_delta_ms"], -14)
+            for key in ("settings", "elapsed_delta_ms", "v1_delta_ms"):
+                self.assertEqual(group[key], expected[key])
+        with self.assertRaisesRegex(ValueError, "exclusive"):
+            replay_grid_orders(state, paired_costs=True, failure_pairs=True)
+        del rows[33]["evidence"]["order"]
+        with self.assertRaisesRegex(ValueError, "order.*audit-33"):
+            replay_grid_orders(state, failure_pairs=True)
+
+    def test_failure_pair_cli_requires_both_timings_on_every_failure(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        rows = [probe_row(i) for i in range(3)]
+        for row in rows:
+            del row["evidence"]["archive"]["elapsedMs"], row["evidence"]["boot"]["elapsedMs"]
+        for row in rows[1:]:
+            row["evidence"]["archive"] = {"ok": False, "error": "Archive verification failed"}
+            row["evidence"]["passed"] = False
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            other = Path(directory) / "timings.json"
+            path.write_bytes(json.dumps({"schema": 1, "generation": 3, "lastSlot": 2,
+                                         "receipts": rows}).encode())
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            timing = {"model": "full-check-elapsed-ms-v1", "checkpointSha256": digest,
+                      "rows": [{"id": "audit-1", "archiveElapsedMs": 2, "bootElapsedMs": 7},
+                               {"id": "audit-2", "bootElapsedMs": 3}]}
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--checkpoint", str(path), "--failure-pairs", "--timings", str(other)]
+            other.write_text(json.dumps(timing))
+            result = subprocess.run(command, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn(b"archive elapsedMs at audit-2", result.stderr)
+            timing["rows"][1]["archiveElapsedMs"] = 4
+            other.write_text(json.dumps(timing))
+            report = json.loads(subprocess.check_output(command))
+            self.assertEqual(report["timing_source"]["checkpointSha256"], digest)
+            self.assertEqual(report["failure_pairs"]["recorded"]["elapsed_ms"], 6)
+
     def test_timing_file_matches_embedded_grid_and_binds_original_bytes(self):
         import hashlib
         import json
@@ -953,6 +1028,14 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(report["timing_source"]["contextReceipts"], 32)
             self.assertEqual(report["paired_costs"]["cases"], 64)
             for group in report["paired_costs"]["groups"]:
+                self.assertEqual((group["elapsed_delta_ms"], group["v1_delta_ms"]), (7, 5))
+
+            restricted = command.copy()
+            restricted[restricted.index("--paired-costs")] = "--failure-pairs"
+            sparse = json.loads(subprocess.check_output(restricted))
+            self.assertEqual(sparse["failure_pairs"]["slots"], [33])
+            self.assertEqual(sparse["timing_source"]["recoveredCases"], 1)
+            for group in sparse["failure_pairs"]["groups"]:
                 self.assertEqual((group["elapsed_delta_ms"], group["v1_delta_ms"]), (7, 5))
 
             # Explicit recovery cannot silently fall back without context.

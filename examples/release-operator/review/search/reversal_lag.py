@@ -400,13 +400,15 @@ def timing_windows(checkpoint, earlier):
     return windows, history
 
 
-def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), recover_warmup=False):
+def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), recover_warmup=False,
+                        failure_pairs=False):
     """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
     Earlier files require their original checkpoint and unchanged overlap.
     Only receipts retained by the target can contribute timing claims.
     Opt in to recover_warmup to use earlier outcomes as policy context.
     All newly scored receipts must have complete pairs and a recorded order.
+    In failure_pairs mode, passing outcomes supply context only.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
@@ -461,11 +463,16 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
         validated_durations(history, [int(row["id"][6:]) for row in history])
 
     # Score once, only after checking all overlapping claims and full pairs.
-    report = _replay_grid_orders(checkpoint, paired_costs=True, prefix=prefix)
+    report = _replay_grid_orders(checkpoint, paired_costs=not failure_pairs, prefix=prefix,
+                                 failure_pairs=failure_pairs)
     source = {"checkpointSha256": digest}
     if prefix:
         source["contextReceipts"] = len(prefix)
-        source["recoveredCases"] = max(WIDTHS) - report["warmup_receipts"]
+        if failure_pairs:
+            warmup_ids = {row["id"] for row in receipts[:max(WIDTHS)]}
+            source["recoveredCases"] = sum(f"audit-{slot}" in warmup_ids for slot in report["failed_slots"])
+        else:
+            source["recoveredCases"] = max(WIDTHS) - report["warmup_receipts"]
     if len(hashes) == 1:
         source["timingsSha256"] = next(iter(hashes))
     elif hashes:
@@ -783,12 +790,25 @@ def compare_paired_costs(rows, slots, groups, traces, *, start=0):
     return _compare_paired_costs(rows, slots, groups, traces, durations, start)
 
 
-def _compare_paired_costs(rows, slots, groups, traces, durations, start):
+def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, failure_pairs=False):
     """Replay fixed receipt durations. Deltas are candidate minus recorded order."""
     if not slots[start:]:
         raise ValueError("Paired replay requires scored receipts")
     rows, slots = rows[start:], slots[start:]
     v1 = V1_MS
+    if failure_pairs:
+        # Only filter after computing every policy decision on the full
+        # history. With fixed durations a double pass contributes zero to
+        # the difference, but still affects both totals and any percentage.
+        failed = [(row, slot) for row, slot in zip(rows, slots, strict=True)
+                  if not all(row["evidence"][check]["ok"] for check in v1)]
+        if not failed:
+            raise ValueError("Failure pair replay has no scored failures")
+        rows, slots = zip(*failed)
+        for slot in slots:
+            for check in v1:
+                if (slot, check) not in durations:
+                    raise ValueError(f"Missing {check} elapsedMs at audit-{slot}")
     recorded_archive = set()
     for slot, row in zip(slots, rows, strict=True):
         evidence = row["evidence"]
@@ -948,16 +968,20 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start):
     for group in groups:
         archive_first = set(group["archive_first_failed_slots"])
         measured, modeled = terms(archive_first)
-        comparisons.append({
-            "settings": group["settings"],
-            "elapsed_ms": float(measured),
-            "v1_ms": modeled,
-            "reversal_delay": reversal_delay(group),
-            "joint_recovery": joint_recovery(group, archive_first),
-            "joint_burst_sensitivity": joint_burst_sensitivity(archive_first, measured, modeled),
-            **difference(measured, modeled, logged, logged_v1),
-        })
-    return {"cases": len(slots), "recorded": {"elapsed_ms": float(logged), "v1_ms": logged_v1},
+        comparison = {"settings": group["settings"], "elapsed_ms": float(measured), "v1_ms": modeled}
+        if not failure_pairs:
+            comparison.update({
+                "reversal_delay": reversal_delay(group),
+                "joint_recovery": joint_recovery(group, archive_first),
+                "joint_burst_sensitivity": joint_burst_sensitivity(archive_first, measured, modeled),
+            })
+        comparison.update(difference(measured, modeled, logged, logged_v1))
+        comparisons.append(comparison)
+    recorded = {"elapsed_ms": float(logged), "v1_ms": logged_v1}
+    if failure_pairs:
+        # Failure totals cannot supply a full replay percentage or pass capacity.
+        return {"slots": list(slots), "recorded": recorded, "groups": comparisons}
+    return {"cases": len(slots), "recorded": recorded,
             "groups": comparisons,
             "pass_savings_capacity": [pass_savings_capacity(trace) for trace in traces]}
 
@@ -1204,14 +1228,21 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
     return rows, slots, recorded_first, outcomes
 
 
-def replay_grid_orders(checkpoint, *, paired_costs=False):
-    """Group frozen settings by their hypothetical first checks on recorded outcomes."""
-    return _replay_grid_orders(checkpoint, paired_costs=paired_costs, prefix=[])
+def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
+    """Group frozen settings by first check on recorded outcomes.
+
+    failure_pairs scores every failed audit after warmup. Absolute deltas
+    match full replay under fixed durations. Totals cover failures alone.
+    """
+    return _replay_grid_orders(checkpoint, paired_costs=paired_costs, prefix=[], failure_pairs=failure_pairs)
 
 
-def _replay_grid_orders(checkpoint, *, paired_costs, prefix):
+def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False):
     """Use only an overlap validated by timing_windows as extra context."""
-    rows, slots, recorded_first, outcomes = validate_grid_history(checkpoint, paired_costs=paired_costs)
+    if paired_costs and failure_pairs:
+        raise ValueError("Full and failure pair replay are mutually exclusive")
+    rows, slots, recorded_first, outcomes = validate_grid_history(
+        checkpoint, paired_costs=paired_costs or failure_pairs)
     target_start = len(prefix)
     if prefix:
         rows = prefix + rows
@@ -1398,16 +1429,20 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix):
         "failure_order_groups": ranked_groups,
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
-    if paired_costs:
-        report["paired_costs"] = _compare_paired_costs(rows, slots, ranked_groups, traces, durations, start)
+    if paired_costs or failure_pairs:
+        report["failure_pairs" if failure_pairs else "paired_costs"] = _compare_paired_costs(
+            rows, slots, ranked_groups, traces, durations, start, failure_pairs=failure_pairs)
     return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
-    parser.add_argument("--paired-costs", action="store_true",
-                        help="require both full elapsedMs values per scored receipt and compare with v1")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--failure-pairs", action="store_true",
+                      help="require full pairs on every scored failure and compare failure delays with v1")
+    mode.add_argument("--paired-costs", action="store_true",
+                      help="require both full elapsedMs values per scored receipt and compare with v1")
     parser.add_argument("--timings", type=Path, action="append",
                         help="repeat for complementary full-check-elapsed-ms-v1 files")
     parser.add_argument("--earlier-checkpoint", type=Path, action="append", default=[],
@@ -1415,25 +1450,26 @@ if __name__ == "__main__":
     parser.add_argument("--recover-warmup", action="store_true",
                         help="use earlier outcomes to score additional fully timed target receipts")
     args = parser.parse_args()
-    if args.recover_warmup and not (args.earlier_checkpoint and args.paired_costs):
-        parser.error("--recover-warmup requires --earlier-checkpoint and --paired-costs")
+    scoring = args.paired_costs or args.failure_pairs
+    if args.recover_warmup and not (args.earlier_checkpoint and scoring):
+        parser.error("--recover-warmup requires --earlier-checkpoint and a paired replay mode")
     if args.earlier_checkpoint and not (args.timings or args.recover_warmup):
         parser.error("--earlier-checkpoint requires --timings")
-    if args.timings and not args.paired_costs:
-        parser.error("--timings requires --paired-costs")
-    if args.paired_costs and not args.checkpoint:
-        parser.error("--paired-costs requires --checkpoint")
+    if args.timings and not scoring:
+        parser.error("--timings requires --paired-costs or --failure-pairs")
+    if scoring and not args.checkpoint:
+        parser.error("Paired replay requires --checkpoint")
     if args.timings or args.recover_warmup:
         report = replay_timing_files(Path(args.checkpoint).read_bytes(),
                                      (path.read_bytes() for path in args.timings or ()),
                                      earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint),
-                                     recover_warmup=args.recover_warmup)
+                                     recover_warmup=args.recover_warmup, failure_pairs=args.failure_pairs)
     elif args.checkpoint:
         with open(args.checkpoint, encoding="utf-8") as source:
             # Preserve the original timing precision for range and startup checks.
             checkpoint = json.load(source, object_pairs_hook=unique_checkpoint_members,
                                    parse_float=Decimal)
-        report = replay_grid_orders(checkpoint, paired_costs=args.paired_costs)
+        report = replay_grid_orders(checkpoint, paired_costs=args.paired_costs, failure_pairs=args.failure_pairs)
     else:
         report = [limits(w, p) for p in PRIORS for w in WIDTHS]
     print(json.dumps(report, indent=2))
