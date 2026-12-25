@@ -1655,6 +1655,44 @@ class ReversalTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "candidate"):
                 replay_grid_orders(state)
 
+    def test_failure_contrast_rank_on_a_two_audit_reversal(self):
+        from reversal_lag import replay_grid_orders
+
+        # Boot fails, then archive fails. The frozen grid produces three
+        # traces: BB, AB and AA. The BB to AA difference is the sum of
+        # the other two, even though all three comparisons are distinct.
+        rows = [{"id": f"audit-{i}", "mode": "audit", "actualMoneyMovedCents": 0,
+                 "evidence": {"order": ["archive", "boot"],
+                              "archive": {"ok": i == 0, "elapsedMs": 3},
+                              "boot": {"ok": i == 1, "elapsedMs": 2}}}
+                for i in range(2)]
+        state = {"schema": 1, "generation": 2, "lastSlot": 1, "receipts": rows}
+        full = replay_grid_orders(state, paired_costs=True)["failure_pair_coverage"]
+        grid = full["within_grid"]
+        self.assertEqual(grid["fully_paired_disagreements"], 119)
+        self.assertEqual(grid["distinct_contrasts"], 3)
+        self.assertEqual(grid["contrast_rank"], 2)
+        self.assertEqual(grid["fully_paired_rank"], 2)
+        self.assertEqual(full["versus_recorded"]["fully_paired_rank"], 2)
+
+        del rows[1]["evidence"]["boot"]["elapsedMs"]
+        partial = replay_grid_orders(state)["failure_pair_coverage"]
+        self.assertEqual(partial["within_grid"]["contrast_rank"], 2)
+        self.assertEqual(partial["within_grid"]["fully_paired_rank"], 1)
+        with self.assertRaisesRegex(ValueError, "audit-1"):
+            replay_grid_orders(state, paired_costs=True)
+
+    def test_failure_contrast_rank_preserves_sign_over_the_rationals(self):
+        from reversal_lag import failure_pair_coverage
+
+        # The three pair sums have determinant 2. Modulo two they would
+        # have rank two. Against each other they span just two differences.
+        groups = {(1, 2): ["A"], (1, 3): ["B"], (2, 3): ["C"]}
+        times = {(i, check): 0 for i in (1, 2, 3) for check in ("archive", "boot")}
+        full = failure_pair_coverage(groups, times, set())
+        self.assertEqual(full["versus_recorded"]["fully_paired_rank"], 3)
+        self.assertEqual(full["within_grid"]["fully_paired_rank"], 2)
+
     def test_failure_contrasts_cancel_shared_orders_and_keep_relative_sign(self):
         from reversal_lag import failure_pair_coverage
 
@@ -1686,6 +1724,7 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(coverage["within_grid"], {
             "same_failure_order": 1, "fully_paired_disagreements": 0,
             "distinct_contrasts": 3, "fully_paired_contrasts": 0, "distinct_failure_slots_compared": 3,
+            "contrast_rank": 2, "fully_paired_rank": 0,
             "comparisons_missing_timings": 5, "missing_by_slot": [
                 {"slot": 1, "missing_checks": ["boot"], "affected": 4, "sole_missing_pair_for": 2},
                 {"slot": 2, "missing_checks": ["archive", "boot"], "affected": 3, "sole_missing_pair_for": 1}]})

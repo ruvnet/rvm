@@ -1453,6 +1453,33 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
     return rows, slots, recorded_first, outcomes
 
 
+def failure_contrast_rank(contrasts):
+    """Dimension of signed order differences, independent of measured values.
+
+    Each column is one failed slot's archive-first minus boot-first delay.
+    Reversing a comparison negates its entire row and preserves rank.
+    Use exact elimination on the small grid, without a numeric tolerance.
+    This measures linear dependence, not statistical independence of audits.
+    """
+    basis = {}
+    for positive, negative in contrasts:
+        row = dict.fromkeys(positive, Fraction(1))
+        row.update(dict.fromkeys(negative, Fraction(-1)))
+        while row:
+            pivot = min(row)
+            scale = row[pivot]
+            if pivot not in basis:
+                basis[pivot] = {slot: value / scale for slot, value in row.items()}
+                break
+            for slot, value in basis[pivot].items():
+                residual = row.get(slot, 0) - scale * value
+                if residual:
+                    row[slot] = residual
+                else:
+                    del row[slot]
+    return len(basis)
+
+
 def failure_pair_coverage(groups, durations, recorded):
     """Count order comparisons on scored failures under fixed durations.
 
@@ -1496,7 +1523,10 @@ def failure_pair_coverage(groups, durations, recorded):
                 missing[slot]["affected"] += 1
                 if len(gaps) == 1:
                     missing[slot]["sole_missing_pair_for"] += 1
+        rank = failure_contrast_rank(contrasts)
+        paired_rank = rank if paired == contrasts else failure_contrast_rank(paired)
         return {"same_failure_order": same, "fully_paired_disagreements": covered,
+                "contrast_rank": rank, "fully_paired_rank": paired_rank,
                 "distinct_contrasts": len(contrasts), "fully_paired_contrasts": len(paired),
                 "distinct_failure_slots_compared": len(slots),
                 "comparisons_missing_timings": incomplete, "missing_by_slot": [missing[s] for s in sorted(missing)]}
