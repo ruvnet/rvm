@@ -13,7 +13,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
-from itertools import accumulate
+from itertools import accumulate, combinations
 from math import ceil, comb, floor, gcd
 from pathlib import Path
 
@@ -1331,6 +1331,45 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
     return rows, slots, recorded_first, outcomes
 
 
+def failure_pair_coverage(groups, durations, recorded):
+    """Count order comparisons on scored failures under fixed durations.
+
+    Each trace lists archive-first failure slots. Common orders and double
+    passes cancel in a delay difference. Count a disagreement as covered
+    only with both full durations at every differing slot. This inventory
+    never scores a partial window or replaces the strict replay checks.
+    """
+    traces = [frozenset(key) for key, names in groups.items() for _ in names]
+
+    def summarize(comparisons):
+        same = covered = incomplete = 0
+        missing = {}
+        for left, right in comparisons:
+            different = left ^ right
+            if not different:
+                same += 1
+                continue
+            gaps = [slot for slot in different
+                    if (slot, "archive") not in durations or (slot, "boot") not in durations]
+            if not gaps:
+                covered += 1
+                continue
+            incomplete += 1
+            for slot in gaps:
+                if slot not in missing:
+                    checks = [check for check in ("archive", "boot") if (slot, check) not in durations]
+                    missing[slot] = {"slot": slot, "missing_checks": checks,
+                                     "affected": 0, "sole_missing_pair_for": 0}
+                missing[slot]["affected"] += 1
+                if len(gaps) == 1:
+                    missing[slot]["sole_missing_pair_for"] += 1
+        return {"same_failure_order": same, "fully_paired_disagreements": covered,
+                "comparisons_missing_timings": incomplete, "missing_by_slot": [missing[s] for s in sorted(missing)]}
+
+    return {"within_grid": summarize(combinations(traces, 2)),
+            "versus_recorded": None if recorded is None else summarize((t, recorded) for t in traces)}
+
+
 def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
     """Group frozen settings by first check on recorded outcomes.
 
@@ -1557,6 +1596,9 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
         "compared_slots": slots[start:], "warmup_receipts": start - target_start,
         "failed_slots": sorted(failed),
         "failure_order_groups": ranked_groups,
+        "failure_pair_coverage": failure_pair_coverage(
+            failure_groups, durations, recorded_archive & failed if known_failures == failed else None
+        ) if compared else None,
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
     if paired_costs or failure_pairs:

@@ -1203,6 +1203,11 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(target["gap_lower_us"], group["failure_delta_bounds"]["lower_us"])
             target["gap_lower_us"] += 62
             target["ruled_out"] = True
+        # The partial archive timing leaves just the boot duration missing.
+        for coverage in report["failure_pair_coverage"].values():
+            gap, = coverage["missing_by_slot"]
+            self.assertEqual(gap["missing_checks"], ["archive", "boot"])
+            gap["missing_checks"] = ["boot"]
         self.assertEqual(replay_grid_orders(checkpoint), report)
         evidence["archive"]["elapsedMs"] = False
         with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
@@ -1598,6 +1603,57 @@ class ReversalTests(unittest.TestCase):
             rows[8]["evidence"]["delivery"]["candidate"] = invalid
             with self.assertRaisesRegex(ValueError, "candidate"):
                 replay_grid_orders(state)
+
+    def test_failure_pair_coverage_counts_comparisons_not_rows(self):
+        from reversal_lag import failure_pair_coverage
+
+        # Four settings, three distinct traces. One complete disagreement
+        # cannot compensate for a missing pair on another slot.
+        groups = {(): ["A", "B"], (1, 3): ["C"], (1, 2): ["D"]}
+        times = {(1, "archive"): 0, (3, "archive"): 2, (3, "boot"): 1}
+        coverage = failure_pair_coverage(groups, times, None)
+        self.assertIsNone(coverage["versus_recorded"])
+        self.assertEqual(coverage["within_grid"], {
+            "same_failure_order": 1, "fully_paired_disagreements": 0,
+            "comparisons_missing_timings": 5, "missing_by_slot": [
+                {"slot": 1, "missing_checks": ["boot"], "affected": 4, "sole_missing_pair_for": 2},
+                {"slot": 2, "missing_checks": ["archive", "boot"], "affected": 3, "sole_missing_pair_for": 1}]})
+        times[1, "boot"] = 5
+        grid = failure_pair_coverage(groups, times, set())["within_grid"]
+        self.assertEqual(grid["fully_paired_disagreements"], 2)
+        self.assertEqual(grid["missing_by_slot"][0]["sole_missing_pair_for"], 3)
+
+    def test_passing_disagreements_do_not_imply_failure_coverage(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [probe_row(i) for i in range(40)]
+        state = {"schema": 1, "generation": 40, "lastSlot": 39, "receipts": rows}
+        for row in rows:
+            for check in ("archive", "boot"):
+                del row["evidence"][check]["elapsedMs"]
+        # Initial orders differ on successful checks only. After 39 passes
+        # all twenty settings choose boot on the only archive failure.
+        evidence = rows[-1]["evidence"]
+        evidence.update(passed=False, archive={"ok": False, "error": "Archive verification failed"})
+        report = replay_grid_orders(state)
+        self.assertGreater(len(report["groups"]), 1)
+        coverage = report["failure_pair_coverage"]
+        self.assertEqual(coverage["within_grid"]["same_failure_order"], 190)
+        self.assertEqual(coverage["within_grid"]["missing_by_slot"], [])
+        self.assertEqual(coverage["versus_recorded"]["missing_by_slot"], [
+            {"slot": 39, "missing_checks": ["archive", "boot"], "affected": 20, "sole_missing_pair_for": 20}])
+        with self.assertRaisesRegex(ValueError, "audit-39"):
+            replay_grid_orders(state, failure_pairs=True)
+        evidence["archive"]["elapsedMs"] = 1
+        evidence["boot"]["elapsedMs"] = 2
+        complete = replay_grid_orders(state, failure_pairs=True)
+        self.assertEqual(complete["failure_pair_coverage"]["versus_recorded"]["fully_paired_disagreements"], 20)
+        with self.assertRaisesRegex(ValueError, "audit-0"):
+            replay_grid_orders(state, paired_costs=True)
+        del evidence["order"]
+        unknown = replay_grid_orders(state)["failure_pair_coverage"]
+        self.assertIsNone(unknown["versus_recorded"])
+        self.assertEqual(unknown["within_grid"], coverage["within_grid"])
 
     def test_pass_floor_matches_distinct_predecessor_placements(self):
         from collections import Counter
