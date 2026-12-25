@@ -1477,7 +1477,8 @@ class ReversalTests(unittest.TestCase):
         outcomes[62] = (True, False)
         with self.assertRaisesRegex(ValueError, "Fenced field order"):
             validate_field_orders(rows, outcomes, 2)
-        rows[62]["evidence"].update(passed=True, delivery={"status": "rollback", "digest": "b" * 64})
+        rows[62]["evidence"].update(passed=True, order=["archive", "boot"],
+                                    delivery={"status": "rollback", "digest": "b" * 64})
         outcomes[62] = (True, True)
         with self.assertRaisesRegex(ValueError, "Fenced field order"):
             validate_field_orders(rows, outcomes, 2)
@@ -1538,6 +1539,7 @@ class ReversalTests(unittest.TestCase):
             validate_field_orders(rows, outcomes, 0)
         field_order(rows[65], "boot", "canary", 0)
         validate_field_orders(rows, outcomes, 0)
+        field_order(rows[0], "archive", "rollback")
         rows[0]["evidence"]["delivery"] = {"status": "rollback", "digest": "a"*64}
         validate_field_orders(rows, outcomes, 0)
         field_order(rows[64], "boot", "canary", 0)
@@ -1597,6 +1599,92 @@ class ReversalTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "candidate"):
                 replay_grid_orders(state)
 
+    def test_impossible_incumbent_cannot_create_savings(self):
+        from reversal_lag import BASELINE_SHA256, replay_grid_orders
+
+        row = probe_row(1)
+        state = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+        row["evidence"].update(passed=False,
+                               archive={"ok": False, "elapsedMs": 1, "error": "Archive verification failed"},
+                               boot={"ok": False, "elapsedMs": 100, "error": "Guest boot verification failed"})
+        for delivery in ({"status": "baseline", "digest": BASELINE_SHA256},
+                         {"status": "rollback", "digest": "b" * 64}, {"status": "rejected"}):
+            for first in ("archive", "boot"):
+                field_order(row, first, delivery["status"])
+                row["evidence"]["delivery"] = delivery
+                for options in ({}, {"paired_costs": True}, {"failure_pairs": True}):
+                    with self.subTest(first=first, delivery=delivery, options=options):
+                        if first == "archive":
+                            replay_grid_orders(state, **options)
+                        else:
+                            # No prior failures. An invented boot-first comparator
+                            # would credit archive-first policies with 99 ms.
+                            with self.assertRaisesRegex(ValueError, "incumbent.*audit-1"):
+                                replay_grid_orders(state, **options)
+
+    def test_incumbent_cohorts_retention_and_recent_reversion(self):
+        import hashlib
+        from reversal_lag import validate_field_orders
+
+        rows = [probe_row(3*i) for i in range(66)]
+        train, holdout = [], []
+        for i, row in enumerate(rows[:60]):
+            bucket = hashlib.sha256(row["id"].encode()).digest()[0] % 4
+            (train if bucket else holdout).append(i)
+
+        def check(i, first, evicted=0):
+            row = rows[i]
+            field_order(row, first, "rejected")
+            row["evidence"]["delivery"] = {"status": "rejected"}
+            try:
+                validate_field_orders(rows[:i+1], outcomes[:i+1], evicted)
+            finally:
+                rows[i] = probe_row(3*i)
+
+        outcomes = [(True, True)] * len(rows)
+        for i in train[:3] + holdout[:2]:
+            outcomes[i] = (True, False)
+        check(64, "boot")
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            check(64, "archive")
+        # At 65 the oldest failure has left the 64 receipt history.
+        check(65, "archive")
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            check(65, "boot")
+        # One hidden outcome might supply a missing holdout failure.
+        outcomes[holdout[1]] = (True, True)
+        check(63, "boot", 1)
+        check(63, "archive", 1)
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            check(63, "boot")
+        # The same evicted row cannot fill both cohort deficits.
+        outcomes[train[2]] = (True, True)
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            check(63, "boot", 1)
+        # A joint failure costs four in its cohort. A tie is insufficient.
+        for i in train[:6] + holdout[:4]:
+            outcomes[i] = (True, False)
+        outcomes[holdout[6]] = (False, False)
+        check(64, "archive")
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            check(64, "boot")
+        outcomes[holdout[4]] = (True, False)
+        check(64, "boot")
+        # With a hidden archive failure a margin of five can disappear,
+        # but margins of six in both cohorts guarantee boot first.
+        outcomes[holdout[6]] = (True, True)
+        check(63, "archive", 1)
+        outcomes[holdout[5]] = (True, False)
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            check(63, "archive", 1)
+        outcomes[:61] = [(True, False)] * 61
+        outcomes[61:64] = [(False, True), (True, True), (False, True)]
+        check(64, "archive")
+        with self.assertRaisesRegex(ValueError, "incumbent"):
+            check(64, "boot")
+        outcomes[61] = (True, True)
+        check(64, "boot")
+
     def test_intermediate_status_cannot_hide_an_impossible_field_order(self):
         from reversal_lag import replay_grid_orders
 
@@ -1627,6 +1715,7 @@ class ReversalTests(unittest.TestCase):
             evidence = rows[i]["evidence"]
             for delivery in ({"status": "baseline", "digest": baseline}, {"status": "rejected"},
                              {"status": "rollback", "digest": "a" * 64}, evidence["delivery"]):
+                field_order(rows[i], "boot" if delivery["status"] == "canary" else "archive", delivery["status"])
                 evidence["delivery"] = delivery
                 replay_grid_orders(state, paired_costs=True)
             for delivery in (None, {}, {"status": "baseline"},
@@ -1654,8 +1743,7 @@ class ReversalTests(unittest.TestCase):
                   "policyDigest": "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5",
                   "planHash": "2649cf698659f8584c3d7e08d8bd6bafcc576958aef2adb8464d0ca44d96856d"}
         evidence = {"order": order, "passed": False, "review": review,
-                    "delivery": {"status": "baseline",
-                                 "digest": "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"},
+                    "delivery": {"status": "canary", "candidate": 0, "digest": "a" * 64},
                     "archive": {"ok": False, "elapsedMs": 100, "error": "Archive verification failed"},
                     "boot": {"ok": False, "elapsedMs": 1, "error": "Guest boot verification failed"}}
         row = {"version": 1, "id": "audit-1", "mode": "audit", "provider": "internal",

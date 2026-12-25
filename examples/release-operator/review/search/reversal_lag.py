@@ -1106,6 +1106,44 @@ def grid_archive_first(recent, width, prior):
     return 5 * a >= 24 * b
 
 
+def validate_incumbent_order(rows, outcomes, i, evicted):
+    """Check ledger.mjs checkOrder and policy.rs boot_first at the ADR 162 pin.
+
+    With evictions, reject only orders ruled out by the visible suffix.
+    Bounds allow either cohort for each unknown row, not inferred audit IDs.
+    """
+    start = max(0, i - 64)
+    hidden = min(evicted, 64 - (i - start))
+    # Each cohort needs a minimum boot-only count and a strictly positive
+    # boot - 5*archive - 4*joint margin. The current row is never history.
+    boots = [0, 0]
+    margin = [0, 0]
+    for j in range(start, i):
+        archive_ok, boot_ok = outcomes[j]
+        if archive_ok and boot_ok:
+            continue
+        holdout = hashlib.sha256(rows[j]["id"].encode()).digest()[0] % 4 == 0
+        if archive_ok:
+            boots[holdout] += 1
+            margin[holdout] += 1
+        else:
+            margin[holdout] -= 5 if boot_ok else 4
+
+    recent = outcomes[max(0, i - 3):i]
+    reversions = recent.count((False, True))
+    # A missing boot-only failure can improve just one cohort by one.
+    needed = sum(max(0, minimum - count, 1 - score)
+                 for minimum, count, score in zip((3, 2), boots, margin, strict=True))
+    can_boot = reversions < 2 and needed <= hidden
+    # Even assigning every unknown to the weaker cohort as archive-only
+    # cannot reverse the choice if both margins survive and no veto is possible.
+    must_boot = (needed == 0 and min(margin) > 5 * hidden
+                 and reversions + min(hidden, 3 - len(recent)) < 2)
+    boot_first = rows[i]["evidence"]["order"][0] == "boot"
+    if (boot_first and not can_boot) or (not boot_first and must_boot):
+        raise ValueError(f"Inconsistent incumbent order at {rows[i]['id']}")
+
+
 def validate_field_orders(rows, outcomes, evicted):
     """Require one common predecessor history for all recorded field orders.
 
@@ -1126,6 +1164,7 @@ def validate_field_orders(rows, outcomes, evicted):
             continue
         delivery = evidence["delivery"]
         if delivery == {"status": "rejected"} or delivery == {"status": "baseline", "digest": BASELINE_SHA256}:
+            validate_incumbent_order(rows, outcomes, i, evicted)
             continue
         status = delivery.get("status") if isinstance(delivery, dict) else None
         if status not in ("canary", "active", "rollback"):
@@ -1137,6 +1176,7 @@ def validate_field_orders(rows, outcomes, evicted):
         if digest == BASELINE_SHA256 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError(f"Invalid field digest at {row['id']}")
         if status == "rollback":
+            validate_incumbent_order(rows, outcomes, i, evicted)
             fenced[digest] = i
             continue
         candidate = delivery.get("candidate")
