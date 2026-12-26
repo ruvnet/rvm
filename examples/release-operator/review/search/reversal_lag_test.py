@@ -1917,6 +1917,24 @@ class ReversalTests(unittest.TestCase):
         self.assertIsNone(unknown["versus_recorded"])
         self.assertEqual(unknown["within_grid"], coverage["within_grid"])
 
+    def test_hidden_boot_bounds_match_nested_boot_requirements(self):
+        from reversal_lag import minimum_suffix_boot_failures
+
+        # Newest first. Enumerate every placement of boot failures. For
+        # boot-only requirements the smallest count is attainable with
+        # all archives passing. Include ties and adjacent thresholds.
+        histories = list(product((0, 1), repeat=5))
+        for size in range(1, 6):
+            for threshold in (1, 0, -23, -24, -25, -48):
+                constraints = {5: [(-24, False, "later")]}
+                constraints.setdefault(size, []).append((threshold, False, "earlier"))
+                valid = [h for h in histories if -24 * sum(h[:size]) < threshold
+                         and -24 * sum(h) < -24]
+                if valid:
+                    expected = [min(sum(h[:k]) for h in valid) for k in range(6)]
+                    self.assertEqual(minimum_suffix_boot_failures(constraints, 5),
+                                     expected, (size, threshold))
+
     def test_pass_floor_matches_distinct_predecessor_placements(self):
         from collections import Counter
         from itertools import combinations_with_replacement, permutations
@@ -1993,6 +2011,42 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incumbent.*audit-286"):
             validate_field_orders(rows, outcomes, 2)
         validate_field_orders(rows, outcomes, 3)
+
+    def test_field_boot_failure_cannot_supply_an_incumbent_archive_only_failure(self):
+        from reversal_lag import BASELINE_SHA256, replay_grid_orders
+
+        rows = [probe_row(100 + 3*i) for i in range(64)]
+        state = {"schema": 1, "generation": 65, "lastSlot": 289, "receipts": rows}
+        # Five boot failures in each cohort. One unseen archive-only
+        # failure could erase a margin of five. A joint failure costs four.
+        for i in (1, 2, 3, 4, 5, 0, 6, 8, 12, 15):
+            rows[i]["evidence"].update(passed=False, boot={
+                "ok": False, "elapsedMs": 1, "error": "Guest boot verification failed"})
+        rows[32]["evidence"].update(passed=False,
+            archive={"ok": False, "elapsedMs": 100, "error": "Archive verification failed"},
+            boot={"ok": False, "elapsedMs": 1, "error": "Guest boot verification failed"})
+
+        for delivery in ({"status": "baseline", "digest": BASELINE_SHA256},
+                         {"status": "rejected"}, {"status": "rollback", "digest": "b"*64}):
+            field_order(rows[32], "archive", delivery["status"])
+            rows[32]["evidence"]["delivery"] = delivery
+            # cost8p1 choosing boot requires the missing boot to have
+            # failed. Scoring archive first here used to invent 99 ms
+            # of savings for every rule on the first scored failure.
+            field_order(rows[0], "boot", "canary", 2)
+            for mode in ({}, {"paired_costs": True}, {"failure_pairs": True}):
+                with self.subTest(delivery=delivery, mode=mode):
+                    with self.assertRaisesRegex(ValueError, "incumbent.*audit-196"):
+                        replay_grid_orders(state, **mode)
+
+            # A missing joint failure can erase a margin of four.
+            saved = rows[15]
+            rows[15] = probe_row(145)
+            replay_grid_orders(state, paired_costs=True)
+            rows[15] = saved
+            # A field archive choice permits the missing archive-only failure.
+            field_order(rows[0], "archive", "canary", 2)
+            replay_grid_orders(state, paired_costs=True)
 
     def test_incumbent_cannot_switch_on_passes_with_the_same_hidden_history(self):
         from reversal_lag import BASELINE_SHA256, replay_grid_orders

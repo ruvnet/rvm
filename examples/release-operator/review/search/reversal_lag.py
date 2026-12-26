@@ -1226,7 +1226,8 @@ def grid_archive_first(recent, width, prior):
     return 5 * a >= 24 * b
 
 
-def validate_incumbent_order(rows, outcomes, i, evicted, pass_floor=None, *, boot_claims=()):
+def validate_incumbent_order(rows, outcomes, i, evicted, pass_floor=None, *, boot_claims=(),
+                             field_boot_floor=None):
     """Check ledger.mjs checkOrder and policy.rs boot_first at the ADR 162 pin.
 
     With evictions, reject only orders ruled out by the visible suffix.
@@ -1264,10 +1265,13 @@ def validate_incumbent_order(rows, outcomes, i, evicted, pass_floor=None, *, boo
             raise ValueError(f"Inconsistent incumbent order at {rows[i]['id']}")
         return hidden, required
 
-    if reversions + min(possible_failures, 3 - len(recent)) >= 2:
+    # A required failed boot cannot be an archive-only veto. Even a joint
+    # failure costs at most four margin points instead of five.
+    failed_boots = field_boot_floor[hidden] if field_boot_floor is not None else 0
+    if reversions + min(possible_failures - failed_boots, 3 - len(recent)) >= 2:
         return  # A possible recent archive veto suffices for this bound.
     for cohort, (count, score) in enumerate(required):
-        min_count, min_score = 0, -5 * possible_failures
+        min_count, min_score = 0, -5 * possible_failures + failed_boots
         for size, bounds in boot_claims:
             # The two unknown histories are nested suffixes. Dropping a
             # row costs at most one boot and one margin point. Restoring
@@ -1352,14 +1356,36 @@ def validate_field_orders(rows, outcomes, evicted):
     check_field_suffixes(constraints, required_passes)
     if incumbents:
         # Later active orders can require passes in shorter suffixes.
-        pass_floor = minimum_suffix_passes(required_passes, min(64, evicted))
+        limit = min(64, evicted)
+        pass_floor = minimum_suffix_passes(required_passes, limit)
+        field_boot_floor = minimum_suffix_boot_failures(constraints, limit)
         # A later decision can constrain an earlier one. Collect all
         # necessary boot bounds before testing any archive-first claim.
         boot_claims = [validate_incumbent_order(rows, outcomes, i, evicted, pass_floor)
                        for i in incumbents if rows[i]["evidence"]["order"][0] == "boot"]
         for i in incumbents:
             if rows[i]["evidence"]["order"][0] == "archive":
-                validate_incumbent_order(rows, outcomes, i, evicted, pass_floor, boot_claims=boot_claims)
+                validate_incumbent_order(rows, outcomes, i, evicted, pass_floor,
+                                         boot_claims=boot_claims, field_boot_floor=field_boot_floor)
+
+
+def minimum_suffix_boot_failures(constraints, limit):
+    """Lower bound failed boots in each hidden suffix from field choices."""
+    floors = [0] * (limit + 1)
+    for size, claims in constraints.items():
+        for threshold, archive_first, _ in claims:
+            if archive_first:
+                continue
+            # Boot requires 5*A - 24*B < threshold, even when A is zero.
+            # Equality chooses archive. A joint failure counts toward B.
+            needed = 1 + (-threshold) // 24
+            if needed <= floors[size]:
+                continue
+            # All windows end at the same missing receipt. A shorter suffix
+            # can lose at most one failed boot per removed observation.
+            for k in range(limit + 1):
+                floors[k] = max(floors[k], needed - max(0, size - k))
+    return floors
 
 
 def minimum_suffix_passes(required_passes, limit):
