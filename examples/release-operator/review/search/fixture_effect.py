@@ -12,11 +12,11 @@ is part of fixture_ms, normalized over the same 100 positions.
 import argparse
 import json
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fractions import Fraction
 from functools import lru_cache
-from itertools import accumulate
-from math import lcm
+from itertools import accumulate, combinations_with_replacement, product
+from math import factorial, lcm, prod
 
 # Archive, boot and common failure thresholds out of 1024.
 LAWS = {"stable": (832, 80, 0), "reversal": (832, 80, 0),
@@ -145,6 +145,47 @@ def boot_trigger_effect():
     return report
 
 
+def prefix_effect():
+    """Best equal-mix expectation from choosing padded or bare at each step.
+
+    Keep the original first decision. Both diagnostics always run, so the
+    choice cannot affect future observations. Reconsider padding after each
+    completed pair until it expires. This bound assumes the v1 laws are
+    known, but the regime and current outcome are hidden.
+    """
+    reference = attribution()
+    laws = {w: outcomes(LAWS[w]) for w in reference}
+    # Expected cost of boot first minus archive first in each regime.
+    delta = {w: sum((5*a - 24*b)*p for (a, b), p in law.items())
+             for w, law in laws.items()}
+    switches = {w: [Fraction()] * 16 for w in laws}
+    pairs = tuple(product((False, True), repeat=2))
+    for n in range(1, 16):
+        # Within this prefix, every permutation has the same likelihood.
+        # Keep joint failures distinct from separate failures of each check.
+        for history in combinations_with_replacement(pairs, n):
+            margin = -19 + sum(5*a - 24*b for a, b in history)
+            if not (-5*(16-n) <= margin < 0):
+                continue  # The two histories give the same decision.
+            counts = Counter(history)
+            mass = {w: prod(law[pair] ** k for pair, k in counts.items())
+                    for w, law in laws.items()}
+            # Equal priors and posterior normalization cancel in the sign.
+            # Make one shared decision before attributing it by regime.
+            if sum(mass[w] * delta[w] for w in laws) < 0:
+                copies = factorial(n) // prod(factorial(k) for k in counts.values())
+                for w in laws:
+                    switches[w][n] += copies * mass[w]
+
+    report = {}
+    for w, probabilities in switches.items():
+        change = sum(probabilities) * delta[w] / 100
+        report[w] = {"change_vs_cost16p1_ms": change,
+                     "gap_vs_cold64_ms": reference[w]["total_ms"] + change,
+                     "switch_probability_by_step": probabilities}
+    return report
+
+
 def trigger_mix():
     """How far can regime shares move before another startup rule ties?
 
@@ -197,6 +238,9 @@ if __name__ == "__main__":
     mode.add_argument("--trigger-mix", action="store_const", dest="report",
                       const=trigger_mix,
                       help="minimum regime share shift to tie the best startup rule")
+    mode.add_argument("--prefix-effect", action="store_const", dest="report",
+                      const=prefix_effect,
+                      help="bound reversible padding choices using completed pairs")
     parser.set_defaults(report=attribution)
     args = parser.parse_args()
     print(json.dumps(args.report(), default=float, indent=2))

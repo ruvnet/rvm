@@ -205,6 +205,62 @@ class FixtureEffectTests(unittest.TestCase):
         self.assertEqual(winner(4), "any_boot")
         self.assertEqual(winner(5), "boot_only")
 
+    def test_prefix_choice_against_ordered_histories(self):
+        from fixture_effect import prefix_effect
+
+        report = prefix_effect()
+        laws = {w: outcomes(LAWS[w]) for w in report}
+        for row in report.values():
+            self.assertEqual(row["switch_probability_by_step"][0], 0)
+        # Exhaust the first five completed pairs in order. Compare both
+        # choices over all possible next outcomes before choosing either.
+        for n in range(1, 6):
+            expected = dict.fromkeys(laws, Fraction())
+            for history in product(laws["stable"], repeat=n):
+                recent = [(not a, not b) for a, b in history]
+                padded = grid_archive_first(recent, 16, 1)
+                bare = grid_archive_first([(True, True)]*(16-n) + recent, 16, 1)
+                if padded == bare:
+                    continue
+                self.assertTrue(padded)
+                masses = {w: prod(law[pair] for pair in history)
+                          for w, law in laws.items()}
+                archive = boot = Fraction()
+                for w, law in laws.items():
+                    for (a, b), p in law.items():
+                        archive += masses[w] * p * (24 if a else 29)
+                        boot += masses[w] * p * (5 if b else 29)
+                if boot < archive:
+                    for w in laws:
+                        expected[w] += masses[w]
+            for w in laws:
+                self.assertEqual(report[w]["switch_probability_by_step"][n], expected[w])
+
+    def test_prefix_effect_beats_both_triggers_but_keeps_first_decision(self):
+        from fixture_effect import boot_trigger_effect, prefix_effect
+
+        report = prefix_effect()
+        triggers = boot_trigger_effect()
+        for w, row in report.items():
+            probs = row["switch_probability_by_step"]
+            self.assertEqual(len(probs), 16)
+            for step, p in enumerate(probs):
+                disagreement = (archive_probability(w, step, 16, True)
+                                - archive_probability(w, step, 16, False))
+                self.assertTrue(0 <= p <= disagreement)
+            for rival in triggers[w].values():
+                self.assertLess(row["gap_vs_cold64_ms"], rival["gap_vs_cold64_ms"])
+        self.assertEqual(report["stable"]["change_vs_cost16p1_ms"],
+                         report["reversal"]["change_vs_cost16p1_ms"])
+        self.assertGreater(report["stable"]["change_vs_cost16p1_ms"], 0)
+        # Even discarding all padding after step zero leaves its cost
+        # plus the fixed window difference from step 16 onward.
+        pmf = outcomes(LAWS["correlated"])
+        first = sum((24*b - 5*a) * p for (a, b), p in pmf.items()) / 100
+        floor = first + attribution()["correlated"]["window_ms"]
+        self.assertGreater(floor, 0)
+        self.assertGreater(report["correlated"]["gap_vs_cold64_ms"], floor)
+
     def test_padding_expires_and_window_effect_is_separate(self):
         self.assertEqual(archive_probability("correlated", 0, 16, True), 1)
         self.assertEqual(archive_probability("correlated", 0, 16, False), 0)
