@@ -1652,6 +1652,30 @@ def failure_contrast_rank(contrasts):
     return len(basis)
 
 
+def minimum_timing_recovery(by_gaps, missing, paired, paired_rank):
+    """Find the fewest missing durations to cover another disagreement.
+
+    Any useful recovery must complete all gaps of at least one comparison.
+    Each gap costs at least one measurement, so a cheapest recovery covers
+    exactly the comparisons with that gap set. Prefer more new dimensions,
+    then more comparisons, then earlier slots. This is a coverage forecast
+    only, conditional on finding valid timings in existing evidence.
+    """
+    if not by_gaps:
+        return None
+    costs = {slots: sum(len(missing[s]["missing_checks"]) for s in slots)
+             for slots in by_gaps}
+    minimum = min(costs.values())
+    candidates = []
+    for slots, contrasts in by_gaps.items():
+        if costs[slots] == minimum:
+            gain = failure_contrast_rank(paired.union(contrasts)) - paired_rank
+            candidates.append((-gain, -len(contrasts), slots))
+    negative_rank, negative_count, slots = min(candidates)
+    return {"slots": list(slots), "missing_durations": minimum,
+            "additional_comparisons": -negative_count, "additional_rank": -negative_rank}
+
+
 def failure_pair_coverage(groups, durations, recorded):
     """Count order comparisons on scored failures under fixed durations.
 
@@ -1669,6 +1693,7 @@ def failure_pair_coverage(groups, durations, recorded):
     def summarize(comparisons):
         same = covered = incomplete = 0
         missing = {}
+        by_gaps = {}
         contrasts, paired, slots = set(), set(), set()
         for left, right in comparisons:
             different = left ^ right
@@ -1687,6 +1712,7 @@ def failure_pair_coverage(groups, durations, recorded):
                 covered += 1
                 continue
             incomplete += 1
+            by_gaps.setdefault(tuple(sorted(gaps)), []).append(contrast)
             for slot in gaps:
                 if slot not in missing:
                     checks = [check for check in ("archive", "boot") if (slot, check) not in durations]
@@ -1699,6 +1725,7 @@ def failure_pair_coverage(groups, durations, recorded):
         paired_rank = rank if paired == contrasts else failure_contrast_rank(paired)
         return {"same_failure_order": same, "fully_paired_disagreements": covered,
                 "contrast_rank": rank, "fully_paired_rank": paired_rank,
+                "minimum_timing_recovery": minimum_timing_recovery(by_gaps, missing, paired, paired_rank),
                 "distinct_contrasts": len(contrasts), "fully_paired_contrasts": len(paired),
                 "distinct_failure_slots_compared": len(slots),
                 "comparisons_missing_timings": incomplete, "missing_by_slot": [missing[s] for s in sorted(missing)]}

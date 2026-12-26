@@ -1589,6 +1589,7 @@ class ReversalTests(unittest.TestCase):
             gap, = coverage["missing_by_slot"]
             self.assertEqual(gap["missing_checks"], ["archive", "boot"])
             gap["missing_checks"] = ["boot"]
+            coverage["minimum_timing_recovery"]["missing_durations"] = 1
         self.assertEqual(replay_grid_orders(checkpoint), report)
         evidence["archive"]["elapsedMs"] = False
         with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
@@ -2070,6 +2071,55 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(full["versus_recorded"]["fully_paired_contrasts"], 3)
         self.assertEqual(full, failure_pair_coverage(dict(reversed(groups.items())), times, set()))
 
+    def test_equal_recovery_cost_prefers_more_independent_contrasts(self):
+        from reversal_lag import failure_pair_coverage
+
+        # Slot 1 covers three copies of the same comparison. Slot 2
+        # covers two distinct directions because slot 3 is already timed.
+        groups = {(1,): ["A", "B", "C"], (2,): ["D"], (2, 3): ["E"]}
+        times = {(1, "archive"): 1, (2, "boot"): 1, (3, "archive"): 2, (3, "boot"): 2}
+        report = failure_pair_coverage(groups, times, set())["versus_recorded"]
+        self.assertEqual(report["minimum_timing_recovery"], {
+            "slots": [2], "missing_durations": 1, "additional_comparisons": 2, "additional_rank": 2})
+
+    def test_minimum_timing_recovery_agrees_with_exhaustive_subsets(self):
+        from reversal_lag import failure_pair_coverage
+
+        # Every incomplete comparison against the log lacks two pairs.
+        # Recovering just the most frequent slot enables nothing.
+        groups = {(1, 2): ["A", "B", "C"], (1, 3): ["D"], (1, 3, 4): ["E"], (4,): ["F"]}
+        times = {(1, "archive"): 1, (3, "boot"): 2, (4, "archive"): 3, (4, "boot"): 4}
+        missing = [(1, "boot"), (2, "archive"), (2, "boot"), (3, "archive")]
+        report = failure_pair_coverage(groups, times, set())
+        # The slot 4 contrast is already covered. Adding slots 1 and 3
+        # gives two comparisons but just one extra dimension.
+        self.assertEqual(report["versus_recorded"]["minimum_timing_recovery"], {
+            "slots": [1, 3], "missing_durations": 2, "additional_comparisons": 2, "additional_rank": 1})
+
+        for mask in range(1 << len(missing)):
+            known = dict(times)
+            known.update((key, 0) for i, key in enumerate(missing) if mask & (1 << i))
+            absent = [key for key in missing if key not in known]
+            before = failure_pair_coverage(groups, known, set())
+            for scope, counts in before.items():
+                choices = []
+                for size in range(1, len(absent) + 1):
+                    for subset in combinations(absent, size):
+                        filled = known | dict.fromkeys(subset, 0)
+                        after = failure_pair_coverage(groups, filled, set())[scope]
+                        gain = after["fully_paired_rank"] - counts["fully_paired_rank"]
+                        added = after["fully_paired_disagreements"] - counts["fully_paired_disagreements"]
+                        if added:
+                            choices.append((size, -gain, -added, sorted({s for s, _ in subset})))
+                    if choices:
+                        break
+                expected = None
+                if choices:
+                    size, rank, count, slots = min(choices)
+                    expected = {"slots": slots, "missing_durations": size,
+                                "additional_comparisons": -count, "additional_rank": -rank}
+                self.assertEqual(counts["minimum_timing_recovery"], expected, (mask, scope))
+
     def test_failure_pair_coverage_counts_comparisons_not_rows(self):
         from reversal_lag import failure_pair_coverage
 
@@ -2083,6 +2133,8 @@ class ReversalTests(unittest.TestCase):
             "same_failure_order": 1, "fully_paired_disagreements": 0,
             "distinct_contrasts": 3, "fully_paired_contrasts": 0, "distinct_failure_slots_compared": 3,
             "contrast_rank": 2, "fully_paired_rank": 0,
+            "minimum_timing_recovery": {"slots": [1], "missing_durations": 1,
+                                        "additional_comparisons": 2, "additional_rank": 1},
             "comparisons_missing_timings": 5, "missing_by_slot": [
                 {"slot": 1, "missing_checks": ["boot"], "affected": 4, "sole_missing_pair_for": 2},
                 {"slot": 2, "missing_checks": ["archive", "boot"], "affected": 3, "sole_missing_pair_for": 1}]})
