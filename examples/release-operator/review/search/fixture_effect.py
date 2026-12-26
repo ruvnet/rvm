@@ -1,0 +1,98 @@
+"""Attribute the v1 cost16p1 versus cold64 gap without sampling episodes.
+
+Assume independent uniform draws across steps, retaining the within-step
+common shock in batch.rs at 47cce74e. This is a distributional calculation,
+not a prediction of a particular seed or a measurement of field latency.
+Report modeled ms per position, always against cold64, even in a regime
+where a different baseline wins. Positive total_ms means cost16p1 is
+slower. fixture_ms changes only the initialization of the 16 row window.
+window_ms compares empty 16 and 64 row histories. first_three_fixture_ms
+is part of fixture_ms, normalized over the same 100 positions.
+"""
+import json
+from bisect import bisect_left
+from collections import defaultdict
+from fractions import Fraction
+from functools import lru_cache
+from itertools import accumulate
+from math import lcm
+
+# Archive, boot and common failure thresholds out of 1024.
+LAWS = {"stable": (832, 80, 0), "reversal": (832, 80, 0),
+        "correlated": (120, 400, 256), "quiet": (24, 40, 0),
+        "after": (60, 832, 0)}
+
+
+def outcomes(law):
+    """Mass by (archive failed, boot failed). A common shock forces both."""
+    a, b, shock = (Fraction(x, 1024) for x in law)
+    return {(False, False): (1-shock)*(1-a)*(1-b),
+            (True, False): (1-shock)*a*(1-b),
+            (False, True): (1-shock)*(1-a)*b,
+            (True, True): shock + (1-shock)*a*b}
+
+
+@lru_cache(maxsize=256)
+def margin_counts(law, n):
+    """Integer weights for 5 * archive failures minus 24 * boot failures."""
+    if not n:
+        return (0,), (0, 1)
+    pmf = outcomes(law)
+    scale = lcm(*(p.denominator for p in pmf.values()))
+    margins, cumulative = margin_counts(law, n - 1)
+    counts = defaultdict(int)
+    for (a, b), mass in pmf.items():
+        weight = int(scale * mass)
+        for i, margin in enumerate(margins):
+            counts[margin + 5*a - 24*b] += weight * (cumulative[i+1] - cumulative[i])
+    keys = tuple(sorted(counts))
+    return keys, tuple(accumulate((counts[k] for k in keys), initial=0))
+
+
+def archive_probability(world, step, width, padded):
+    """Probability of archive first before observing the current position."""
+    if not 0 <= step < 100 or width not in (2, 4, 8, 16, 32, 64) or (padded and width > 32):
+        raise ValueError("Expected a v1 position and supported history width")
+    size = min(step, width)
+    after = min(size, max(0, step - 50)) if world == "reversal" else 0
+    # The final 23 fixture rows failed archive. No fixture boot failures
+    # survive in a grid window. The prior contributes 5 - 24 to the margin.
+    threshold = 19 - (5 * min(23, width - size) if padded else 0)
+    left, prefix = margin_counts(LAWS[world], size - after)
+    right, weights = margin_counts(LAWS["after"], after)
+    # Sum over the two independent portions of the history. Include ties.
+    mass = 0
+    for i, margin in enumerate(right):
+        j = bisect_left(left, threshold - margin)
+        mass += (weights[i+1] - weights[i]) * (prefix[-1] - prefix[j])
+    return Fraction(mass, weights[-1] * prefix[-1])
+
+
+def attribution():
+    """Use a 16 row window without padding as the intermediate comparator."""
+    report = {}
+    for world in ("stable", "reversal", "correlated", "quiet"):
+        fixture = window = first_three = Fraction()
+        for step in range(100):
+            current = LAWS["after"] if world == "reversal" and step >= 50 else LAWS[world]
+            # On the current independent draw, archive first costs 24 ms
+            # extra if boot fails and saves 5 ms if archive fails. Both
+            # terms apply on a joint failure. Passes cancel.
+            delta = sum((24*b - 5*a)*p for (a, b), p in outcomes(current).items())
+            padded = archive_probability(world, step, 16, True)
+            bare = archive_probability(world, step, 16, False)
+            cold = archive_probability(world, step, 64, False)
+            fixture += (padded - bare) * delta
+            # At step 2 even two boot-only failures leave 5*15 >= 24*3
+            # with padding. Even two archive failures give 5*3 < 24 cold.
+            if step < 3:
+                first_three += (padded - bare) * delta
+            window += (bare - cold) * delta
+        report[world] = {"first_three_fixture_ms": first_three / 100,
+                         "fixture_ms": fixture / 100, "window_ms": window / 100,
+                         "total_ms": (fixture + window) / 100}
+    return report
+
+
+if __name__ == "__main__":
+    print(json.dumps(attribution(), default=float, indent=2))
