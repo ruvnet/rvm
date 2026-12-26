@@ -881,8 +881,13 @@ def compare_paired_costs(rows, slots, groups, traces, *, start=0):
     return _compare_paired_costs(rows, slots, groups, traces, durations, start)
 
 
-def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, failure_pairs=False):
-    """Replay fixed receipt durations. Deltas are candidate minus recorded order."""
+def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, failure_pairs=False,
+                          baseline_orders=None):
+    """Replay fixed durations. Main deltas remain relative to recorded order.
+
+    When supplied, rank complete baseline traces separately for elapsed
+    and v1 costs. Compare each group to the minimum total for each metric.
+    """
     if not slots[start:]:
         raise ValueError("Paired replay requires scored receipts")
     rows, slots = rows[start:], slots[start:]
@@ -1005,6 +1010,23 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
         return delays
 
     logged, logged_v1 = terms(recorded_archive)
+    baseline_report = {}
+    best = None
+    if baseline_orders:
+        # Score the same slots as the grid, using history from before any
+        # filtering. Taking per-row minima would create a hindsight oracle.
+        totals = {name: None if orders["unresolved_failed_slots"] else
+                  terms(set(orders["archive_first_failed_slots"]))
+                  for name, orders in baseline_orders.items()}
+        winners = None
+        if None not in totals.values():
+            best = tuple(min(values) for values in zip(*totals.values()))
+            winners = {metric: [name for name, cost in totals.items() if cost[i] == best[i]]
+                       for i, metric in enumerate(("elapsed", "v1"))}
+        # Select every exact tie before rounding for display.
+        baseline_report = {"best_baselines": winners, "baseline_totals": {
+            name: None if cost is None else {"elapsed_ms": float(cost[0]), "v1_ms": cost[1]}
+            for name, cost in totals.items()}}
 
     # Adjacent joint failures may share one cause. Use only scored
     # observations and never join bursts across an unobserved slot.
@@ -1132,13 +1154,16 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
                 "v1_meets_25pct": meets_target(modeled, logged_v1),
                 "omissions": omissions,
             }
+        if baseline_orders:
+            comparison["versus_best_baselines"] = (
+                difference(measured, modeled, *best) if best is not None else None)
         comparison.update(difference(measured, modeled, logged, logged_v1))
         comparisons.append(comparison)
     recorded = {"elapsed_ms": float(logged), "v1_ms": logged_v1}
     if failure_pairs:
         # Failure totals cannot supply a full replay percentage or pass capacity.
-        return {"slots": list(slots), "recorded": recorded, "groups": comparisons}
-    return {"cases": len(slots), "recorded": recorded,
+        return {"slots": list(slots), "recorded": recorded, "groups": comparisons, **baseline_report}
+    return {"cases": len(slots), "recorded": recorded, **baseline_report,
             "groups": comparisons,
             "pass_savings_capacity": [pass_savings_capacity(trace) for trace in traces]}
 
@@ -2113,10 +2138,12 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
         ) if compared else None,
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
-    if include_direction:
+    if include_direction or paired_costs or failure_pairs:
         evicted = checkpoint["generation"] - len(rows)
-        for baseline in ("cold64", "raw64", "legacy4"):
-            orders = baseline_failure_orders(slots, outcomes, start, evicted, baseline)
+        baseline_orders = {name: baseline_failure_orders(slots, outcomes, start, evicted, name)
+                           for name in ("cold64", "raw64", "legacy4")}
+    if include_direction:
+        for baseline, orders in baseline_orders.items():
             report[baseline] = orders
             first = set(orders["archive_first_failed_slots"])
             # Passing rows cost the same in either order. Never silently
@@ -2136,7 +2163,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                                   "failure_delta_bounds": bounds, "delay_direction": direction}
     if paired_costs or failure_pairs:
         report["failure_pairs" if failure_pairs else "paired_costs"] = _compare_paired_costs(
-            rows, slots, ranked_groups, traces, durations, start, failure_pairs=failure_pairs)
+            rows, slots, ranked_groups, traces, durations, start, failure_pairs=failure_pairs,
+            baseline_orders=baseline_orders)
     return report
 
 
@@ -2164,9 +2192,10 @@ if __name__ == "__main__":
                            "as an additional --timings file with --failure-pairs")
     mode.add_argument("--failure-pairs", action="store_true",
                       help="require pairs on all scored failures and compare delays, reversals, recovery "
-                           "and joint burst omissions with v1")
+                           "and joint burst omissions with v1. Rank baselines on failures only.")
     mode.add_argument("--paired-costs", action="store_true",
-                      help="require both full elapsedMs values per scored receipt and compare with v1")
+                      help="require both full elapsedMs values per scored receipt. Rank the three "
+                           "baselines separately by total elapsed and v1 delay.")
     parser.add_argument("--timings", type=Path, action="append",
                         help="repeat for complementary full-check-elapsed-ms-v1 files")
     parser.add_argument("--earlier-checkpoint", type=Path, action="append", default=[],

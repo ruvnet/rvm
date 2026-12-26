@@ -820,6 +820,58 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(bounds()["cost16p1"]["minimum_passes"], 0)
         self.assertEqual(bounds()["cost16p1"]["target_25pct_peak_lower_us"], 0)
 
+    def test_pooled_baselines_can_switch_between_elapsed_and_v1(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [probe_row(i) for i in range(3)]
+        for row, name, error in ((rows[0], "archive", "Archive verification failed"),
+                                 (rows[1], "boot", "Guest boot verification failed")):
+            row["evidence"][name] = dict(ok=False, elapsedMs=1, error=error)
+            row["evidence"]["passed"] = False
+        rows[0]["evidence"]["boot"]["elapsedMs"] = 11
+        rows[1]["evidence"]["archive"]["elapsedMs"] = 3
+        state = dict(schema=1, generation=3, lastSlot=2, receipts=rows)
+        for mode, extra in (("failure_pairs", 0), ("paired_costs", 2)):
+            result = replay_grid_orders(state, **{mode: True})[mode]
+            # One policy must cover both failures. Choosing separately
+            # per receipt would produce an impossible 2 ms baseline.
+            self.assertEqual(result["best_baselines"], dict(
+                elapsed=["legacy4"], v1=["cold64", "raw64"]))
+            self.assertEqual(result["baseline_totals"]["legacy4"]["elapsed_ms"], 5 + extra)
+            self.assertEqual(result["baseline_totals"]["cold64"]["elapsed_ms"], 13 + extra)
+            boot = next(g for g in result["groups"] if "cost2p8" in g["settings"])
+            self.assertEqual(boot["versus_best_baselines"], dict(elapsed_delta_ms=8, v1_delta_ms=0))
+        del rows[1]["evidence"]["archive"]["elapsedMs"]
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
+            replay_grid_orders(state, failure_pairs=True)
+
+    def test_baseline_ranking_precedes_display_rounding(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [probe_row(1), probe_row(2)]
+        rows[0]["evidence"].update(
+            passed=False, archive=dict(ok=False, elapsedMs=1, error="Archive verification failed"),
+            boot=dict(ok=False, elapsedMs=1.0000000000000002, error="Guest boot verification failed"))
+        state = dict(schema=1, generation=2, lastSlot=2, receipts=rows)
+        result = replay_grid_orders(state, paired_costs=True)["paired_costs"]
+        self.assertEqual({t["elapsed_ms"] for t in result["baseline_totals"].values()}, {3.0})
+        self.assertEqual(result["best_baselines"]["elapsed"], ["legacy4"])
+        boot = next(g for g in result["groups"] if "cost2p8" in g["settings"])
+        self.assertGreater(boot["versus_best_baselines"]["elapsed_delta_ms"], 0)
+
+    def test_unknown_comparator_prevents_naming_a_best_baseline(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [probe_row(i) for i in range(5, 69)]
+        rows[32]["evidence"].update(passed=False, archive=dict(
+            ok=False, elapsedMs=1, error="Archive verification failed"))
+        state = dict(schema=1, generation=68, lastSlot=68, receipts=rows)
+        result = replay_grid_orders(state, paired_costs=True)["paired_costs"]
+        self.assertIsNone(result["baseline_totals"]["cold64"])
+        self.assertIsNotNone(result["baseline_totals"]["legacy4"])
+        self.assertIsNone(result["best_baselines"])
+        self.assertTrue(all(g["versus_best_baselines"] is None for g in result["groups"]))
+
     def test_failure_pairs_keep_pass_history_and_match_full_deltas(self):
         from reversal_lag import replay_grid_orders
 
