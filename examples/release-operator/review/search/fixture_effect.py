@@ -9,6 +9,7 @@ slower. fixture_ms changes only the initialization of the 16 row window.
 window_ms compares empty 16 and 64 row histories. first_three_fixture_ms
 is part of fixture_ms, normalized over the same 100 positions.
 """
+import argparse
 import json
 from bisect import bisect_left
 from collections import defaultdict
@@ -94,5 +95,61 @@ def attribution():
     return report
 
 
+def startup_switches(pmf, *, include_joint):
+    """Probability of switching from archive first to boot first at each step.
+
+    After the first qualifying boot failure, discard only the remaining
+    fixture rows. Keep all real outcomes, both priors and the v1 rule.
+    The two histories coincide after 16 observations. Within that prefix
+    the outcome law is constant, including in the reversal world.
+    """
+    # State holds the margin without padding and whether a trigger has
+    # occurred. Removing archive failures can move the margin only down.
+    states = {(-19, False): Fraction(1)}
+    switches = []
+    for step in range(16):
+        padding = 5 * (16 - step)
+        switches.append(sum((p for (margin, seen), p in states.items()
+                             if seen and -padding <= margin < 0), Fraction()))
+        # Incorporate this step only after counting its decision.
+        following = defaultdict(Fraction)
+        for (margin, seen), weight in states.items():
+            for (a, b), p in pmf.items():
+                trigger = b and (include_joint or not a)
+                following[margin + 5*a - 24*b, seen or trigger] += weight*p
+        states = following
+    return switches
+
+
+def boot_trigger_effect():
+    """Compare two startup counterfactuals under the unchanged v1 costs.
+
+    Changes and gaps are expected ms per position over all 100 positions.
+    Negative means faster. Counts are expected switches per episode.
+    """
+    report = {}
+    for world, reference in attribution().items():
+        pmf = outcomes(LAWS[world])
+        # Boot first instead of archive first saves 24 on a boot failure
+        # and adds 5 on an archive failure. A joint failure thus saves 19.
+        delta = sum((5*a - 24*b)*p for (a, b), p in pmf.items())
+        report[world] = {}
+        for name, include_joint in (("any_boot", True), ("boot_only", False)):
+            count = sum(startup_switches(pmf, include_joint=include_joint))
+            change = count * delta / 100
+            report[world][name] = {
+                "expected_switches": count,
+                "change_vs_cost16p1_ms": change,
+                "gap_vs_cold64_ms": reference["total_ms"] + change,
+            }
+    return report
+
+
 if __name__ == "__main__":
-    print(json.dumps(attribution(), default=float, indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--boot-trigger", action="store_true",
+                        help="compare removing fixture rows after any boot failure "
+                             "or only after a boot failure with a passing archive")
+    args = parser.parse_args()
+    print(json.dumps(boot_trigger_effect() if args.boot_trigger else attribution(),
+                     default=float, indent=2))

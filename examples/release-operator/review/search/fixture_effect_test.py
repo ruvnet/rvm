@@ -78,6 +78,90 @@ class FixtureEffectTests(unittest.TestCase):
         self.assertEqual(result["window_ms"], (narrow - wide)*cost/100)
         self.assertEqual(result["total_ms"], (inherited - wide)*cost/100)
 
+    def test_boot_trigger_uses_only_completed_observations(self):
+        from fixture_effect import startup_switches
+
+        pmf = outcomes(LAWS["correlated"])
+        any_boot = startup_switches(pmf, include_joint=True)
+        exclusive = startup_switches(pmf, include_joint=False)
+        self.assertEqual(len(any_boot), 16)
+        self.assertEqual(any_boot[0], exclusive[0])
+        self.assertEqual(any_boot[0], 0)
+        # A joint failure can change the second decision only for the
+        # inclusive trigger. A boot failure alone changes it for both.
+        self.assertEqual(any_boot[1] - exclusive[1], pmf[True, True])
+        self.assertEqual(exclusive[1], pmf[False, True])
+        # On the fourth boot failure v1 is already choosing boot first.
+        self.assertEqual(startup_switches({(False, True): Fraction(1)}, include_joint=True),
+                         [0, 1, 1] + [0]*13)
+        self.assertEqual(startup_switches({(True, True): Fraction(1)}, include_joint=False),
+                         [0]*16)
+
+    def test_switch_probability_matches_direct_history(self):
+        from fixture_effect import startup_switches
+
+        pmf = outcomes(LAWS["correlated"])
+        for include_joint in (False, True):
+            switches = startup_switches(pmf, include_joint=include_joint)
+            for n in range(6):
+                expected = Fraction()
+                for history in product(pmf, repeat=n):
+                    if not any(b and (include_joint or not a) for a, b in history):
+                        continue
+                    recent = [(not a, not b) for a, b in history]
+                    padded = grid_archive_first(recent, 16, 1)
+                    # Leading passes contribute zero failures and take
+                    # exactly the places that the fixture would occupy.
+                    bare = grid_archive_first([(True, True)]*(16-n) + recent, 16, 1)
+                    if padded != bare:
+                        expected += prod(pmf[pair] for pair in history)
+                self.assertEqual(switches[n], expected)
+
+    def test_correlated_switches_by_subtracting_untriggered_histories(self):
+        from math import comb
+        from fixture_effect import startup_switches
+
+        pmf = outcomes(LAWS["correlated"])
+        # Count the complement independently. Histories without a trigger
+        # contain passes, archive failures and possibly joint failures.
+        for include_joint in (False, True):
+            switches = startup_switches(pmf, include_joint=include_joint)
+            for n, switched in enumerate(switches):
+                affected = (archive_probability("correlated", n, 16, True)
+                            - archive_probability("correlated", n, 16, False))
+                untouched = Fraction()
+                for joint in range(1 if include_joint else n + 1):
+                    for archive in range(n - joint + 1):
+                        passes = n - joint - archive
+                        a = 1 + archive + joint
+                        b = 1 + joint
+                        if 5*a < 24*b <= 5*(a + 16 - n):
+                            ways = comb(n, joint) * comb(n - joint, archive)
+                            untouched += (ways * pmf[True, True]**joint
+                                          * pmf[True, False]**archive
+                                          * pmf[False, False]**passes)
+                self.assertEqual(switched, affected - untouched)
+
+    def test_boot_trigger_tradeoff_over_full_horizon(self):
+        from fixture_effect import boot_trigger_effect
+
+        reference = attribution()
+        effects = boot_trigger_effect()
+        for name in ("any_boot", "boot_only"):
+            def change(world):
+                row = effects[world][name]
+                self.assertEqual(row["gap_vs_cold64_ms"],
+                                 reference[world]["total_ms"] + row["change_vs_cost16p1_ms"])
+                return row["change_vs_cost16p1_ms"]
+
+            # Before step 16, reversal and stable have identical laws.
+            self.assertEqual(change("stable"), change("reversal"))
+            self.assertGreater(change("stable"), 0)
+            self.assertLess(change("quiet"), 0)
+            self.assertLess(change("correlated"), 0)
+            self.assertGreater(effects["correlated"][name]["gap_vs_cold64_ms"], 0)
+            self.assertLess(effects["reversal"][name]["gap_vs_cold64_ms"], 0)
+
     def test_padding_expires_and_window_effect_is_separate(self):
         self.assertEqual(archive_probability("correlated", 0, 16, True), 1)
         self.assertEqual(archive_probability("correlated", 0, 16, False), 0)
