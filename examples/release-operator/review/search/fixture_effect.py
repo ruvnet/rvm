@@ -145,11 +145,58 @@ def boot_trigger_effect():
     return report
 
 
+def trigger_mix():
+    """How far can regime shares move before another startup rule ties?
+
+    Start with v1's equal episode shares. Hold each conditional law fixed.
+    Distance is total variation (half the sum of absolute share changes).
+    This compares modeled expectations, without replaying or resampling.
+    """
+    effects = boot_trigger_effect()
+    costs = {"cost16p1": dict.fromkeys(effects, Fraction())}
+    for name in ("any_boot", "boot_only"):
+        costs[name] = {w: row[name]["change_vs_cost16p1_ms"]
+                       for w, row in effects.items()}
+    share = Fraction(1, len(effects))
+    means = {name: sum(row.values()) * share for name, row in costs.items()}
+    best = min(means, key=means.get)
+    ties = {}
+    for name, row in costs.items():
+        if name == best:
+            continue
+        gap = {w: row[w] - costs[best][w] for w in effects}
+        dest = min(gap, key=gap.get)
+        if gap[dest] > 0:
+            ties[name] = None  # Strictly worse in every regime.
+            continue
+        weights = dict.fromkeys(effects, share)
+        remaining = means[name] - means[best]
+        # Each unit moved reduces the gap by at most source minus minimum.
+        # Filling the minimum from the largest gaps first attains that bound.
+        for source in sorted(gap, key=gap.get, reverse=True):
+            if not remaining:
+                break
+            reduction = gap[source] - gap[dest]
+            moved = min(share, remaining / reduction)
+            weights[source] -= moved
+            weights[dest] += moved
+            remaining -= moved * reduction
+        ties[name] = {"total_variation": weights[dest] - share,
+                      "shares_at_tie": weights}
+    return {"equal_mix_best": best, "change_vs_cost16p1_ms": means,
+            "pairwise_ties_with_best": ties}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--boot-trigger", action="store_true",
-                        help="compare removing fixture rows after any boot failure "
-                             "or only after a boot failure with a passing archive")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--boot-trigger", action="store_const", dest="report",
+                      const=boot_trigger_effect,
+                      help="compare removing fixture rows after any boot failure "
+                           "or only after a boot failure with a passing archive")
+    mode.add_argument("--trigger-mix", action="store_const", dest="report",
+                      const=trigger_mix,
+                      help="minimum regime share shift to tie the best startup rule")
+    parser.set_defaults(report=attribution)
     args = parser.parse_args()
-    print(json.dumps(boot_trigger_effect() if args.boot_trigger else attribution(),
-                     default=float, indent=2))
+    print(json.dumps(args.report(), default=float, indent=2))

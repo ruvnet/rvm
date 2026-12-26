@@ -162,6 +162,49 @@ class FixtureEffectTests(unittest.TestCase):
             self.assertGreater(effects["correlated"][name]["gap_vs_cold64_ms"], 0)
             self.assertLess(effects["reversal"][name]["gap_vs_cold64_ms"], 0)
 
+    def test_trigger_mix_ties_are_exact_and_nearest(self):
+        from fixture_effect import boot_trigger_effect, trigger_mix
+
+        effects = boot_trigger_effect()
+        report = trigger_mix()
+        self.assertEqual(report["equal_mix_best"], "any_boot")
+        ties = report["pairwise_ties_with_best"]
+        self.assertEqual(set(ties), {"boot_only", "cost16p1"})
+        for name, tie in ties.items():
+            weights = tie["shares_at_tie"]
+            self.assertEqual(set(weights), set(effects))
+            self.assertEqual(sum(weights.values()), 1)
+            self.assertGreaterEqual(min(weights.values()), 0)
+            distance = sum(abs(p - Fraction(1, 4)) for p in weights.values()) / 2
+            self.assertEqual(tie["total_variation"], distance)
+            gaps = {}
+            for w, row in effects.items():
+                rival = 0 if name == "cost16p1" else row[name]["change_vs_cost16p1_ms"]
+                gaps[w] = rival - row["any_boot"]["change_vs_cost16p1_ms"]
+            self.assertEqual(sum(weights[w] * gaps[w] for w in weights), 0)
+            # No redistribution of less mass can close the original gap.
+            span = max(gaps.values()) - min(gaps.values())
+            self.assertEqual(sum(gaps.values()) / 4, distance * span)
+
+    def test_five_of_two_hundred_weights_reverse_trigger_preference(self):
+        from fixture_effect import boot_trigger_effect, trigger_mix
+
+        effects = boot_trigger_effect()
+        distance = trigger_mix()["pairwise_ties_with_best"]["boot_only"]["total_variation"]
+        self.assertTrue(Fraction(4, 200) < distance < Fraction(5, 200))
+
+        def winner(shift):
+            counts = {"stable": 50 + shift, "correlated": 50 - shift,
+                      "quiet": 50, "reversal": 50}
+            costs = {"cost16p1": 0}
+            for name in ("boot_only", "any_boot"):
+                costs[name] = sum(n * effects[w][name]["change_vs_cost16p1_ms"]
+                                  for w, n in counts.items())
+            return min(costs, key=costs.get)
+
+        self.assertEqual(winner(4), "any_boot")
+        self.assertEqual(winner(5), "boot_only")
+
     def test_padding_expires_and_window_effect_is_separate(self):
         self.assertEqual(archive_probability("correlated", 0, 16, True), 1)
         self.assertEqual(archive_probability("correlated", 0, 16, False), 0)
