@@ -1248,6 +1248,69 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(scored["paired_costs"]["recorded"],
                              {"elapsed_ms": 2+7+62*2+4, "v1_ms": 63*29+24})
 
+    def test_comparison_request_tracks_partial_files_without_scoring(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        # Boot failure then archive failure. BB, AB and AA occur in
+        # the grid. Against logged AA, only slot 2 alone can help.
+        rows = [probe_row(1), probe_row(2)]
+        for row, check, error in zip(rows, ("boot", "archive"),
+                                     ("Guest boot verification failed", "Archive verification failed")):
+            evidence = row["evidence"]
+            evidence["passed"] = False
+            evidence[check] = {"ok": False, "error": error}
+            for name in ("archive", "boot"):
+                evidence[name].pop("elapsedMs", None)
+        raw = json.dumps(dict(schema=1, generation=2, lastSlot=2, receipts=rows)).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        with TemporaryDirectory() as folder:
+            current = Path(folder) / "qa"
+            current.write_bytes(raw)
+            cmd = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                   "--checkpoint", str(current)]
+
+            def request(scope="versus_recorded"):
+                result = json.loads(subprocess.check_output(cmd + ["--comparison-timing-request", scope]))
+                self.assertEqual(set(result), {"failed_slots", "timing_request", "timing_source",
+                                               "comparison_scope", "minimum_timing_recovery"})
+                self.assertEqual(result["comparison_scope"], scope)
+                return result["timing_request"]
+
+            self.assertEqual([r["id"] for r in request("within_grid")["rows"]], ["audit-1"])
+            first = request()
+            self.assertEqual(first["rows"], [dict(id="audit-2", receiptIndex=1,
+                checkpointSha256=digest, fields=["archiveElapsedMs", "bootElapsedMs"])])
+            for index, (field, value) in enumerate((("archiveElapsedMs", 3), ("bootElapsedMs", 8))):
+                reply = request()
+                entry, = reply["rows"]
+                if index:
+                    self.assertEqual(entry["fields"], ["bootElapsedMs"])
+                entry[field] = value
+                path = Path(folder) / str(index)
+                path.write_text(json.dumps(reply))
+                cmd.extend(["--timings", str(path)])
+
+            # A complete contrast still leaves another failure untimed.
+            self.assertEqual([r["id"] for r in request()["rows"]], ["audit-1"])
+            rejected = subprocess.run(cmd + ["--failure-pairs"], capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn(b"archive elapsedMs at audit-1", rejected.stderr)
+            self.assertEqual(rejected.stdout, b"")
+            last = request()
+            last["rows"][0].update(archiveElapsedMs=4, bootElapsedMs=2)
+            path = Path(folder) / "last"
+            path.write_text(json.dumps(last))
+            cmd.extend(["--timings", str(path)])
+            self.assertEqual(request()["rows"], [])
+            scored = json.loads(subprocess.check_output(cmd + ["--failure-pairs"]))
+            self.assertEqual(scored["failure_pairs"]["recorded"], {"elapsed_ms": 9, "v1_ms": 53})
+            self.assertEqual(current.read_bytes(), raw)
+
     def test_failure_request_rejects_unusable_comparators(self):
         import json
         from reversal_lag import replay_timing_files
@@ -2144,7 +2207,8 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(grid["missing_by_slot"][0]["sole_missing_pair_for"], 3)
 
     def test_passing_disagreements_do_not_imply_failure_coverage(self):
-        from reversal_lag import replay_grid_orders
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_files
 
         rows = [probe_row(i) for i in range(40)]
         state = {"schema": 1, "generation": 40, "lastSlot": 39, "receipts": rows}
@@ -2166,6 +2230,13 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(coverage["within_grid"]["missing_by_slot"], [])
         self.assertEqual(coverage["versus_recorded"]["missing_by_slot"], [
             {"slot": 39, "missing_checks": ["archive", "boot"], "affected": 20, "sole_missing_pair_for": 20}])
+        raw = json.dumps(state).encode()
+        grid = replay_timing_files(raw, [], comparison_scope="within_grid")
+        self.assertIsNone(grid["minimum_timing_recovery"])
+        self.assertEqual(grid["timing_request"]["rows"], [])
+        logged = replay_timing_files(raw, [], comparison_scope="versus_recorded")
+        self.assertEqual(logged["minimum_timing_recovery"]["additional_comparisons"], 20)
+        self.assertEqual(logged["timing_request"]["rows"][0]["id"], "audit-39")
         with self.assertRaisesRegex(ValueError, "audit-39"):
             replay_grid_orders(state, failure_pairs=True)
         evidence["archive"]["elapsedMs"] = 1

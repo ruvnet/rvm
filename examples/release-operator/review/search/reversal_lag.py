@@ -415,7 +415,8 @@ def timing_windows(checkpoint, earlier):
 
 
 def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), recover_warmup=False,
-                        failure_pairs=False, request_failures=False, request_pairs=False):
+                        failure_pairs=False, request_failures=False, request_pairs=False,
+                        comparison_scope=None):
     """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
     Earlier files require their original checkpoint and unchanged overlap.
@@ -425,11 +426,17 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     In failure_pairs mode, passing outcomes supply context only.
     request_failures lists missing measurements on scored failures only.
     request_pairs includes passing receipts needed for full replay totals.
-    Both request modes join partial inputs and return no scores.
+    comparison_scope narrows a failure request to the smallest set of
+    missing durations that would cover another order disagreement.
+    All request modes join partial inputs and return no scores.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
     """
+    if comparison_scope is not None:
+        if comparison_scope not in ("within_grid", "versus_recorded"):
+            raise ValueError("Unknown comparison scope")
+        request_failures = True
     if request_pairs and request_failures:
         raise ValueError("Choose one timing request scope")
     requesting = request_pairs or request_failures
@@ -480,7 +487,8 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     # A request shares the timing join and validation, but never scores.
     report = _replay_grid_orders(checkpoint, paired_costs=not (failure_pairs or request_failures),
                                  prefix=prefix, failure_pairs=failure_pairs,
-                                 request_digest=digest if requesting else None)
+                                 request_digest=digest if requesting else None,
+                                 comparison_scope=comparison_scope)
     source = {"checkpointSha256": digest}
     if prefix:
         source["contextReceipts"] = len(prefix)
@@ -1744,7 +1752,8 @@ def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
     return _replay_grid_orders(checkpoint, paired_costs=paired_costs, prefix=[], failure_pairs=failure_pairs)
 
 
-def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False, request_digest=None):
+def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False,
+                        request_digest=None, comparison_scope=None):
     """Use only an overlap validated by timing_windows as extra context."""
     if paired_costs and failure_pairs:
         raise ValueError("Full and failure pair replay are mutually exclusive")
@@ -1765,29 +1774,6 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
     timeline = []
     require_from = start if paired_costs and request_digest is None else None
     durations = validated_durations(rows, slots, require_pairs_from=require_from, timeline=timeline)
-    if request_digest is not None:
-        # Bind every requested field to the current snapshot. Earlier
-        # sources may fill some durations but have different row indices.
-        requests, failures = [], []
-        for i in range(start, len(rows)):
-            slot = slots[i]
-            if not all(outcomes[i]):
-                failures.append(slot)
-            elif not paired_costs:
-                continue
-            if slot not in recorded_first:
-                raise ValueError(f"Missing recorded order at audit-{slot}")
-            fields = [c + "ElapsedMs" for c in ("archive", "boot") if (slot, c) not in durations]
-            if fields:
-                requests.append({"id": rows[i]["id"], "receiptIndex": i - target_start,
-                                 "checkpointSha256": request_digest, "fields": fields})
-        report = {"failed_slots": failures, "timing_request": {
-            "model": "full-check-elapsed-ms-v1", "checkpointSha256": request_digest, "rows": requests}}
-        if paired_costs:
-            report["compared_slots"] = slots[start:]
-            report["warmup_receipts"] = start - target_start
-        return report
-
     groups = {}
     for width in WIDTHS:
         for prior in PRIORS:
@@ -1801,6 +1787,39 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
     # way. Keep their outcomes in policy history, but exclude them from the
     # comparison of possible differences in time to the first failure report.
     failed = {slots[i] for i in range(start, len(rows)) if not all(outcomes[i])}
+    failure_groups = {}
+    for archive_slots, names in groups.items():
+        key = tuple(slot for slot in archive_slots if slot in failed)
+        failure_groups.setdefault(key, []).extend(names)
+    if request_digest is not None:
+        # Bind every requested field to the current snapshot. Earlier
+        # sources may fill some durations but have different row indices.
+        requests = {}
+        for i in range(start, len(rows)):
+            slot = slots[i]
+            if not paired_costs and slot not in failed:
+                continue
+            if slot not in recorded_first:
+                raise ValueError(f"Missing recorded order at audit-{slot}")
+            fields = [c + "ElapsedMs" for c in ("archive", "boot") if (slot, c) not in durations]
+            if fields:
+                requests[slot] = {"id": rows[i]["id"], "receiptIndex": i - target_start,
+                                  "checkpointSha256": request_digest, "fields": fields}
+        report = {"failed_slots": sorted(failed)}
+        selected = list(requests.values())
+        if comparison_scope is not None:
+            recorded = {slot for slot in failed if recorded_first[slot] == "archive"}
+            coverage = failure_pair_coverage(failure_groups, durations, recorded)
+            recovery = coverage[comparison_scope]["minimum_timing_recovery"]
+            report.update(comparison_scope=comparison_scope, minimum_timing_recovery=recovery)
+            selected = [requests[s] for s in recovery["slots"]] if recovery else []
+        report["timing_request"] = {
+            "model": "full-check-elapsed-ms-v1", "checkpointSha256": request_digest, "rows": selected}
+        if paired_costs:
+            report["compared_slots"] = slots[start:]
+            report["warmup_receipts"] = start - target_start
+        return report
+
     # Keep failures visible even when they become warmup. Deadlines count
     # receipts, not elapsed slots. An overlapping snapshot can restore
     # context but never make an evicted failure a target again.
@@ -1818,10 +1837,6 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
             "last_default_comparison_generation": first_needed + RETAINED_AUDITS - 1,
             "last_retained_generation": generation + RETAINED_AUDITS - 1,
         })
-    failure_groups = {}
-    for archive_slots, names in groups.items():
-        key = tuple(slot for slot in archive_slots if slot in failed)
-        failure_groups.setdefault(key, []).extend(names)
     # For any fixed, nonnegative durations per receipt, choosing the only
     # failing check first saves the passing check's duration. A disagreement
     # on a joint failure can favor either order. Compare only groups with
@@ -2023,6 +2038,9 @@ if __name__ == "__main__":
                       help="list missing full durations for every scored receipt without scoring. "
                            "Fill timing_request rows from existing evidence and supply the object "
                            "as an additional --timings file with --paired-costs")
+    mode.add_argument("--comparison-timing-request", choices=("within_grid", "versus_recorded"),
+                      help="request the fewest missing durations for one more failure comparison. "
+                           "An empty request does not imply complete replay coverage.")
     mode.add_argument("--failure-timing-request", action="store_true",
                       help="list missing full durations for comparable failures without scoring. "
                            "Fill timing_request rows from existing evidence and supply the object "
@@ -2039,7 +2057,8 @@ if __name__ == "__main__":
     parser.add_argument("--recover-warmup", action="store_true",
                         help="use earlier outcomes to score additional fully timed target receipts")
     args = parser.parse_args()
-    requesting = args.failure_timing_request or args.paired_timing_request
+    requesting = (args.failure_timing_request or args.paired_timing_request
+                  or args.comparison_timing_request is not None)
     replay = args.paired_costs or args.failure_pairs or requesting
     if args.recover_warmup and not (args.earlier_checkpoint and replay):
         parser.error("--recover-warmup requires --earlier-checkpoint and a replay or request mode")
@@ -2055,7 +2074,8 @@ if __name__ == "__main__":
                                      earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint),
                                      recover_warmup=args.recover_warmup, failure_pairs=args.failure_pairs,
                                      request_failures=args.failure_timing_request,
-                                     request_pairs=args.paired_timing_request)
+                                     request_pairs=args.paired_timing_request,
+                                     comparison_scope=args.comparison_timing_request)
     elif args.checkpoint:
         checkpoint = parse_replay_json(Path(args.checkpoint).read_bytes())
         report = replay_grid_orders(checkpoint, paired_costs=args.paired_costs, failure_pairs=args.failure_pairs)
