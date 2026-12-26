@@ -1065,6 +1065,49 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completion interval at audit-2"):
             replay_timing_files(current, [late, boot], earlier_checkpoints=[old])
 
+    def test_failure_replay_window_tracks_context_separately_from_retention(self):
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_files
+
+        rows = [probe_row(3*i) for i in range(1, 104)]
+        rows[38]["evidence"].update(passed=False, archive={"ok": False,
+            "error": "Archive verification failed", "elapsedMs": 1})
+
+        def snapshot(generation):
+            return dict(schema=1, generation=generation, lastSlot=generation * 3,
+                        receipts=rows[max(0, generation - 64):generation])
+
+        # Slot gaps do not consume history. The failure at generation 39
+        # needs generation 7 for the widest setting, lost after generation 70.
+        old = json.dumps(snapshot(49)).encode()
+        entry = dict(slot=117, generation=39, in_comparison=True, missing_checks=[],
+                     last_default_comparison_generation=70, last_retained_generation=102)
+        for g in (49, 70, 71, 102, 103):
+            with self.subTest(generation=g):
+                state = snapshot(g)
+                result = replay_grid_orders(state, paired_costs=True)
+                self.assertEqual(result["failed_slots"], [117] if g <= 70 else [])
+                expected = [dict(entry, in_comparison=g <= 70)] if g <= 102 else []
+                self.assertEqual(result["failure_replay_window"], expected)
+                if g > 70:
+                    recovered = replay_timing_files(json.dumps(state).encode(), [],
+                        earlier_checkpoints=[old], recover_warmup=True)
+                    self.assertEqual(recovered["failed_slots"], [117] if g <= 102 else [])
+                    self.assertEqual(recovered["failure_replay_window"], [entry] if g <= 102 else [])
+
+    def test_first_failure_needs_no_warmup_and_does_not_infer_durations(self):
+        from reversal_lag import replay_grid_orders
+        rows = [probe_row(i) for i in range(1, 65)]
+        rows[0]["evidence"].update(passed=False, archive={"ok": False,
+            "error": "Archive verification failed"})
+        del rows[0]["evidence"]["boot"]["elapsedMs"]
+        state = dict(schema=1, generation=64, lastSlot=64, receipts=rows)
+        self.assertEqual(replay_grid_orders(state)["failure_replay_window"], [
+            dict(slot=1, generation=1, in_comparison=True, missing_checks=["archive", "boot"],
+                 last_default_comparison_generation=64, last_retained_generation=64)])
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-1"):
+            replay_grid_orders(state, failure_pairs=True)
+
     def test_recovered_warmup_scores_only_target_with_known_context(self):
         import hashlib
         import json
@@ -1373,6 +1416,9 @@ class ReversalTests(unittest.TestCase):
             target["gap_lower_us"] += 62
             target["ruled_out"] = True
         # The partial archive timing leaves just the boot duration missing.
+        failure, = report["failure_replay_window"]
+        self.assertEqual(failure["missing_checks"], ["archive", "boot"])
+        failure["missing_checks"] = ["boot"]
         for coverage in report["failure_pair_coverage"].values():
             gap, = coverage["missing_by_slot"]
             self.assertEqual(gap["missing_checks"], ["archive", "boot"])

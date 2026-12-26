@@ -21,6 +21,7 @@ from pathlib import Path
 PROBE_ARCHIVE_SHA256 = "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382"
 BASELINE_SHA256 = "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"
 V1_MS = {"archive": 24, "boot": 5}
+RETAINED_AUDITS = 64
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
 REVIEW_POLICY_V1 = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5"
@@ -1473,7 +1474,7 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
             or type(generation) is not int or not 0 <= generation < 2**53
             or type(cursor) is not int or not -1 <= cursor < 2**53
             or ("paused" in checkpoint and type(checkpoint["paused"]) is not bool)
-            or not isinstance(rows, list) or len(rows) != min(64, generation)):
+            or not isinstance(rows, list) or len(rows) != min(RETAINED_AUDITS, generation)):
         raise ValueError("Expected a complete retained audit checkpoint")
     slots = []
     recorded_first = {}
@@ -1710,6 +1711,23 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
     # way. Keep their outcomes in policy history, but exclude them from the
     # comparison of possible differences in time to the first failure report.
     failed = {slots[i] for i in range(start, len(rows)) if not all(outcomes[i])}
+    # Keep failures visible even when they become warmup. Deadlines count
+    # receipts, not elapsed slots. An overlapping snapshot can restore
+    # context but never make an evicted failure a target again.
+    failure_window = []
+    for i in range(target_start, len(rows)):
+        if all(outcomes[i]):
+            continue
+        generation = checkpoint["generation"] - len(rows) + i + 1
+        # Before the first eviction the fixture supplies any missing
+        # history. Later, the widest setting needs all its predecessors.
+        first_needed = max(1, generation - max(WIDTHS))
+        failure_window.append({
+            "slot": slots[i], "generation": generation, "in_comparison": i >= start,
+            "missing_checks": [c for c in ("archive", "boot") if (slots[i], c) not in durations],
+            "last_default_comparison_generation": first_needed + RETAINED_AUDITS - 1,
+            "last_retained_generation": generation + RETAINED_AUDITS - 1,
+        })
     failure_groups = {}
     for archive_slots, names in groups.items():
         key = tuple(slot for slot in archive_slots if slot in failed)
@@ -1894,6 +1912,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
         "recorded_after_both_passed": recorded_runs(after_both_passed=True),
         "compared_slots": slots[start:], "warmup_receipts": start - target_start,
         "failed_slots": sorted(failed),
+        "failure_replay_window": failure_window,
         "failure_order_groups": ranked_groups,
         "failure_pair_coverage": failure_pair_coverage(
             failure_groups, durations, recorded_archive & failed if known_failures == failed else None
