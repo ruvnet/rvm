@@ -1248,6 +1248,73 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(scored["paired_costs"]["recorded"],
                              {"elapsed_ms": 2+7+62*2+4, "v1_ms": 63*29+24})
 
+    def test_cold64_bounds_distinguish_incumbent_loss_from_simulation_tie(self):
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_files
+
+        row = probe_row(1)
+        evidence = row["evidence"]
+        evidence["passed"] = False
+        evidence["archive"] = dict(ok=False, error="Archive verification failed")
+        evidence["boot"]["elapsedMs"] = 7
+        raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        report = replay_timing_files(raw, [], bounds_only=True)
+        self.assertEqual(report["cold64"], dict(archive_first_failed_slots=[],
+                         boot_first_failed_slots=[1], unresolved_failed_slots=[]))
+        groups = report["failure_order_groups"]
+        boot = next(g for g in groups if "cost2p8" in g["settings"])
+        self.assertEqual(boot["failure_delta_bounds"]["lower_us"], 7000)
+        self.assertEqual(boot["versus_cold64"]["failure_delta_bounds"],
+                         dict(lower_us=0, upper_us=0, v1_delta_ms=0))
+        self.assertEqual(boot["versus_cold64"]["delay_direction"]["fixed_duration"], "tie")
+        archive = next(g for g in groups if "cost16p1" in g["settings"])
+        self.assertEqual(archive["versus_cold64"]["failure_delta_bounds"],
+                         dict(lower_us=-7000, upper_us=-7000, v1_delta_ms=-5))
+        self.assertNotIn("paired_costs", report)
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
+            replay_grid_orders(json.loads(raw), failure_pairs=True)
+
+    def test_cold64_drops_oldest_row_after_exact_tie(self):
+        from reversal_lag import cold64_failure_orders
+
+        # 5 * (23 + 1) == 24 * (4 + 1). A boot failure at the
+        # boundary and eviction of an archive failure break the tie.
+        history = [(False, True)] * 23 + [(True, False)] * 4 + [(True, True)] * 37
+        orders = cold64_failure_orders(list(range(66)), history + [(True, False)] * 2, 64, 19)
+        self.assertEqual(orders, dict(archive_first_failed_slots=[64],
+                                      boot_first_failed_slots=[65], unresolved_failed_slots=[]))
+
+    def test_cold64_uses_only_previous_outcomes_and_respects_eviction(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        # Slot gaps do not create observations. Four prior archive failures
+        # change the fifth choice. The fifth outcome must not change it.
+        def snapshot(first, last, failures):
+            rows = [dict(id=f"audit-{i * 2}", mode="audit", actualMoneyMovedCents=0,
+                         evidence=dict(archive=dict(ok=i not in failures), boot=dict(ok=True)))
+                    for i in range(first, last + 1)]
+            return json.dumps(dict(schema=1, generation=last, lastSlot=last * 2, receipts=rows)).encode()
+
+        initial = snapshot(1, 5, set(range(1, 6)))
+        orders = replay_timing_files(initial, [], bounds_only=True)["cold64"]
+        self.assertEqual(orders["boot_first_failed_slots"], [2, 4, 6, 8])
+        self.assertEqual(orders["archive_first_failed_slots"], [10])
+
+        # With four evictions the hidden margin can flip the first
+        # comparable failure. With one missing row it cannot flip the last.
+        current = snapshot(5, 68, {37, 68})
+        report = replay_timing_files(current, [], bounds_only=True)
+        self.assertEqual(report["cold64"]["unresolved_failed_slots"], [74])
+        self.assertEqual(report["cold64"]["boot_first_failed_slots"], [136])
+        self.assertTrue(all(g["versus_cold64"] is None for g in report["failure_order_groups"]))
+        previous = snapshot(1, 64, {37})
+        recovered = replay_timing_files(current, [], earlier_checkpoints=[previous],
+                                        recover_warmup=True, bounds_only=True)
+        self.assertEqual(recovered["cold64"]["boot_first_failed_slots"], [74, 136])
+        self.assertEqual(recovered["cold64"]["unresolved_failed_slots"], [])
+        self.assertTrue(all(g["versus_cold64"] is not None for g in recovered["failure_order_groups"]))
+
     def test_delay_direction_requires_strict_opposing_preferences(self):
         from fractions import Fraction
         from reversal_lag import delay_direction
