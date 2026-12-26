@@ -318,6 +318,60 @@ class FixtureEffectTests(unittest.TestCase):
         self.assertGreater(loss, 0)
         self.assertLess(rows["correlated"]["counts_minus_paired_ms"], 0)
 
+    def test_stable_budget_upper_bound_and_attaining_fraction(self):
+        from collections import defaultdict
+        from fixture_effect import stable_budget
+
+        result = stable_budget()
+        budget = result["equal_mix_change_ms"]["stable"]
+        cutoff = result["switch_if_likelihood_ratio_above"]
+        fraction = result["boundary_fraction_for_bound"]
+        self.assertTrue(0 <= fraction < 1)
+        laws = {w: outcomes(LAWS[w]) for w in ("stable", "correlated")}
+        delta = {w: (5*p[True, False] - 24*p[False, True] - 19*p[True, True]) / 100
+                 for w, p in laws.items()}
+        # Any admissible selection has saving <= price * budget plus all
+        # positive excesses. Verify equality without sorting the histories.
+        price = -cutoff * delta["correlated"] / delta["stable"]
+        upper = price * budget
+        spent = saved = Fraction()
+        states = {w: {(0, 0, 0): Fraction(1)} for w in laws}
+        for n in range(1, 16):
+            for w, law in laws.items():
+                following = defaultdict(Fraction)
+                for (a, b, joint), mass in states[w].items():
+                    for (x, y), p in law.items():
+                        following[a+x, b+y, joint+x*y] += mass * p
+                states[w] = following
+            for key, mass in states["stable"].items():
+                a, b, _ = key
+                if 5*(a+1) >= 24*(b+1) or 5*(a+17-n) < 24*(b+1):
+                    continue
+                cost = mass * delta["stable"]
+                gain = -states["correlated"][key] * delta["correlated"]
+                excess = gain - price * cost
+                upper += max(0, excess)
+                take = fraction if excess == 0 else int(excess > 0)
+                spent += take * cost
+                saved += take * gain
+        self.assertEqual(spent, budget)
+        self.assertEqual(saved, upper)
+        self.assertEqual(upper, result["max_correlated_saving_ms"])
+
+    def test_stable_budget_leaves_little_correlated_headroom(self):
+        from fixture_effect import stable_budget
+
+        result = stable_budget()
+        prior = result["equal_mix_change_ms"]
+        strict = result["strict_cutoff_change_ms"]
+        self.assertLessEqual(strict["stable"], prior["stable"])
+        self.assertEqual(strict["stable"], strict["reversal"])
+        self.assertLessEqual(-strict["correlated"], result["max_correlated_saving_ms"])
+        extra = result["max_extra_saving_over_equal_mix_ms"]
+        self.assertEqual(extra, result["max_correlated_saving_ms"] + prior["correlated"])
+        self.assertGreater(extra, 0)
+        self.assertLess(extra, Fraction(5, 1_000_000))
+
     def test_padding_expires_and_window_effect_is_separate(self):
         self.assertEqual(archive_probability("correlated", 0, 16, True), 1)
         self.assertEqual(archive_probability("correlated", 0, 16, False), 0)

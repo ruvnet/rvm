@@ -153,6 +153,22 @@ def _startup_costs(worlds):
     return laws, delta
 
 
+def _disagreement_masses(laws):
+    """Completed prefix probabilities where dropping padding changes order."""
+    pairs = tuple(product((False, True), repeat=2))
+    for n in range(1, 16):
+        # Within this prefix, every permutation has the same likelihood.
+        # Keep joint failures distinct from separate failures of each check.
+        for history in combinations_with_replacement(pairs, n):
+            margin = -19 + sum(5*a - 24*b for a, b in history)
+            if not (-5*(16-n) <= margin < 0):
+                continue  # The two histories give the same decision.
+            counts = Counter(history)
+            copies = factorial(n) // prod(factorial(k) for k in counts.values())
+            yield n, {w: copies * prod(law[pair] ** k for pair, k in counts.items())
+                      for w, law in laws.items()}
+
+
 def prefix_effect():
     """Best equal-mix expectation from choosing padded or bare at each step.
 
@@ -164,23 +180,11 @@ def prefix_effect():
     reference = attribution()
     laws, delta = _startup_costs(reference)
     switches = {w: [Fraction()] * 16 for w in laws}
-    pairs = tuple(product((False, True), repeat=2))
-    for n in range(1, 16):
-        # Within this prefix, every permutation has the same likelihood.
-        # Keep joint failures distinct from separate failures of each check.
-        for history in combinations_with_replacement(pairs, n):
-            margin = -19 + sum(5*a - 24*b for a, b in history)
-            if not (-5*(16-n) <= margin < 0):
-                continue  # The two histories give the same decision.
-            counts = Counter(history)
-            mass = {w: prod(law[pair] ** k for pair, k in counts.items())
-                    for w, law in laws.items()}
-            # Equal priors and posterior normalization cancel in the sign.
-            # Make one shared decision before attributing it by regime.
-            if sum(mass[w] * delta[w] for w in laws) < 0:
-                copies = factorial(n) // prod(factorial(k) for k in counts.values())
-                for w in laws:
-                    switches[w][n] += copies * mass[w]
+    for n, mass in _disagreement_masses(laws):
+        # Equal priors and posterior normalization cancel in the sign.
+        if sum(mass[w] * delta[w] for w in laws) < 0:
+            for w in laws:
+                switches[w][n] += mass[w]
 
     report = {}
     for w, probabilities in switches.items():
@@ -189,6 +193,51 @@ def prefix_effect():
                      "gap_vs_cold64_ms": reference[w]["total_ms"] + change,
                      "switch_probability_by_step": probabilities}
     return report
+
+
+def stable_budget():
+    """Bound correlated savings at the stable cost of the equal mix rule.
+
+    Preserve the first decision and all real outcomes as in prefix_effect.
+    The stable and reversal laws coincide throughout startup. Both checks
+    run, so changing an order cannot alter any later prefix probability.
+    All changes use cost16p1 as reference in modeled ms per position.
+    """
+    reference = prefix_effect()
+    laws, delta = _startup_costs(reference)
+    budget = reference["stable"]["change_vs_cost16p1_ms"]
+    # Pool ties so the deterministic cutoff needs only a likelihood ratio.
+    # Every possible prefix has positive probability in the stable regime.
+    groups = {}
+    for _, mass in _disagreement_masses(laws):
+        ratio = mass["correlated"] / mass["stable"]
+        group = groups.setdefault(ratio, dict.fromkeys(laws, Fraction()))
+        for w in laws:
+            group[w] += mass[w] * delta[w] / 100
+
+    # The ratio orders switches by correlated saving per unit of stable
+    # cost. Taking a fraction of the boundary group gives an upper bound
+    # even if every history could be selected with a different probability.
+    change = dict.fromkeys(laws, Fraction())
+    for ratio in sorted(groups, reverse=True):
+        group = groups[ratio]
+        remaining = budget - change["stable"]
+        if group["stable"] > remaining:
+            fraction = remaining / group["stable"]
+            bound = -change["correlated"] - fraction * group["correlated"]
+            saved = -reference["correlated"]["change_vs_cost16p1_ms"]
+            return {
+                "equal_mix_change_ms": {w: row["change_vs_cost16p1_ms"]
+                                        for w, row in reference.items()},
+                "strict_cutoff_change_ms": change,
+                "switch_if_likelihood_ratio_above": ratio,
+                "boundary_fraction_for_bound": fraction,
+                "max_correlated_saving_ms": bound,
+                "max_extra_saving_over_equal_mix_ms": bound - saved,
+            }
+        for w in laws:
+            change[w] += group[w]
+    raise AssertionError("Expected the equal mix budget to exclude some switches")
 
 
 def pairing_value():
@@ -289,6 +338,9 @@ if __name__ == "__main__":
     mode.add_argument("--pairing-value", action="store_const", dest="report",
                       const=pairing_value,
                       help="compare paired outcomes with current failure totals")
+    mode.add_argument("--stable-budget", action="store_const", dest="report",
+                      const=stable_budget,
+                      help="bound correlated savings at the equal mix stable cost")
     parser.set_defaults(report=attribution)
     args = parser.parse_args()
     print(json.dumps(args.report(), default=float, indent=2))
