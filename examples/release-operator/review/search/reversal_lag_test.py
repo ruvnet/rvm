@@ -1164,6 +1164,88 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(full["paired_costs"]["recorded"], {"elapsed_ms": 135, "v1_ms": 1856})
         self.assertIn(2, next(g for g in full["groups"] if "cost8p1" in g["settings"])["archive_first_slots"])
 
+    def test_failure_request_rejects_unusable_comparators(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        row = probe_row(1)
+        row["evidence"].update(passed=False, archive={"ok": False,
+            "error": "Archive verification failed"})
+
+        def request():
+            raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+            return replay_timing_files(raw, [], request_failures=True)
+
+        row["evidence"]["boot"]["elapsedMs"] = 0
+        with self.assertRaisesRegex(ValueError, "boot"):
+            request()
+        del row["evidence"]["boot"]["elapsedMs"]
+        del row["evidence"]["order"]
+        with self.assertRaisesRegex(ValueError, "Missing recorded order"):
+            request()
+        del row["actualMoneyMovedCents"]
+        with self.assertRaisesRegex(ValueError, "Missing audit amount"):
+            request()
+
+    def test_failure_request_uses_target_indices_after_partial_recovery(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        rows = [probe_row(i * 3) for i in range(1, 97)]
+        for i in (0, 32, 95):
+            rows[i]["evidence"].update(passed=False, archive={
+                "ok": False, "error": "Archive verification failed"})
+            del rows[i]["evidence"]["boot"]["elapsedMs"]
+        with TemporaryDirectory() as folder:
+            old, current, source, reply = (Path(folder) / name for name in
+                                           ("old", "current", "source", "reply"))
+            for path, end in ((old, 64), (current, 96)):
+                path.write_text(json.dumps(dict(schema=1, generation=end, lastSlot=end * 3,
+                                                receipts=rows[end-64:end])))
+            digest = hashlib.sha256(current.read_bytes()).hexdigest()
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--checkpoint", str(current), "--failure-timing-request"]
+            default = json.loads(subprocess.check_output(command))
+            self.assertEqual(default["failed_slots"], [288])
+            source.write_text(json.dumps(dict(model="full-check-elapsed-ms-v1",
+                checkpointSha256=hashlib.sha256(old.read_bytes()).hexdigest(),
+                rows=[dict(id="audit-99", receiptIndex=32, archiveElapsedMs=2)])))
+            command.extend(["--recover-warmup", "--earlier-checkpoint", str(old),
+                            "--timings", str(source)])
+            result = json.loads(subprocess.check_output(command))
+            self.assertEqual(set(result), {"failed_slots", "timing_request", "timing_source"})
+            self.assertEqual(result["failed_slots"], [99, 288])
+            self.assertEqual(result["timing_source"]["recoveredCases"], 1)
+            request = result["timing_request"]
+            self.assertEqual(request, dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
+                rows=[dict(id="audit-99", receiptIndex=0, checkpointSha256=digest,
+                           fields=["bootElapsedMs"]),
+                      dict(id="audit-288", receiptIndex=63, checkpointSha256=digest,
+                           fields=["archiveElapsedMs", "bootElapsedMs"])]))
+            # Empty requests are not measurements. Complete the synthetic
+            # reply, then compare the same targets with the original v1.
+            score = command + ["--timings", str(reply)]
+            score[score.index("--failure-timing-request")] = "--failure-pairs"
+            reply.write_text(json.dumps(request))
+            rejected = subprocess.run(score, capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(rejected.stdout, b"")
+            request["rows"][0]["bootElapsedMs"] = 7
+            request["rows"][1].update(archiveElapsedMs=4, bootElapsedMs=8)
+            reply.write_text(json.dumps(request))
+            scored = json.loads(subprocess.check_output(score))
+            self.assertEqual(scored["failure_pairs"]["recorded"], {"elapsed_ms": 6, "v1_ms": 48})
+            filled = json.loads(subprocess.check_output(command + ["--timings", str(reply)]))
+            self.assertEqual(filled["timing_request"]["rows"], [])
+            current.write_bytes(current.read_bytes() + b"\n")
+            stale = subprocess.run(score, capture_output=True)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn(b"Checkpoint digest mismatch", stale.stderr)
+
     def test_recovery_cli_exposes_a_penalty_hidden_by_the_default_warmup(self):
         import json
         import subprocess
