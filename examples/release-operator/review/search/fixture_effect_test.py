@@ -261,6 +261,63 @@ class FixtureEffectTests(unittest.TestCase):
         self.assertGreater(floor, 0)
         self.assertGreater(report["correlated"]["gap_vs_cold64_ms"], floor)
 
+    def test_equal_totals_hide_opposite_next_decisions(self):
+        # Both histories have two archive failures and one boot failure.
+        joint = [(True, True), (True, False), (False, False)]
+        separate = [(True, False), (True, False), (False, True)]
+
+        def boot_minus_archive(history):
+            recent = [(not a, not b) for a, b in history]
+            self.assertTrue(grid_archive_first(recent, 16, 1))
+            self.assertFalse(grid_archive_first([(True, True)]*13 + recent, 16, 1))
+            gap = Fraction()
+            for world in ("stable", "reversal", "correlated", "quiet"):
+                law = outcomes(LAWS[world])
+                likelihood = prod(law[pair] for pair in history)
+                for (a, b), p in law.items():
+                    gap += likelihood * p * ((5 if b else 29) - (24 if a else 29))
+            return gap
+
+        # The common normalization is positive. Pool six permutations
+        # with a joint failure and three with separate failures.
+        first, second = boot_minus_archive(joint), boot_minus_archive(separate)
+        self.assertLess(first, 0)
+        self.assertGreater(second, 0)
+        self.assertLess(6*first + 3*second, 0)
+
+    def test_pairing_value_by_independent_joint_count_sum(self):
+        from math import comb
+        from fixture_effect import pairing_value
+
+        result = pairing_value()
+        rows = result["by_world"]
+        laws = {w: outcomes(LAWS[w]) for w in rows}
+        reference = attribution()
+        costs = {w: reference[w]["total_ms"] for w in rows}
+        for n in range(1, 16):
+            for a, b in product(range(n+1), repeat=2):
+                if 5*(a+1) >= 24*(b+1) or 5*(a+17-n) < 24*(b+1):
+                    continue
+                changes = {}
+                for w, law in laws.items():
+                    # Choose the archive failure positions, then the boot
+                    # failures inside and outside that set.
+                    mass = sum(comb(n, a)*comb(a, j)*comb(n-a, b-j)
+                               * law[True, True]**j * law[True, False]**(a-j)
+                               * law[False, True]**(b-j) * law[False, False]**(n-a-b+j)
+                               for j in range(max(0, a+b-n), min(a, b)+1))
+                    changes[w] = mass * (5*law[True, False] - 24*law[False, True]
+                                         - 19*law[True, True]) / 100
+                if sum(changes.values()) < 0:
+                    for w in rows:
+                        costs[w] += changes[w]
+        for w, row in rows.items():
+            self.assertEqual(row["counts_gap_vs_cold64_ms"], costs[w])
+        loss = sum(costs[w] - rows[w]["paired_gap_vs_cold64_ms"] for w in rows) / 4
+        self.assertEqual(result["equal_mix_loss_ms"], loss)
+        self.assertGreater(loss, 0)
+        self.assertLess(rows["correlated"]["counts_minus_paired_ms"], 0)
+
     def test_padding_expires_and_window_effect_is_separate(self):
         self.assertEqual(archive_probability("correlated", 0, 16, True), 1)
         self.assertEqual(archive_probability("correlated", 0, 16, False), 0)

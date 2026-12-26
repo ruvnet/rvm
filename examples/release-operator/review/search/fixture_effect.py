@@ -145,6 +145,14 @@ def boot_trigger_effect():
     return report
 
 
+def _startup_costs(worlds):
+    """Joint laws and expected boot first minus archive first costs."""
+    laws = {w: outcomes(LAWS[w]) for w in worlds}
+    delta = {w: sum((5*a - 24*b)*p for (a, b), p in law.items())
+             for w, law in laws.items()}
+    return laws, delta
+
+
 def prefix_effect():
     """Best equal-mix expectation from choosing padded or bare at each step.
 
@@ -154,10 +162,7 @@ def prefix_effect():
     known, but the regime and current outcome are hidden.
     """
     reference = attribution()
-    laws = {w: outcomes(LAWS[w]) for w in reference}
-    # Expected cost of boot first minus archive first in each regime.
-    delta = {w: sum((5*a - 24*b)*p for (a, b), p in law.items())
-             for w, law in laws.items()}
+    laws, delta = _startup_costs(reference)
     switches = {w: [Fraction()] * 16 for w in laws}
     pairs = tuple(product((False, True), repeat=2))
     for n in range(1, 16):
@@ -184,6 +189,46 @@ def prefix_effect():
                      "gap_vs_cold64_ms": reference[w]["total_ms"] + change,
                      "switch_probability_by_step": probabilities}
     return report
+
+
+def pairing_value():
+    """Value of retaining joint failures beyond the two failure counts.
+
+    Compare the same reversible startup choices as prefix_effect, using only
+    the current totals and prefix length for the restricted decision. The
+    underlying draws still include the common shock. All costs are modeled
+    ms per position over the same 100 positions. Positive loss favors pairs.
+    """
+    paired = prefix_effect()
+    laws, delta = _startup_costs(paired)
+    # Pool every ordered history with these totals before choosing. Taking
+    # the minimum inside this sum would leak the hidden joint count.
+    states = {w: {(0, 0): Fraction(1)} for w in laws}
+    switches = {w: [Fraction()] * 16 for w in laws}
+    for n in range(1, 16):
+        for w, law in laws.items():
+            following = defaultdict(Fraction)
+            for (archives, boots), mass in states[w].items():
+                for (a, b), p in law.items():
+                    following[archives + a, boots + b] += mass * p
+            states[w] = following
+        for a, b in product(range(n + 1), repeat=2):
+            if not -5*(16-n) <= 5*a - 24*b - 19 < 0:
+                continue
+            if sum(states[w][a, b] * delta[w] for w in laws) < 0:
+                for w in laws:
+                    switches[w][n] += states[w][a, b]
+
+    by_world = {}
+    for w, row in paired.items():
+        change = sum(switches[w]) * delta[w] / 100
+        loss = change - row["change_vs_cost16p1_ms"]
+        by_world[w] = {"paired_gap_vs_cold64_ms": row["gap_vs_cold64_ms"],
+                       "counts_gap_vs_cold64_ms": row["gap_vs_cold64_ms"] + loss,
+                       "counts_minus_paired_ms": loss}
+    return {"equal_mix_loss_ms": sum(r["counts_minus_paired_ms"]
+                                     for r in by_world.values()) / len(laws),
+            "by_world": by_world}
 
 
 def trigger_mix():
@@ -241,6 +286,9 @@ if __name__ == "__main__":
     mode.add_argument("--prefix-effect", action="store_const", dest="report",
                       const=prefix_effect,
                       help="bound reversible padding choices using completed pairs")
+    mode.add_argument("--pairing-value", action="store_const", dest="report",
+                      const=pairing_value,
+                      help="compare paired outcomes with current failure totals")
     parser.set_defaults(report=attribution)
     args = parser.parse_args()
     print(json.dumps(args.report(), default=float, indent=2))
