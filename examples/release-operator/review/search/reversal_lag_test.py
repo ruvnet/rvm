@@ -3203,6 +3203,59 @@ class ReversalTests(unittest.TestCase):
         near = replay(last_cost=Decimal("6.9999999999999999999"))
         self.assertEqual(near["elapsed"]["omitted_starts"], [0, 2])
 
+    def test_target_can_depend_on_one_run_even_if_preference_survives(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        def replay(first=3, mode="paired_costs"):
+            rows = []
+            for slot, archive in enumerate((first, 8, 4)):
+                evidence = {"order": ["archive", "boot"],
+                            "archive": {"ok": True, "elapsedMs": archive},
+                            "boot": {"ok": slot == 1, "elapsedMs": 2}}
+                rows.append({"id": f"audit-{slot}", "mode": "audit",
+                             "actualMoneyMovedCents": 0, "evidence": evidence})
+            state = {"schema": 1, "generation": 3, "lastSlot": 2, "receipts": rows}
+            groups = replay_grid_orders(state, **{mode: True})[mode]["groups"]
+            return next(g for g in groups if "cost2p8" in g["settings"])
+
+        # Boot first costs 14 vs 21 ms. Without slot 2 it still wins
+        # 12 vs 15, but misses 25%. With v1 either single run suffices.
+        group = replay()
+        self.assertEqual(group["minimum_run_omissions"]["elapsed"]["omitted_starts"], [2, 0])
+        target = group["minimum_target_omissions"]
+        self.assertEqual(target["elapsed"], {"omitted_starts": [2], "remaining_meets_25pct": False})
+        self.assertEqual(target["v1"], {"omitted_starts": [0, 2], "remaining_meets_25pct": False})
+        self.assertNotIn("minimum_target_omissions", replay(mode="failure_pairs"))
+        # Equality survives. Rounding to a float before ranking would tie the runs.
+        self.assertEqual(replay(4)["minimum_target_omissions"]["elapsed"]["omitted_starts"], [0, 2])
+        near = replay(Decimal("3.9999999999999999999"))
+        self.assertEqual(near["minimum_target_omissions"]["elapsed"]["omitted_starts"], [2])
+
+    def test_minimum_target_witness_matches_exhaustive_run_removal(self):
+        from reversal_lag import minimum_target_omissions
+
+        # Include zero baseline, exact equality, and opposing contributions.
+        for pairs in product(((0, 0), (0, 1), (4, 3), (5, 1), (1, 5)), repeat=4):
+            runs = [(i, base, cost) for i, (base, cost) in enumerate(pairs)]
+            for passing in (0, 2):
+                base = passing + sum(b for _, b, _ in runs)
+                cost = passing + sum(c for _, _, c in runs)
+
+                def remaining(indices):
+                    b = base - sum(pairs[i][0] for i in indices)
+                    c = cost - sum(pairs[i][1] for i in indices)
+                    return 4*c <= 3*b if b else None
+
+                expected = next(k for k in range(5) if any(
+                    remaining(indices) is not True for indices in combinations(range(4), k)))
+                result = minimum_target_omissions(base, cost, runs)
+                starts = result["omitted_starts"]
+                self.assertEqual(len(set(starts)), expected)
+                self.assertEqual(len(starts), expected)
+                self.assertIs(result["remaining_meets_25pct"], remaining(starts))
+                self.assertIsNot(remaining(starts), True)
+
     def test_delay_after_pass_can_reverse_v1_ranking(self):
         from reversal_lag import replay_grid_orders
 

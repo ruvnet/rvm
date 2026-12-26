@@ -811,6 +811,27 @@ def consecutive_runs(slots):
     return runs
 
 
+def minimum_target_omissions(base, cost, runs):
+    """Fewest whole failure runs to lose support for a 25% saving.
+
+    For a positive recorded total, equality qualifies. Removing the k
+    largest contributions to 3*base - 4*cost minimizes the remaining
+    margin for that k. Ignore empty runs so a zero denominator is reached
+    without redundant omissions. A zero denominator is undefined, even
+    when both totals vanish. Keep all passes and the decision history.
+    """
+    ranked = sorted(((start, b, c) for start, b, c in runs if b or c),
+                    key=lambda item: (4 * item[2] - 3 * item[1], item[0]))
+    omitted = []
+    for start, b, c in ranked:
+        if not base or 4 * cost > 3 * base:
+            break
+        omitted.append(start)
+        base -= b
+        cost -= c
+    return {"omitted_starts": omitted, "remaining_meets_25pct": 4 * cost <= 3 * base if base else None}
+
+
 def compare_paired_costs(rows, slots, groups, traces, *, start=0):
     durations = validated_durations(rows, slots, require_pairs_from=start)
     return _compare_paired_costs(rows, slots, groups, traces, durations, start)
@@ -953,7 +974,7 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
                                     if not all(by_slot[s]["evidence"][c]["ok"] for c in v1))
     logged_runs = [(run, terms(recorded_archive, run)) for run in failure_runs]
 
-    def minimum_run_omissions(archive_first):
+    def minimum_run_omissions(run_costs):
         """Fewest whole runs whose score removal erases the strict preference.
 
         Keep all decisions fixed. For any k, the k largest contributions
@@ -962,10 +983,9 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
         leaves no failure evidence, even if the remaining delta is zero.
         """
         elapsed, modeled = [], []
-        for run, (base, base_v1) in logged_runs:
-            cost, score = terms(archive_first, run)
-            elapsed.append((run[0], cost - base))
-            modeled.append((run[0], score - base_v1))
+        for first, (base, base_v1), (cost, score) in run_costs:
+            elapsed.append((first, cost - base))
+            modeled.append((first, score - base_v1))
 
         def witness(parts):
             remaining = sum(delta for _, delta in parts)
@@ -1039,6 +1059,7 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
     for group in groups:
         archive_first = set(group["archive_first_failed_slots"])
         measured, modeled = terms(archive_first)
+        run_costs = [(run[0], base, terms(archive_first, run)) for run, base in logged_runs]
         # These intervals contain only failed audits. Their boundaries were
         # determined before filtering, so untimed passes still end runs.
         reversals = group["exclusive_failure_reversals"] + [
@@ -1046,7 +1067,7 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
         ]
         comparison = {
             "settings": group["settings"], "elapsed_ms": float(measured), "v1_ms": modeled,
-            "minimum_run_omissions": minimum_run_omissions(archive_first),
+            "minimum_run_omissions": minimum_run_omissions(run_costs),
             "reversal_delay": exclusive_delay(reversals, archive_first),
             "after_both_passed_delay": exclusive_delay(group["after_both_passed"], archive_first),
             "joint_recovery": joint_transition_costs(group, archive_first, "same_failure"),
@@ -1056,6 +1077,12 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
         if failure_pairs:
             comparison["joint_burst_omissions"] = omissions
         else:
+            comparison["minimum_target_omissions"] = {
+                "elapsed": minimum_target_omissions(
+                    logged, measured, ((slot, b, c) for slot, (b, _), (c, _) in run_costs)),
+                "v1": minimum_target_omissions(
+                    logged_v1, modeled, ((slot, b, c) for slot, (_, b), (_, c) in run_costs)),
+            }
             comparison["joint_burst_sensitivity"] = {
                 "elapsed_meets_25pct": meets_target(measured, logged),
                 "v1_meets_25pct": meets_target(modeled, logged_v1),
