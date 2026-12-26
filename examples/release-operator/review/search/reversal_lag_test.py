@@ -1164,6 +1164,90 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(full["paired_costs"]["recorded"], {"elapsed_ms": 135, "v1_ms": 1856})
         self.assertIn(2, next(g for g in full["groups"] if "cost8p1" in g["settings"])["archive_first_slots"])
 
+    def test_full_request_includes_passes_and_rejects_missing_orders(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        row = probe_row(1)
+        del row["evidence"]["boot"]["elapsedMs"]
+
+        def request(**options):
+            raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+            return replay_timing_files(raw, [], request_pairs=True, **options)
+
+        result = request()
+        self.assertEqual(result["failed_slots"], [])
+        self.assertEqual(result["timing_request"]["rows"][0]["fields"], ["bootElapsedMs"])
+        with self.assertRaisesRegex(ValueError, "scope"):
+            request(request_failures=True)
+        with self.assertRaisesRegex(ValueError, "separately"):
+            request(failure_pairs=True)
+        del row["evidence"]["order"]
+        with self.assertRaisesRegex(ValueError, "Missing recorded order"):
+            request()
+
+    def test_full_request_round_trip_with_partial_earlier_measurements(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        rows = [probe_row(i) for i in range(1, 97)]
+        for i in (0, 32):
+            for check in ("archive", "boot"):
+                del rows[i]["evidence"][check]["elapsedMs"]
+        rows[-1]["evidence"].update(passed=False, archive={
+            "ok": False, "error": "Archive verification failed"})
+        with TemporaryDirectory() as folder:
+            older, current, source, reply = (Path(folder) / name for name in
+                                              ("older", "current", "source", "reply"))
+            for path, end in ((older, 64), (current, 96)):
+                path.write_text(json.dumps(dict(schema=1, generation=end, lastSlot=end,
+                                                receipts=rows[end-64:end])))
+            digest = hashlib.sha256(current.read_bytes()).hexdigest()
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--checkpoint", str(current)]
+            mode = "--paired-timing-request"
+            default = json.loads(subprocess.check_output(command + [mode]))
+            self.assertEqual(default["warmup_receipts"], 32)
+            self.assertEqual(default["compared_slots"], list(range(65, 97)))
+            self.assertEqual([r["id"] for r in default["timing_request"]["rows"]], ["audit-96"])
+
+            source.write_text(json.dumps(dict(model="full-check-elapsed-ms-v1",
+                checkpointSha256=hashlib.sha256(older.read_bytes()).hexdigest(),
+                rows=[dict(id="audit-33", receiptIndex=32, archiveElapsedMs=2)])))
+            command.extend(["--recover-warmup", "--earlier-checkpoint", str(older),
+                            "--timings", str(source)])
+            result = json.loads(subprocess.check_output(command + [mode]))
+            self.assertEqual(set(result), {"compared_slots", "failed_slots", "warmup_receipts",
+                                           "timing_request", "timing_source"})
+            self.assertEqual(result["compared_slots"], list(range(33, 97)))
+            self.assertEqual(result["failed_slots"], [96])
+            self.assertEqual(result["timing_source"]["recoveredCases"], 32)
+            request = result["timing_request"]
+            self.assertEqual(request["rows"], [
+                dict(id="audit-33", receiptIndex=0, checkpointSha256=digest,
+                     fields=["bootElapsedMs"]),
+                dict(id="audit-96", receiptIndex=63, checkpointSha256=digest,
+                     fields=["archiveElapsedMs"])])
+            # Completing only the failure still leaves a pass in the denominator.
+            request["rows"][1]["archiveElapsedMs"] = 4
+            reply.write_text(json.dumps(dict(request, rows=request["rows"][1:])))
+            command.extend(["--timings", str(reply)])
+            rejected = subprocess.run(command + ["--paired-costs"], capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn(b"boot elapsedMs at audit-33", rejected.stderr)
+            self.assertEqual(rejected.stdout, b"")
+            request["rows"][0]["bootElapsedMs"] = 7
+            reply.write_text(json.dumps(request))
+            filled = json.loads(subprocess.check_output(command + [mode]))
+            self.assertEqual(filled["timing_request"]["rows"], [])
+            scored = json.loads(subprocess.check_output(command + ["--paired-costs"]))
+            self.assertEqual(scored["paired_costs"]["recorded"],
+                             {"elapsed_ms": 2+7+62*2+4, "v1_ms": 63*29+24})
+
     def test_failure_request_rejects_unusable_comparators(self):
         import json
         from reversal_lag import replay_timing_files

@@ -415,7 +415,7 @@ def timing_windows(checkpoint, earlier):
 
 
 def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), recover_warmup=False,
-                        failure_pairs=False, request_failures=False):
+                        failure_pairs=False, request_failures=False, request_pairs=False):
     """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
     Earlier files require their original checkpoint and unchanged overlap.
@@ -423,13 +423,17 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     Opt in to recover_warmup to use earlier outcomes as policy context.
     All newly scored receipts must have complete pairs and a recorded order.
     In failure_pairs mode, passing outcomes supply context only.
-    request_failures lists missing measurements for the same comparison
-    after joining partial inputs. It returns no modeled or measured scores.
+    request_failures lists missing measurements on scored failures only.
+    request_pairs includes passing receipts needed for full replay totals.
+    Both request modes join partial inputs and return no scores.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
     """
-    if request_failures and failure_pairs:
+    if request_pairs and request_failures:
+        raise ValueError("Choose one timing request scope")
+    requesting = request_pairs or request_failures
+    if requesting and failure_pairs:
         raise ValueError("Request missing timings separately from scoring")
     digest = hashlib.sha256(checkpoint_bytes).hexdigest()
     checkpoint = parse_replay_json(checkpoint_bytes)
@@ -462,7 +466,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
             else:
                 merge_timing_rows(receipts, digest, timing)
             hashes.add(file_hash)
-    if not hashes and not recover_warmup and not request_failures:
+    if not hashes and not recover_warmup and not requesting:
         raise ValueError("Missing timing file")
 
     if unused:
@@ -476,7 +480,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     # A request shares the timing join and validation, but never scores.
     report = _replay_grid_orders(checkpoint, paired_costs=not (failure_pairs or request_failures),
                                  prefix=prefix, failure_pairs=failure_pairs,
-                                 request_digest=digest if request_failures else None)
+                                 request_digest=digest if requesting else None)
     source = {"checkpointSha256": digest}
     if prefix:
         source["contextReceipts"] = len(prefix)
@@ -1701,25 +1705,30 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
     complete = checkpoint["generation"] == len(rows)
     start = target_start if complete else max(target_start, max(WIDTHS))
     timeline = []
-    durations = validated_durations(rows, slots, require_pairs_from=start if paired_costs else None,
-                                    timeline=timeline)
+    require_from = start if paired_costs and request_digest is None else None
+    durations = validated_durations(rows, slots, require_pairs_from=require_from, timeline=timeline)
     if request_digest is not None:
         # Bind every requested field to the current snapshot. Earlier
         # sources may fill some durations but have different row indices.
         requests, failures = [], []
         for i in range(start, len(rows)):
-            if all(outcomes[i]):
-                continue
             slot = slots[i]
+            if not all(outcomes[i]):
+                failures.append(slot)
+            elif not paired_costs:
+                continue
             if slot not in recorded_first:
                 raise ValueError(f"Missing recorded order at audit-{slot}")
-            failures.append(slot)
             fields = [c + "ElapsedMs" for c in ("archive", "boot") if (slot, c) not in durations]
             if fields:
                 requests.append({"id": rows[i]["id"], "receiptIndex": i - target_start,
                                  "checkpointSha256": request_digest, "fields": fields})
-        return {"failed_slots": failures, "timing_request": {
+        report = {"failed_slots": failures, "timing_request": {
             "model": "full-check-elapsed-ms-v1", "checkpointSha256": request_digest, "rows": requests}}
+        if paired_costs:
+            report["compared_slots"] = slots[start:]
+            report["warmup_receipts"] = start - target_start
+        return report
 
     groups = {}
     for width in WIDTHS:
@@ -1952,6 +1961,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--paired-timing-request", action="store_true",
+                      help="list missing full durations for every scored receipt without scoring. "
+                           "Fill timing_request rows from existing evidence and supply the object "
+                           "as an additional --timings file with --paired-costs")
     mode.add_argument("--failure-timing-request", action="store_true",
                       help="list missing full durations for comparable failures without scoring. "
                            "Fill timing_request rows from existing evidence and supply the object "
@@ -1968,7 +1981,8 @@ if __name__ == "__main__":
     parser.add_argument("--recover-warmup", action="store_true",
                         help="use earlier outcomes to score additional fully timed target receipts")
     args = parser.parse_args()
-    replay = args.paired_costs or args.failure_pairs or args.failure_timing_request
+    requesting = args.failure_timing_request or args.paired_timing_request
+    replay = args.paired_costs or args.failure_pairs or requesting
     if args.recover_warmup and not (args.earlier_checkpoint and replay):
         parser.error("--recover-warmup requires --earlier-checkpoint and a replay or request mode")
     if args.earlier_checkpoint and not (args.timings or args.recover_warmup):
@@ -1977,12 +1991,13 @@ if __name__ == "__main__":
         parser.error("--timings requires a replay or request mode")
     if replay and not args.checkpoint:
         parser.error("Replay and timing requests require --checkpoint")
-    if args.timings or args.recover_warmup or args.failure_timing_request:
+    if args.timings or args.recover_warmup or requesting:
         report = replay_timing_files(Path(args.checkpoint).read_bytes(),
                                      (path.read_bytes() for path in args.timings or ()),
                                      earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint),
                                      recover_warmup=args.recover_warmup, failure_pairs=args.failure_pairs,
-                                     request_failures=args.failure_timing_request)
+                                     request_failures=args.failure_timing_request,
+                                     request_pairs=args.paired_timing_request)
     elif args.checkpoint:
         checkpoint = parse_replay_json(Path(args.checkpoint).read_bytes())
         report = replay_grid_orders(checkpoint, paired_costs=args.paired_costs, failure_pairs=args.failure_pairs)
