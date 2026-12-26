@@ -1326,6 +1326,41 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
             replay_grid_orders(json.loads(raw), failure_pairs=True)
 
+    def test_baseline_bounds_cancel_shared_missing_durations(self):
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_files
+
+        # Missing failure durations are shared by both orders here. Only
+        # the two passing checks can change which baseline wins overall.
+        rows = [probe_row(1), probe_row(2)]
+        rows[0]["evidence"].update(passed=False, archive=dict(
+            ok=False, error="Archive verification failed"))
+        rows[1]["evidence"].update(passed=False, boot=dict(
+            ok=False, error="Guest boot verification failed"))
+        rows[0]["evidence"]["boot"]["bootMs"] = 6
+        del rows[0]["evidence"]["boot"]["elapsedMs"]
+        state = dict(schema=1, generation=2, lastSlot=2, receipts=rows)
+
+        def winners():
+            raw = json.dumps(state).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            self.assertNotIn("paired_costs", report)
+            self.assertNotIn("failure_pairs", report)
+            return report["bounded_best_baselines"]
+
+        # A 5.5 ms minimum exceeds the 5.4999 ms alternative by less than
+        # one microsecond. The rounded lower bound cannot decide the sign.
+        rows[1]["evidence"]["archive"]["elapsedMs"] = 5.4999
+        self.assertEqual(winners(), dict(fixed_duration=["legacy4"], v1=["cold64", "raw64"]))
+        rows[1]["evidence"]["archive"]["elapsedMs"] = 5.5
+        self.assertIsNone(winners()["fixed_duration"])
+        rows[0]["evidence"]["boot"]["elapsedMs"] = 5.5
+        self.assertEqual(winners()["fixed_duration"], ["cold64", "raw64", "legacy4"])
+        rows[1]["evidence"]["archive"]["elapsedMs"] = 7
+        self.assertEqual(winners()["fixed_duration"], ["cold64", "raw64"])
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
+            replay_grid_orders(state, failure_pairs=True)
+
     def test_warm_baselines_expose_a_loss_hidden_by_cold64(self):
         import json
         from reversal_lag import replay_timing_files
@@ -1406,6 +1441,7 @@ class ReversalTests(unittest.TestCase):
         current = snapshot(5, 68, {37, 68})
         report = replay_timing_files(current, [], bounds_only=True)
         self.assertEqual(report["cold64"]["unresolved_failed_slots"], [74])
+        self.assertIsNone(report["bounded_best_baselines"])
         self.assertEqual(report["cold64"]["boot_first_failed_slots"], [136])
         self.assertTrue(all(g["versus_cold64"] is None for g in report["failure_order_groups"]))
         previous = snapshot(1, 64, {37})
