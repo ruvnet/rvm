@@ -2587,6 +2587,48 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "audit-1"):
             paired()
 
+    def test_partial_review_cannot_masquerade_as_latency_only(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_files
+
+        evidence = {"order": ["archive", "boot"], "archive": {"ok": True, "elapsedMs": 1},
+                    "boot": {"ok": False, "elapsedMs": 1}}
+        row = {"id": "audit-1", "mode": "audit", "actualMoneyMovedCents": 0, "evidence": evidence}
+        state = {"schema": 1, "generation": 1, "lastSlot": 1, "receipts": [row]}
+
+        def replay_file(**options):
+            snapshot = json.loads(json.dumps(state))
+            del snapshot["receipts"][0]["evidence"]["boot"]["elapsedMs"]
+            raw = json.dumps(snapshot).encode()
+            timing = {"model": "full-check-elapsed-ms-v1",
+                      "checkpointSha256": hashlib.sha256(raw).hexdigest(),
+                      "rows": [{"id": "audit-1", "bootElapsedMs": 1}]}
+            return replay_timing_files(raw, [json.dumps(timing).encode()], **options)
+
+        expected = replay_grid_orders(state, paired_costs=True)["paired_costs"]
+        self.assertEqual(expected["recorded"], {"elapsed_ms": 2, "v1_ms": 29})
+        evidence["review"] = {"version": 1, "steps": [{"latencyMs": 0}]}
+        self.assertEqual(replay_file()["paired_costs"], expected)
+
+        # A partial reviewer record may retain only one decision field.
+        for claim in ({"verdict": "gated"}, {"step": "boot"}, {"agent": "rGi"},
+                      {"runId": "audit-2"}, {"inputHash": "0" * 64}, {"outputHash": "0" * 64}):
+            evidence["review"]["steps"] = [{"latencyMs": 0}, {"latencyMs": 0, **claim}]
+            with self.subTest(claim=claim), self.assertRaisesRegex(ValueError, "audit-1"):
+                replay_grid_orders(state, paired_costs=True)
+
+        evidence["review"]["steps"] = [{"latencyMs": 0, "step": "boot", "verdict": "gated"}]
+        for options in ({}, {"failure_pairs": True}, {"request_pairs": True}, {"request_failures": True}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "audit-1"):
+                replay_file(**options)
+
+        # Unsupported versions cannot remove review work from the timeline.
+        for version in (True, 2, "1"):
+            evidence["review"] = {"version": version, "steps": [{"latencyMs": 1}]}
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "audit-1"):
+                replay_grid_orders(state)
+
     def test_reviewed_order_cannot_turn_a_tie_into_a_false_saving(self):
         from reversal_lag import replay_grid_orders
 

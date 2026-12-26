@@ -1235,16 +1235,20 @@ def validate_history_row(row, slot, pair, *, paired_costs):
             or any({"error", "sha256", "bytes", "runtime", "debianVersion"} & evidence[name].keys()
                    for name in ("archive", "boot"))):
         validate_probe_evidence(evidence, slot)
-    # Legacy audits predate both delivery and review. Timing-only fixtures
-    # without a receipt envelope do not claim a reviewed plan.
-    review = evidence.get("review")
-    has_plan = isinstance(review, dict) and ("planHash" in review or "policyDigest" in review)
-    steps = review.get("steps") if isinstance(review, dict) else None
-    claims_reviewer = isinstance(steps, list) and any(
-        isinstance(step, dict) and {"model", "costUsd", "prevHash", "thisHash"} & step.keys()
-        for step in steps)
-    if "delivery" in evidence or has_plan or claims_reviewer or (internal and "review" in evidence):
-        validate_reviewed_order(row)
+    # Legacy audits can omit review. Only a bare latency fixture may
+    # supply timings without a full plan and linked decisions.
+    if "delivery" in evidence or "review" in evidence:
+        review = evidence.get("review")
+        latency_only = (
+            not internal and "delivery" not in evidence
+            and isinstance(review, dict) and review.keys() == {"version", "steps"}
+            and type(review["version"]) is int and review["version"] == 1
+            and isinstance(review["steps"], list) and len(review["steps"]) > 0
+            and all(isinstance(step, dict) and step.keys() == {"latencyMs"}
+                    for step in review["steps"])
+        )
+        if not latency_only:
+            validate_reviewed_order(row)
     # Minimal outcome fixtures can omit the summary. The pinned probe
     # records an actual boolean, so 0 and 1 must not compare as verdicts.
     if (internal or "passed" in evidence) and evidence.get("passed") is not all(pair):
