@@ -416,7 +416,7 @@ def timing_windows(checkpoint, earlier):
 
 def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), recover_warmup=False,
                         failure_pairs=False, request_failures=False, request_pairs=False,
-                        comparison_scope=None, bounds_only=False):
+                        comparison_scope=None, bounds_only=False, request_deltas=False):
     """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
     Earlier files require their original checkpoint and unchanged overlap.
@@ -426,6 +426,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     In failure_pairs mode, passing outcomes supply context only.
     request_failures lists missing measurements on scored failures only.
     request_pairs includes passing receipts needed for full replay totals.
+    request_deltas lists only missing terms of the fixed duration delay
+    differences between every grid setting and the recorded order.
+    Filling those terms need not determine totals or percentage savings.
     comparison_scope narrows a failure request to the smallest set of
     missing durations that would cover another order disagreement.
     All request modes join partial inputs and return no scores.
@@ -435,6 +438,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
     """
+    if request_deltas:
+        if request_failures or comparison_scope is not None:
+            raise ValueError("Choose one timing request scope")
+        request_failures = True
     if comparison_scope is not None:
         if comparison_scope not in ("within_grid", "versus_recorded"):
             raise ValueError("Unknown comparison scope")
@@ -493,7 +500,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     report = _replay_grid_orders(checkpoint, paired_costs=full, require_amount=True,
                                  prefix=prefix, failure_pairs=failure_pairs,
                                  request_digest=digest if requesting else None,
-                                 comparison_scope=comparison_scope)
+                                 comparison_scope=comparison_scope, request_deltas=request_deltas)
     source = {"checkpointSha256": digest}
     if prefix:
         source["contextReceipts"] = len(prefix)
@@ -1758,7 +1765,8 @@ def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
 
 
 def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False,
-                        request_digest=None, comparison_scope=None, require_amount=False):
+                        request_digest=None, comparison_scope=None, require_amount=False,
+                        request_deltas=False):
     """Use only an overlap validated by timing_windows as extra context."""
     if paired_costs and failure_pairs:
         raise ValueError("Full and failure pair replay are mutually exclusive")
@@ -1806,7 +1814,17 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                 continue
             if slot not in recorded_first:
                 raise ValueError(f"Missing recorded order at audit-{slot}")
-            fields = [c + "ElapsedMs" for c in ("archive", "boot") if (slot, c) not in durations]
+            checks = ("archive", "boot")
+            if request_deltas:
+                logged_archive = recorded_first[slot] == "archive"
+                if all((slot in key) == logged_archive for key in failure_groups):
+                    continue
+                # A check contributes to the difference only when the
+                # other check fails and can stop the clock before it.
+                archive_ok, boot_ok = outcomes[i]
+                checks = [c for c, other_ok in (("archive", boot_ok), ("boot", archive_ok))
+                          if not other_ok]
+            fields = [c + "ElapsedMs" for c in checks if (slot, c) not in durations]
             if fields:
                 requests[slot] = {"id": rows[i]["id"], "receiptIndex": i - target_start,
                                   "checkpointSha256": request_digest, "fields": fields}
@@ -2039,6 +2057,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--delta-timing-request", action="store_true",
+                      help="request missing durations affecting grid delay differences versus recorded "
+                           "orders. Use replies with --timing-bounds. Does not establish paired totals.")
     mode.add_argument("--timing-bounds", action="store_true",
                       help="use partial --timings files to bound delay differences against recorded "
                            "orders with fixed durations. Never score paired totals.")
@@ -2065,7 +2086,7 @@ if __name__ == "__main__":
     parser.add_argument("--recover-warmup", action="store_true",
                         help="use earlier outcomes to score additional fully timed target receipts")
     args = parser.parse_args()
-    requesting = (args.failure_timing_request or args.paired_timing_request
+    requesting = (args.failure_timing_request or args.paired_timing_request or args.delta_timing_request
                   or args.comparison_timing_request is not None)
     replay = args.paired_costs or args.failure_pairs or requesting or args.timing_bounds
     if args.recover_warmup and not (args.earlier_checkpoint and replay):
@@ -2082,6 +2103,7 @@ if __name__ == "__main__":
                                      earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint),
                                      recover_warmup=args.recover_warmup, failure_pairs=args.failure_pairs,
                                      request_failures=args.failure_timing_request,
+                                     request_deltas=args.delta_timing_request,
                                      request_pairs=args.paired_timing_request,
                                      comparison_scope=args.comparison_timing_request,
                                      bounds_only=args.timing_bounds)

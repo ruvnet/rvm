@@ -1248,6 +1248,86 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(scored["paired_costs"]["recorded"],
                              {"elapsed_ms": 2+7+62*2+4, "v1_ms": 63*29+24})
 
+    def test_delta_request_resolves_differences_but_never_scores_partial_pairs(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from reversal_lag import replay_timing_files
+
+        rows = [probe_row(i) for i in range(1, 5)]
+        for row, failed in zip(rows, ((), ("archive",), ("boot",), ("archive", "boot"))):
+            evidence = row["evidence"]
+            evidence["passed"] = not failed
+            for check in ("archive", "boot"):
+                del evidence[check]["elapsedMs"]
+                if check in failed:
+                    error = "Archive verification failed" if check == "archive" else "Guest boot verification failed"
+                    evidence[check] = dict(ok=False, error=error)
+        raw = json.dumps(dict(schema=1, generation=4, lastSlot=4, receipts=rows)).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "qa"
+            path.write_bytes(raw)
+            cmd = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                   "--checkpoint", str(path), "--delta-timing-request"]
+            report = json.loads(subprocess.check_output(cmd))
+            self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(set(report), {"failed_slots", "timing_request", "timing_source"})
+        request = report["timing_request"]
+        # On an exclusive failure the failing check cancels. On a joint
+        # failure the two orders stop on different checks.
+        self.assertEqual(request["rows"], [
+            dict(id=f"audit-{i}", receiptIndex=i - 1, checkpointSha256=digest, fields=fields)
+            for i, fields in enumerate((["bootElapsedMs"], ["archiveElapsedMs"],
+                                         ["archiveElapsedMs", "bootElapsedMs"]), 2)])
+        for row in request["rows"]:
+            row.update({field: 7 if field == "bootElapsedMs" else 3 for field in row["fields"]})
+        del request["rows"][-1]["bootElapsedMs"]
+        partial = json.dumps(request).encode()
+        left = replay_timing_files(raw, [partial], request_deltas=True)["timing_request"]
+        self.assertEqual(left["rows"], [dict(id="audit-4", receiptIndex=3,
+                         checkpointSha256=digest, fields=["bootElapsedMs"])])
+        left["rows"][0]["bootElapsedMs"] = 7
+        files = [partial, json.dumps(left).encode()]
+        self.assertEqual(replay_timing_files(raw, files, request_deltas=True)["timing_request"]["rows"], [])
+        bounds = replay_timing_files(raw, files, bounds_only=True)
+        for group in bounds["failure_order_groups"]:
+            archive = group["archive_first_failed_slots"]
+            expected = sum(ms for slot, ms in [(2, 7), (3, -3), (4, 4)] if slot not in archive)
+            delta = group["failure_delta_bounds"]
+            self.assertEqual((delta["lower_us"], delta["upper_us"]), (expected * 1000,) * 2)
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-2"):
+            replay_timing_files(raw, files, failure_pairs=True)
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-1"):
+            replay_timing_files(raw, files)
+
+    def test_delta_request_omits_shared_orders_and_requires_known_order(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["boot", "archive"], archive=dict(ok=True), boot=dict(ok=False)))
+                for i in range(1, 11)]
+
+        def snapshot():
+            return json.dumps(dict(schema=1, generation=10, lastSlot=10, receipts=rows)).encode()
+
+        raw = snapshot()
+        result = replay_timing_files(raw, [], request_deltas=True)
+        self.assertIn(10, result["failed_slots"])
+        self.assertTrue(result["timing_request"]["rows"])
+        self.assertNotIn("audit-10", [r["id"] for r in result["timing_request"]["rows"]])
+        for mode in (dict(request_pairs=True), dict(request_failures=True), dict(failure_pairs=True),
+                     dict(comparison_scope="within_grid"), dict(bounds_only=True)):
+            with self.assertRaises(ValueError):
+                replay_timing_files(raw, [], request_deltas=True, **mode)
+        del rows[-1]["evidence"]["order"]
+        with self.assertRaisesRegex(ValueError, "Missing recorded order"):
+            replay_timing_files(snapshot(), [], request_deltas=True)
+
     def test_partial_file_tightens_bounds_without_admitting_a_score(self):
         import hashlib
         import json
