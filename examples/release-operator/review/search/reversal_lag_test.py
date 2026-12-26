@@ -1248,6 +1248,75 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(scored["paired_costs"]["recorded"],
                              {"elapsed_ms": 2+7+62*2+4, "v1_ms": 63*29+24})
 
+    def test_partial_file_tightens_bounds_without_admitting_a_score(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from reversal_lag import replay_timing_files
+
+        # Reordering an archive failure adds the passing boot. Its
+        # duration alone fixes the difference, never the total delay.
+        row = probe_row(1)
+        evidence = row["evidence"]
+        evidence["archive"] = {"ok": False, "error": "Archive verification failed"}
+        evidence["passed"] = False
+        del evidence["boot"]["elapsedMs"]
+        raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        timing = dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
+                      rows=[dict(id="audit-1", bootElapsedMs=7)])
+        data = json.dumps(timing).encode()
+
+        def added(report):
+            self.assertNotIn("paired_costs", report)
+            self.assertNotIn("failure_pairs", report)
+            return next(group["failure_delta_bounds"] for group in report["failure_order_groups"]
+                        if not group["archive_first_failed_slots"])
+
+        with TemporaryDirectory() as folder:
+            current, part = Path(folder) / "qa", Path(folder) / "part"
+            current.write_bytes(raw)
+            part.write_bytes(data)
+            cmd = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                   "--checkpoint", str(current), "--timing-bounds"]
+            self.assertEqual(added(json.loads(subprocess.check_output(cmd))),
+                             dict(lower_us=500, upper_us=None, v1_delta_ms=5))
+            cmd.extend(["--timings", str(part)])
+            result = json.loads(subprocess.check_output(cmd))
+            self.assertEqual(added(result), dict(lower_us=7000, upper_us=7000, v1_delta_ms=5))
+            self.assertEqual(result["timing_source"], dict(checkpointSha256=digest,
+                             timingsSha256=hashlib.sha256(data).hexdigest()))
+            self.assertEqual(current.read_bytes(), raw)
+            self.assertEqual(part.read_bytes(), data)
+            current.write_bytes(raw + b"\n")
+            invalid = subprocess.run(cmd, capture_output=True)
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn(b"Checkpoint digest mismatch", invalid.stderr)
+            self.assertEqual(invalid.stdout, b"")
+
+        for failures in (True, False):
+            with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
+                replay_timing_files(raw, [data], failure_pairs=failures)
+        for mode in (dict(failure_pairs=True), dict(request_pairs=True),
+                     dict(comparison_scope="within_grid")):
+            with self.assertRaisesRegex(ValueError, "bounds separately"):
+                replay_timing_files(raw, [data], bounds_only=True, **mode)
+        minimal = dict(id="audit-1", mode="audit", evidence=evidence)
+        missing = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[minimal])).encode()
+        with self.assertRaisesRegex(ValueError, "Missing audit amount"):
+            replay_timing_files(missing, [], bounds_only=True)
+        timing["rows"][0]["archiveElapsedMs"] = 4
+        complete = json.dumps(timing).encode()
+        self.assertEqual(added(replay_timing_files(raw, [complete], bounds_only=True)), added(result))
+        self.assertEqual(replay_timing_files(raw, [complete])["paired_costs"]["recorded"],
+                         dict(elapsed_ms=4, v1_ms=24))
+        timing["rows"][0]["bootElapsedMs"] = 0
+        with self.assertRaisesRegex(ValueError, "guest startup"):
+            replay_timing_files(raw, [json.dumps(timing).encode()], bounds_only=True)
+
     def test_comparison_request_tracks_partial_files_without_scoring(self):
         import hashlib
         import json
