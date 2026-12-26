@@ -1326,6 +1326,49 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
             replay_grid_orders(json.loads(raw), failure_pairs=True)
 
+    def test_baseline_run_omissions_preserve_decisions_across_a_gap(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        def replay(slots):
+            rows = [dict(id=f"audit-{s}", mode="audit", actualMoneyMovedCents=0,
+                         evidence=dict(archive=dict(ok=False), boot=dict(ok=True, elapsedMs=7)))
+                    for s in slots]
+            raw = json.dumps(dict(schema=1, generation=len(rows), lastSlot=slots[-1],
+                                  receipts=rows)).encode()
+            return replay_timing_files(raw, [], bounds_only=True)
+
+        # Four consecutive failures change cold64's next decision. Omit
+        # their costs, not the observations that made it choose archive.
+        report = replay([1, 2, 3, 4, 6])
+        legacy = dict(fixed_duration=["legacy4"], v1=["legacy4"])
+        self.assertEqual(report["bounded_best_baselines"], legacy)
+        first, last = report["baseline_run_omissions"]
+        tied = ["cold64", "legacy4"]
+        self.assertEqual(first, dict(first_slot=1, last_slot=4, remaining_cases=1,
+                         remaining_failures=1, winners=dict(fixed_duration=tied, v1=tied)))
+        self.assertEqual(last, dict(first_slot=6, last_slot=6, remaining_cases=4,
+                         remaining_failures=4, winners=legacy))
+        self.assertNotIn("paired_costs", report)
+        only, = replay([1, 2, 3, 4, 5])["baseline_run_omissions"]
+        self.assertEqual(only["remaining_cases"], 0)
+        self.assertIsNone(only["winners"])
+
+    def test_baseline_run_omission_distinguishes_passes_from_no_cases(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [probe_row(1), probe_row(2)]
+        rows[1]["evidence"].update(passed=False, archive=dict(
+            ok=False, error="Archive verification failed"))
+        del rows[1]["evidence"]["boot"]["elapsedMs"]
+        raw = json.dumps(dict(schema=1, generation=2, lastSlot=2, receipts=rows)).encode()
+        report = replay_timing_files(raw, [], bounds_only=True)
+        only, = report["baseline_run_omissions"]
+        self.assertEqual((only["remaining_cases"], only["remaining_failures"]), (1, 0))
+        all_tied = ["cold64", "raw64", "legacy4"]
+        self.assertEqual(only["winners"], dict(fixed_duration=all_tied, v1=all_tied))
+
     def test_baseline_bounds_cancel_shared_missing_durations(self):
         import json
         from reversal_lag import replay_grid_orders, replay_timing_files
@@ -1442,6 +1485,10 @@ class ReversalTests(unittest.TestCase):
         report = replay_timing_files(current, [], bounds_only=True)
         self.assertEqual(report["cold64"]["unresolved_failed_slots"], [74])
         self.assertIsNone(report["bounded_best_baselines"])
+        omitted, retained = report["baseline_run_omissions"]
+        self.assertEqual(omitted["winners"]["v1"], ["legacy4"])
+        self.assertIsNone(omitted["winners"]["fixed_duration"])
+        self.assertIsNone(retained["winners"])
         self.assertEqual(report["cold64"]["boot_first_failed_slots"], [136])
         self.assertTrue(all(g["versus_cold64"] is None for g in report["failure_order_groups"]))
         previous = snapshot(1, 64, {37})

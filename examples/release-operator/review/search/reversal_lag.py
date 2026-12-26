@@ -439,7 +439,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     history. Each returns None if missing history could change its failure
     order. Only strict opposite directions count as a v1 reversal.
     bounded_best_baselines lists all proven winners per metric or None
-    when the winning set is uncertain. It supplies no elapsed totals.
+    when the winning set is uncertain. baseline_run_omissions repeats
+    the comparison excluding one contiguous run of failed audits from
+    scores at a time, retaining history and timing constraints. Neither
+    supplies elapsed totals.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
@@ -1851,9 +1854,13 @@ def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds
     Compare whole traces directly so common unknown costs cancel. Uncertainty
     between two losing baselines need not obscure a proven winner.
     """
-    if not compared or any(row["unresolved_failed_slots"] for row in orders.values()):
+    # Restrict both uncertainty and cost differences to the scored slots.
+    # Orders still come from the complete original observation history.
+    if not compared or any(compared.intersection(row["unresolved_failed_slots"])
+                           for row in orders.values()):
         return None
-    first = {name: set(row["archive_first_failed_slots"]) for name, row in orders.items()}
+    first = {name: compared.intersection(row["archive_first_failed_slots"])
+             for name, row in orders.items()}
     remaining = {metric: set(first) for metric in ("fixed_duration", "v1")}
     for left, right in combinations(first, 2):
         changed = first[left] ^ first[right]
@@ -2171,8 +2178,17 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
         baseline_orders = {name: baseline_failure_orders(slots, outcomes, start, evicted, name)
                            for name in ("cold64", "raw64", "legacy4")}
     if include_direction:
-        report["bounded_best_baselines"] = bounded_best_baselines(
-            baseline_orders, compared, outcomes_by_slot, durations, startup_bounds, timeline)
+        def winners_on(scored):
+            return bounded_best_baselines(
+                baseline_orders, scored, outcomes_by_slot, durations, startup_bounds, timeline)
+
+        report["bounded_best_baselines"] = winners_on(compared)
+        report["baseline_run_omissions"] = [
+            {"first_slot": run[0], "last_slot": run[-1], "remaining_cases": count,
+             "remaining_failures": len(failed) - len(run),
+             "winners": winners_on(compared.difference(run))}
+            for run, count, _ in omissions
+        ]
         for baseline, orders in baseline_orders.items():
             report[baseline] = orders
             first = set(orders["archive_first_failed_slots"])
@@ -2207,7 +2223,7 @@ if __name__ == "__main__":
                            "orders. Use replies with --timing-bounds. Does not establish paired totals.")
     mode.add_argument("--timing-bounds", action="store_true",
                       help="use partial --timings files to bound delay differences against recorded "
-                           "orders and all three v1 baselines. Identify proven winners before rounding. "
+                           "orders and all three v1 baselines. Compare winners with each failure run omitted. "
                            "Never score paired totals.")
     mode.add_argument("--paired-timing-request", action="store_true",
                       help="list missing full durations for every scored receipt without scoring. "
