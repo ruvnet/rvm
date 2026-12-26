@@ -435,8 +435,8 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     bounds_only uses partial evidence for fixed duration bounds, never
     for paired totals, even when all measurements become available.
     Its delay_direction compares each setting with recorded order before
-    rounding. versus_cold64 uses the simulation comparator on the same
-    history and returns None if missing history could change any failure
+    rounding. versus_cold64, versus_raw64 and versus_legacy4 use the same
+    history. Each returns None if missing history could change its failure
     order. Only strict opposite directions count as a v1 reversal.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
@@ -1779,23 +1779,38 @@ def failure_pair_coverage(groups, durations, recorded):
 
 
 def cold64_failure_orders(slots, outcomes, start, evicted):
-    """Replay batch.rs arm zero on one history without fixture padding.
+    return baseline_failure_orders(slots, outcomes, start, evicted, "cold64")
 
-    Only earlier receipts enter the rolling window. Bound any hidden
-    predecessors by the two extreme single failure outcomes. The pinned
-    comparison selects archive on equality.
+
+def baseline_failure_orders(slots, outcomes, start, evicted, baseline):
+    """Replay one frozen batch.rs baseline using only prior outcomes.
+
+    Hidden predecessors displace fixture rows even when their outcomes
+    are unknown. Both comparisons are monotone in the failure counts, so
+    the two opposite extremes suffice to determine order or ambiguity.
     """
+    width = {"cold64": 64, "raw64": 64, "legacy4": 4}[baseline]
+
+    def archive_first(a, b):
+        if baseline == "legacy4":
+            # Keep the pinned binary64 order of operations.
+            return 5.0 * (a / 6.0) >= b / 6.0
+        return 5 * a >= 24 * b
+
     archive, boot, unresolved = [], [], []
     for i in range(start, len(slots)):
         if all(outcomes[i]):
             continue
-        recent = outcomes[max(0, i - 64):i]
-        unknown = min(evicted, 64 - len(recent))
-        a = 1 + sum(not ok for ok, _ in recent)
-        b = 1 + sum(not ok for _, ok in recent)
-        if 5 * a >= 24 * (b + unknown):
+        recent = outcomes[max(0, i - width):i]
+        unknown = min(evicted, width - len(recent))
+        # Newest to oldest, the fixture has 23 archive failures, 17
+        # passes and 24 boot failures. Only cold64 starts empty.
+        pad = 0 if baseline == "cold64" else width - len(recent) - unknown
+        a = 1 + min(23, pad) + sum(not ok for ok, _ in recent)
+        b = 1 + max(0, pad - 40) + sum(not ok for _, ok in recent)
+        if archive_first(a, b + unknown):
             archive.append(slots[i])
-        elif 5 * (a + unknown) < 24 * b:
+        elif not archive_first(a + unknown, b):
             boot.append(slots[i])
         else:
             unresolved.append(slots[i])
@@ -2099,23 +2114,26 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
     if include_direction:
-        cold = cold64_failure_orders(slots, outcomes, start, checkpoint["generation"] - len(rows))
-        report["cold64"] = cold
-        cold_archive = set(cold["archive_first_failed_slots"])
-        # Passing rows contribute both durations regardless of order.
-        # Never silently drop ambiguous failures from the comparison.
-        cold_floor = None
-        if compared and not cold["unresolved_failed_slots"]:
-            cold_floor = recorded_delay_floor(compared, cold_archive, outcomes_by_slot, durations, startup_bounds)
-        for group in ranked_groups:
-            group["versus_cold64"] = None
-            if cold_floor is not None:
-                candidate = set(group["archive_first_failed_slots"])
-                changed = candidate ^ cold_archive
-                bounds, _, _, _, direction = _duration_bounds_and_gap(
-                    changed, candidate, outcomes_by_slot, durations, startup_bounds, timeline, cold_floor)
-                group["versus_cold64"] = {"different_failed_slots": sorted(changed),
-                                          "failure_delta_bounds": bounds, "delay_direction": direction}
+        evicted = checkpoint["generation"] - len(rows)
+        for baseline in ("cold64", "raw64", "legacy4"):
+            orders = baseline_failure_orders(slots, outcomes, start, evicted, baseline)
+            report[baseline] = orders
+            first = set(orders["archive_first_failed_slots"])
+            # Passing rows cost the same in either order. Never silently
+            # drop ambiguous failures from a baseline comparison.
+            floor = None
+            if compared and not orders["unresolved_failed_slots"]:
+                floor = recorded_delay_floor(compared, first, outcomes_by_slot, durations, startup_bounds)
+            for group in ranked_groups:
+                key = "versus_" + baseline
+                group[key] = None
+                if floor is not None:
+                    candidate = set(group["archive_first_failed_slots"])
+                    changed = candidate ^ first
+                    bounds, _, _, _, direction = _duration_bounds_and_gap(
+                        changed, candidate, outcomes_by_slot, durations, startup_bounds, timeline, floor)
+                    group[key] = {"different_failed_slots": sorted(changed),
+                                  "failure_delta_bounds": bounds, "delay_direction": direction}
     if paired_costs or failure_pairs:
         report["failure_pairs" if failure_pairs else "paired_costs"] = _compare_paired_costs(
             rows, slots, ranked_groups, traces, durations, start, failure_pairs=failure_pairs)
@@ -2131,7 +2149,7 @@ if __name__ == "__main__":
                            "orders. Use replies with --timing-bounds. Does not establish paired totals.")
     mode.add_argument("--timing-bounds", action="store_true",
                       help="use partial --timings files to bound delay differences against recorded "
-                           "orders and cold64 with fixed durations. Compare direction with v1 before rounding. "
+                           "orders and all three v1 baselines with fixed durations. Compare direction with v1 before rounding. "
                            "Never score paired totals.")
     mode.add_argument("--paired-timing-request", action="store_true",
                       help="list missing full durations for every scored receipt without scoring. "

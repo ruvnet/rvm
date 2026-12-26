@@ -1274,6 +1274,54 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
             replay_grid_orders(json.loads(raw), failure_pairs=True)
 
+    def test_warm_baselines_expose_a_loss_hidden_by_cold64(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(archive=dict(ok=i != 39), boot=dict(ok=True)))
+                for i in range(1, 40)]
+        rows[-1]["evidence"]["boot"]["elapsedMs"] = 7
+        raw = json.dumps(dict(schema=1, generation=39, lastSlot=39, receipts=rows)).encode()
+        report = replay_timing_files(raw, [], bounds_only=True)
+        groups = report["failure_order_groups"]
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0]["settings"]), 20)
+        self.assertEqual(groups[0]["versus_cold64"]["delay_direction"]["fixed_duration"], "tie")
+        for baseline in ("raw64", "legacy4"):
+            self.assertEqual(report[baseline]["archive_first_failed_slots"], [39])
+            comparison = groups[0]["versus_" + baseline]
+            self.assertEqual(comparison["different_failed_slots"], [39])
+            self.assertEqual(comparison["failure_delta_bounds"],
+                             dict(lower_us=7000, upper_us=7000, v1_delta_ms=5))
+        self.assertNotIn("paired_costs", report)
+
+    def test_raw64_fixture_boundary_and_legacy_binary64_tie(self):
+        from reversal_lag import baseline_failure_orders
+
+        # With 44 passes left after the fixture, 20 fixture archive failures
+        # remain. Four boot failures before the probe drop that count to 16.
+        history = [(True, True)] * 44 + [(True, False)] * 4 + [(False, True)]
+        slots = list(range(len(history)))
+        legacy = baseline_failure_orders(slots, history, 44, 0, "legacy4")
+        self.assertEqual(legacy["archive_first_failed_slots"], [44, 45, 46, 47])
+        # 5 * (1 / 6) is strictly below 5 / 6 in binary64.
+        self.assertEqual(legacy["boot_first_failed_slots"], [48])
+        raw = baseline_failure_orders(slots, history, 44, 0, "raw64")
+        self.assertEqual(raw["archive_first_failed_slots"], [44, 45, 46])
+        self.assertEqual(raw["boot_first_failed_slots"], [47, 48])
+
+    def test_evicted_history_displaces_fixture_without_inventing_outcomes(self):
+        from reversal_lag import baseline_failure_orders
+
+        # The hidden outcomes can be decisive for either warm comparator.
+        outcomes = [(True, True)] * 19 + [(True, False)]
+        raw = baseline_failure_orders(list(range(20)), outcomes, 19, 4, "raw64")
+        self.assertEqual(raw["unresolved_failed_slots"], [19])
+        legacy = baseline_failure_orders(list(range(5)), [(True, False)] * 5, 0, 4, "legacy4")
+        self.assertEqual(legacy["unresolved_failed_slots"], [0, 1, 2, 3])
+        self.assertEqual(legacy["boot_first_failed_slots"], [4])
+
     def test_cold64_drops_oldest_row_after_exact_tie(self):
         from reversal_lag import cold64_failure_orders
 
