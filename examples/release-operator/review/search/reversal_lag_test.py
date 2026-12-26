@@ -1248,6 +1248,65 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(scored["paired_costs"]["recorded"],
                              {"elapsed_ms": 2+7+62*2+4, "v1_ms": 63*29+24})
 
+    def test_delay_direction_requires_strict_opposing_preferences(self):
+        from fractions import Fraction
+        from reversal_lag import delay_direction
+
+        tiny = Fraction(1, 10**18)
+        self.assertEqual(delay_direction(19, -1 - tiny, None, 1),
+                         dict(v1="slower", fixed_duration="faster", reverses_v1=True))
+        self.assertEqual(delay_direction(19, -1, None, 1),
+                         dict(v1="slower", fixed_duration="unresolved", reverses_v1=None))
+        self.assertEqual(delay_direction(0, tiny, 0, None),
+                         dict(v1="tie", fixed_duration="slower", reverses_v1=False))
+        self.assertEqual(delay_direction(0, 0, None, None),
+                         dict(v1="tie", fixed_duration="unresolved", reverses_v1=None))
+
+    def test_partial_delay_direction_before_microsecond_rounding(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        # Boot first adds one passing boot and avoids one passing archive.
+        # Neither duration of the failing checks is available. The startup
+        # floor of 5.5 ms exceeds the avoided time by just 0.0001 ms.
+        rows = [dict(id="audit-1", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=False),
+                                   boot=dict(ok=True, bootMs=6))),
+                dict(id="audit-2", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=True),
+                                   boot=dict(ok=False)))]
+
+        def raw():
+            return json.dumps(dict(schema=1, generation=2, lastSlot=2, receipts=rows)).encode()
+
+        def compare(archive, boot=None):
+            data = raw()
+            timings = [dict(id="audit-2", archiveElapsedMs=archive)]
+            if boot is not None:
+                timings.append(dict(id="audit-1", bootElapsedMs=boot))
+            source = json.dumps(dict(model="full-check-elapsed-ms-v1", rows=timings,
+                                     checkpointSha256=hashlib.sha256(data).hexdigest())).encode()
+            report = replay_timing_files(data, [source], bounds_only=True)
+            self.assertNotIn("paired_costs", report)
+            self.assertNotIn("failure_pairs", report)
+            return next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
+
+        group = compare(5.4999)
+        self.assertEqual(group["failure_delta_bounds"],
+                         dict(lower_us=0, upper_us=None, v1_delta_ms=-19))
+        self.assertEqual(group["delay_direction"],
+                         dict(v1="faster", fixed_duration="slower", reverses_v1=True))
+        # A lower endpoint of exactly zero still allows a tie.
+        for archive, boot, direction, reversal in (
+                (5.5, None, "unresolved", None), (6, None, "unresolved", None),
+                (5.5, 5.5, "tie", False), (5.5001, 5.5, "faster", False),
+                (5.5, 5.5001, "slower", True)):
+            self.assertEqual(compare(archive, boot)["delay_direction"],
+                             dict(v1="faster", fixed_duration=direction, reverses_v1=reversal))
+        del rows[0]["evidence"]["order"]
+        self.assertIsNone(compare(5.4999)["delay_direction"])
+
     def test_delta_request_resolves_differences_but_never_scores_partial_pairs(self):
         import hashlib
         import json

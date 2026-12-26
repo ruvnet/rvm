@@ -434,6 +434,8 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     All request modes join partial inputs and return no scores.
     bounds_only uses partial evidence for fixed duration bounds, never
     for paired totals, even when all measurements become available.
+    Its delay_direction compares each setting with recorded order before
+    rounding. Only strict opposite directions count as a v1 reversal.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
@@ -500,7 +502,8 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     report = _replay_grid_orders(checkpoint, paired_costs=full, require_amount=True,
                                  prefix=prefix, failure_pairs=failure_pairs,
                                  request_digest=digest if requesting else None,
-                                 comparison_scope=comparison_scope, request_deltas=request_deltas)
+                                 comparison_scope=comparison_scope, request_deltas=request_deltas,
+                                 include_direction=bounds_only)
     source = {"checkpointSha256": digest}
     if prefix:
         source["contextReceipts"] = len(prefix)
@@ -775,6 +778,25 @@ def fixed_duration_bounds(reordered, candidate_archive, outcomes, durations, sta
                                     timeline, recorded)[:2]
 
 
+def delay_direction(modeled, delta, savings, penalty):
+    """Compare the candidate with recorded order using exact endpoints.
+
+    Missing endpoints are open to either sign unless the other endpoint
+    already proves a strict difference. Zero at one end permits a tie.
+    """
+    v1 = "faster" if modeled < 0 else "slower" if modeled > 0 else "tie"
+    if savings is not None and delta > savings:
+        fixed = "slower"
+    elif penalty is not None and delta < -penalty:
+        fixed = "faster"
+    elif savings == penalty == delta == 0:
+        fixed = "tie"
+    else:
+        fixed = "unresolved"
+    reversal = None if fixed == "unresolved" else {v1, fixed} == {"faster", "slower"}
+    return {"v1": v1, "fixed_duration": fixed, "reverses_v1": reversal}
+
+
 def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, startup_bounds,
                              timeline, recorded):
     """Bound total candidate minus recorded delay with fixed durations.
@@ -812,13 +834,13 @@ def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, 
     # 3/4 ms of the gap. Common and added work can only widen it. This
     # can rule out a target, never establish a gain from missing data.
     if recorded is None:
-        return bounds, None, None, avoided
+        return bounds, None, None, avoided, None
     logged_floor, logged_v1 = recorded
     gap = None if savings is None else delta + (logged_floor - 3 * savings) / 4
     target = {"gap_lower_us": None if gap is None else floor(gap * 1000),
               "ruled_out": None if gap is None else gap > 0,
               "v1_gap_us": 1000 * modeled + 250 * logged_v1}
-    return bounds, target, gap, avoided
+    return bounds, target, gap, avoided, delay_direction(modeled, delta, savings, penalty)
 
 
 def consecutive_runs(slots):
@@ -1766,7 +1788,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
 
 def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False,
                         request_digest=None, comparison_scope=None, require_amount=False,
-                        request_deltas=False):
+                        request_deltas=False, include_direction=False):
     """Use only an overlap validated by timing_windows as extra context."""
     if paired_costs and failure_pairs:
         raise ValueError("Full and failure pair replay are mutually exclusive")
@@ -1937,9 +1959,9 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
              "guest_startup_lower_ms": startup_bounds[slot], "v1_boot_ms": 5}
             for slot in sorted(reordered & archive_only)
         ]
-        bounds = target = None
+        bounds = target = direction = None
         if failed == known_failures:
-            bounds, target, exact_gaps[key], avoided_floors[key] = _duration_bounds_and_gap(
+            bounds, target, exact_gaps[key], avoided_floors[key], direction = _duration_bounds_and_gap(
                 reordered, set(key), outcomes_by_slot, durations, startup_bounds, timeline, recorded)
         ranked_groups.append({"archive_failure_boot_exposure": exposure,
                               "failure_delta_bounds": bounds,
@@ -1954,6 +1976,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                               "versus_recorded_failure_order": comparison,
                               "archive_first_failed_slots": key, "settings": failure_groups[key],
                               "weakly_dominates_settings": sorted(dominated)})
+        if include_direction:
+            ranked_groups[-1]["delay_direction"] = direction
     # The observed order needs no reconstructed policy history. Include the
     # warmup receipts here when the reversal itself is visible on both sides.
     logged_archive = {s for s in slots[target_start:] if outcomes_by_slot[s] == (False, True)}
@@ -2062,7 +2086,8 @@ if __name__ == "__main__":
                            "orders. Use replies with --timing-bounds. Does not establish paired totals.")
     mode.add_argument("--timing-bounds", action="store_true",
                       help="use partial --timings files to bound delay differences against recorded "
-                           "orders with fixed durations. Never score paired totals.")
+                           "orders with fixed durations and compare direction with v1 before rounding. "
+                           "Never score paired totals.")
     mode.add_argument("--paired-timing-request", action="store_true",
                       help="list missing full durations for every scored receipt without scoring. "
                            "Fill timing_request rows from existing evidence and supply the object "
