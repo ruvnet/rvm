@@ -1208,3 +1208,53 @@ test("paired duration rankings preserve source precision when numbers round to a
     }
   }
 });
+
+test("failure delay requests stop at the first failure and preserve checkpoint coordinates", t => {
+  const receipts = [
+    ["archive", true, true], ["archive", false, true], ["boot", false, false],
+    ["boot", false, true], ["archive", true, false]
+  ].map(([first, archive, boot], i) => ({
+    id: "audit-" + (i + 1), mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: first === "archive" ? ["archive", "boot"] : ["boot", "archive"],
+      archive: {ok: archive}, boot: {ok: boot}}
+  }));
+  receipts[4].evidence.archive.elapsedMs = 0;
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+  const pair = rows => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})];
+  const requests = [
+    {id: "audit-2", receiptIndex: 1, checkpointSha256, fields: ["archiveElapsedMs"]},
+    {id: "audit-3", receiptIndex: 2, checkpointSha256, fields: ["bootElapsedMs"]},
+    {id: "audit-4", receiptIndex: 3, checkpointSha256, fields: ["archiveElapsedMs", "bootElapsedMs"]},
+    {id: "audit-5", receiptIndex: 4, checkpointSha256, fields: ["bootElapsedMs"]}
+  ];
+  const empty = pair([]);
+  assert.throws(() => replayTimingHistory([empty, empty]), error => {
+    assert.deepEqual(error.failureDelayTimingRequests, requests);
+    assert.equal(error.v1FailureDelayAbsoluteErrorP95.observedMs, null);
+    return true;
+  });
+  // Reporting delays of 22, 6, 33 and 29 against v1 values of 24, 5, 29 and 29.
+  const recovered = pair([{...requests[0], archiveElapsedMs: 22}, {...requests[1], bootElapsedMs: 6},
+    {...requests[2], archiveElapsedMs: 26, bootElapsedMs: 7}, {...requests[3], bootElapsedMs: 29}]);
+  assert.throws(() => replayTimingHistory([empty, recovered]), error => {
+    assert.deepEqual(error.failureDelayTimingRequests, []);
+    assert.equal(error.v1FailureDelayAbsoluteErrorP95.observedMs, 4);
+    assert.equal(error.observedDelayMs, undefined);
+    assert.equal(error.missingTimingRequests.length, 3);
+    return true;
+  });
+
+  const dir = mkdtempSync(join(tmpdir(), "failure-delay-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  writeFileSync(join(dir, "qa.json"), bytes);
+  writeFileSync(join(dir, "times.json"), empty[1]);
+  for (const [script, ...inputs] of [["observed-cost.mjs", "qa.json"], ["replay-timing-file.mjs", "qa.json", "times.json"]]) {
+    const cli = fileURLToPath(new URL(script, import.meta.url));
+    const result = spawnSync(process.execPath, [cli, "--score-window", "2", "3", ...inputs], {cwd: dir, encoding: "utf8"});
+    assert.equal(result.status, 1);
+    const report = JSON.parse(result.stderr);
+    assert.equal(report.error, "incomplete-timings");
+    assert.deepEqual(report.failureDelayTimingRequests, requests.slice(0, 2));
+  }
+});
