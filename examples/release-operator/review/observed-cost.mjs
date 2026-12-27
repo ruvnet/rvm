@@ -51,12 +51,12 @@ export function attachDuration(result, row, field) {
 export function sameEmbeddedDurations(original, joined) {
   const review = original.evidence?.review;
   if (review?.version === 1 && Array.isArray(review.steps) &&
-      review.steps.some((step, i) => durationKey(step, "latencyMs") !==
-        durationKey(joined.evidence.review.steps[i], "latencyMs"))) return false;
+      review.steps.some((step, i) => workKey(step, "latencyMs") !==
+        workKey(joined.evidence.review.steps[i], "latencyMs"))) return false;
   return ["archive", "boot"].every(check => {
     const result = original.evidence?.[check];
     return result?.elapsedMs === undefined ||
-      durationKey(result, "elapsedMs") === durationKey(joined.evidence[check], "elapsedMs");
+      workKey(result, "elapsedMs") === workKey(joined.evidence[check], "elapsedMs");
   });
 }
 
@@ -386,6 +386,15 @@ function workKey(object, field, fallback = 0) {
   return String(numerator * 5n ** BigInt(fraction.length)) + "e-" + fraction.length;
 }
 
+// Bind the exact value used by the cutoff. Preserve the historic numeric
+// encoding when its JSON spelling denotes precisely the same duration.
+export function boundDuration(record, field = "elapsedMs") {
+  const value = record[field];
+  if (!value) return value;
+  const key = workKey(record, field);
+  return key === decimalKey(String(value)) ? value : key;
+}
+
 // Completion timestamps define exclusive integer millisecond endpoints.
 // Compensating binary64 addition cannot undo rounding of the source tokens.
 // Accumulate nonnegative decimal work by column, retaining fractional carry
@@ -406,11 +415,14 @@ function workClock(whole = 0, fraction = []) {
     whole += carry;
     while (fraction.at(-1) === 0) fraction.pop();
   }
-  function charge(e) {
+  function chargeCheck(e, check, sign = 1) {
+    add(workKey(e[check], "elapsedMs", check === "boot" ? bootDurationLowerMs(e.boot) : 0), sign);
+  }
+  function charge(e, sign = 1) {
     if (e.review?.version === 1)
-      for (const step of e.review.steps) add(workKey(step, "latencyMs"));
-    add(workKey(e.archive, "elapsedMs"));
-    add(workKey(e.boot, "elapsedMs", bootDurationLowerMs(e.boot)));
+      for (const step of e.review.steps) add(workKey(step, "latencyMs"), sign);
+    chargeCheck(e, "archive", sign);
+    chargeCheck(e, "boot", sign);
   }
   function compare(ms) {
     return whole === ms ? Math.sign(fraction.length) : Math.sign(whole - ms);
@@ -419,7 +431,47 @@ function workClock(whole = 0, fraction = []) {
     add(high, sign);
     add(low, -sign);
   }
-  return {charge, compare, gap, copy: () => workClock(whole, fraction.slice())};
+  return {charge, chargeCheck, compare, gap, copy: () => workClock(whole, fraction.slice())};
+}
+
+// A training audit cannot finish before its slot opens plus the recorded
+// work, or before its timestamp floor. Keep the latest of those bounds
+// without adding fractional durations to an epoch timestamp.
+export function trainingCutoff(receipts) {
+  let latestStart, latestWork;
+  let recorded = -Infinity;
+  for (const {id, verifiedAt, evidence} of receipts) {
+    if (verifiedAt) recorded = Math.max(recorded, Date.parse(verifiedAt));
+    const start = Number(id.slice(6)) * 21600000;
+    const difference = workClock();
+    difference.charge(evidence);
+    if (latestWork) difference.charge(latestWork, -1);
+    if (!latestWork || difference.compare(latestStart - start) > 0) {
+      latestStart = start;
+      latestWork = evidence;
+    }
+  }
+  let cutoff = workClock();
+  cutoff.charge(latestWork);
+  if (cutoff.compare(recorded - latestStart) < 0) {
+    latestStart = recorded;
+    cutoff = workClock();
+  }
+
+  // ISO timestamps omit a fractional millisecond. The first result must
+  // precede the end of that millisecond minus the second check. For the
+  // audit start, reserve both probes and the sequential review steps.
+  function overlaps(end, evidence, firstResult) {
+    const clock = cutoff.copy();
+    if (firstResult) clock.chargeCheck(evidence, evidence.order[1]);
+    else clock.charge(evidence);
+    return clock.compare(end + 1 - latestStart) >= 0;
+  }
+  return {
+    completion: end => cutoff.compare(end - latestStart) >= 0,
+    firstResult: (end, evidence) => overlaps(end, evidence, true),
+    start: (end, evidence) => overlaps(end, evidence, false)
+  };
 }
 
 // Build the exact minimum only when joint failures need it. Each
