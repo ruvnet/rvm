@@ -580,6 +580,13 @@ function sharedTimeBounds() {
   return {add, flush};
 }
 
+// Both probes run, but a first failure ends the recorded reporting delay.
+function recordMissingReportingTimings(missing, key, evidence) {
+  const [first, second] = evidence.order;
+  if (!Object.hasOwn(evidence[first], "elapsedMs")) missing[first].push(key);
+  if (evidence[first].ok && !Object.hasOwn(evidence[second], "elapsedMs")) missing[second].push(key);
+}
+
 // A duration has zero weight in the fixed order difference when the other
 // check passes. Use the same rule for slot coverage and source-bound requests.
 function recordMissingOrderTimings(missing, key, evidence) {
@@ -858,7 +865,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const reportingMeanError = meanErrorFloor();
   const reportingErrorLower = [];
   const failureErrorLower = [];
-  let allFailureDelaysKnown = true;
+  const missingFailureDelayTimingIds = {archive: [], boot: []};
   let largestErrorTerms = [];
   let largestErrorLower = null;
   const underestimateGroups = new Map();
@@ -1102,7 +1109,7 @@ function replayReceipts(receipts, previousSlot = -1,
     reportingMeanError.add(limit?.budget, reportingTimeKnown, delayTerms, absoluteErrorLowerMs);
     if (outcome !== "bothPassed") {
       failureErrorLower.push(absoluteErrorLowerMs);
-      if (!reportingTimeKnown) allFailureDelaysKnown = false;
+      recordMissingReportingTimings(missingFailureDelayTimingIds, receipt.id, e);
     }
     // Compare the original terms so display rounding cannot create a false tie.
     // Chronological order keeps the earliest witness on an exact positive tie.
@@ -1261,6 +1268,7 @@ function replayReceipts(receipts, previousSlot = -1,
   // Passing both checks makes the reporting delay independent of order.
   // Rank failures separately, counting a joint failure once. No failures
   // means no evidence about failure delay, even with complete timings.
+  const allFailureDelaysKnown = !missingFailureDelayTimingIds.archive.length && !missingFailureDelayTimingIds.boot.length;
   const failureRank = Math.ceil(95 * failureErrorLower.length / 100);
   const failureLowerMs = failureErrorLower.sort((a, b) => a - b)[failureRank - 1];
   const v1FailureDelayAbsoluteErrorP95 = failureRank ? {
@@ -1351,6 +1359,7 @@ function replayReceipts(receipts, previousSlot = -1,
     };
     error.byFirstCheck = byFirstCheck;
     error.missingTimingIds = missingTimingIds;
+    error.missingFailureDelayTimingIds = missingFailureDelayTimingIds;
     error.missingOrderDifferenceTimingIds = missingOrderDifferenceTimingIds;
     error.v1ModeledDelayMs = v1ModeledDelayMs;
     error.outcomes = outcomes;
@@ -1658,10 +1667,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
     recordOutcomeCoverage(timingCoverageByOutcome, evidence, first, archiveTimed && bootTimed);
     if (!archiveTimed) missingTimingSlots.archive.push(slot);
     if (!bootTimed) missingTimingSlots.boot.push(slot);
-    // Both probes run, but a first failure ends the recorded reporting delay.
-    if (!Object.hasOwn(evidence[first], "elapsedMs")) missingReportingDelayTimingSlots[first].push(slot);
-    if (evidence[first].ok && !Object.hasOwn(evidence[second], "elapsedMs"))
-      missingReportingDelayTimingSlots[second].push(slot);
+    recordMissingReportingTimings(missingReportingDelayTimingSlots, slot, evidence);
     recordMissingOrderTimings(missingOrderDifferenceTimingSlots, slot, evidence);
     if (!evidence.archive.ok && !evidence.boot.ok) {
       // Compare the order v1 prefers with its opposite, independent of
@@ -1828,6 +1834,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds,
         missingTimingRequests: missingTimingRequests(error.missingTimingIds, timingSources),
+        failureDelayTimingRequests: missingTimingRequests(error.missingFailureDelayTimingIds, timingSources),
         orderDifferenceTimingRequests: missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources),
         outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
