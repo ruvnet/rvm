@@ -1049,7 +1049,8 @@ test("a returned duration must agree with any source coordinates copied from its
   for (const [field, literal, rowIndex] of [
     ["receiptIndex", "0", 0], ["checkpointSha256", JSON.stringify(stale), 0],
     ["receiptIndex", "1.00000000000000001", 0], ["receiptIndex", "1e-999", 1],
-    ["receiptIndex", "null", 0], ["checkpointSha256", '"private marker"', 0]
+    ["receiptIndex", "null", 0], ["checkpointSha256", '"private marker"', 0],
+    ["order", '["boot","archive"]', 0], ["order", '["private marker","boot"]', 1]
   ]) {
     const invalid = timing(rows.map((row, index) => index === rowIndex
       ? {...row, [field]: "replace"} : row)).replace('"replace"', literal);
@@ -1256,5 +1257,39 @@ test("failure delay requests stop at the first failure and preserve checkpoint c
     const report = JSON.parse(result.stderr);
     assert.equal(report.error, "incomplete-timings");
     assert.deepEqual(report.failureDelayTimingRequests, requests.slice(0, 2));
+  }
+});
+
+test("a timing row cannot override the recorded diagnostic order, even across partial files", () => {
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const archiveFirst = ["archive", "boot"], bootFirst = ["boot", "archive"];
+  const bytes = JSON.stringify({schema: 1, receipts: [archiveFirst, bootFirst].map((order, i) => ({
+    id: "audit-" + (i + 1), mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order, archive: {ok: false}, boot: {ok: true}}
+  }))});
+  const checkpointSha256 = hash(bytes);
+  const timing = rows => JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows});
+  const rows = [{id: "audit-2", order: bootFirst}, {id: "audit-1", order: archiveFirst}];
+  const archive = timing(rows.map(row => ({...row, archiveElapsedMs: 12})));
+  const boot = timing(rows.map(row => ({...row, bootElapsedMs: 3000})));
+  const score = replayTimingHistory([[bytes, archive], [bytes, boot]]);
+  // Archive failure is visible after 12 ms in one order and 3012 ms in the other.
+  assert.equal(score.observedDelayMs, 3024);
+  assert.equal(score.v1ModeledDelayMs, 53);
+  const legacy = timing(rows.map(({id}) => ({id, archiveElapsedMs: 12, bootElapsedMs: 3000})));
+  assert.equal(replayTimingFile(bytes, legacy).observedDelayMs, score.observedDelayMs);
+
+  for (const order of [bootFirst, ["archive"], ["archive", "archive"], "archive", null]) {
+    const invalid = timing([{...rows[1], order, bootElapsedMs: 3000}]);
+    for (const run of [() => replayTimingFile(bytes, invalid),
+                       () => replayTimingHistory([[bytes, archive], [bytes, invalid]]),
+                       () => replayTimingHistory([[bytes, legacy], [bytes, invalid]])]) {
+      assert.throws(run, error => {
+        assert.deepEqual(error.timingSourceMismatch, {
+          field: "order", checkpointSha256, timingsSha256: hash(invalid), rowIndex: 0, receiptIndex: 0
+        });
+        return true;
+      });
+    }
   }
 });
