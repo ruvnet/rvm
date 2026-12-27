@@ -112,6 +112,8 @@ test("a rolling history can span the full 90 day trial", () => {
   assert.deepEqual(replayHistory(history), {
     model: "observed-cost-replay-v1", cases: 360,
     reportingDelayP95: {rank: 342, observedMs: 13.25, v1ModeledMs: 24},
+    elapsedAfterFirstFailure: {cases: 360, measuredCases: 360, lowerMs: 16470, upperMs: 16470,
+      observedMs: 16470, v1ModeledMs: 1800},
     v1ReportingDelayAbsoluteErrorP95Ms: 10.75,
     failureReportingDelayP95: {cases: 360, rank: 342, lowerMs: 13.25, upperMs: 13.25, observedMs: 13.25, v1ModeledMs: 24},
     v1FailureDelayAbsoluteErrorP95: {cases: 360, rank: 342, lowerMs: 10.75, observedMs: 10.75},
@@ -206,6 +208,10 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     const model = first==="archive" && !a ? 24 : first==="boot" && !b ? 5 : 29;
     assert.deepEqual(run(row), {
       model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
+      elapsedAfterFirstFailure: row.evidence[first].ok ? null : {
+        cases: 1, measuredCases: 1, lowerMs: 59 - observed, upperMs: 59 - observed,
+        observedMs: 59 - observed, v1ModeledMs: 29 - model
+      },
       measuredDiagnosticCosts: {
         archive: {cases: 1, observedMs: 13.25, v1ModeledMs: 24},
         boot: {cases: 1, observedMs: 45.75, v1ModeledMs: 5}
@@ -229,6 +235,57 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     });
   }
 });
+test("work after a first failure is separate from the time to report it", () => {
+  const row = receipt("archive", false, true);
+  row.evidence.boot = {ok: true, bootMs: 2316};
+  row.verifiedAt = new Date(21600000 + 3013).toISOString();
+  assert.throws(() => run(row), error => {
+    assert.deepEqual(error.elapsedAfterFirstFailure, {
+      cases: 1, measuredCases: 0, lowerMs: 2315.5, upperMs: 3000.75, observedMs: null, v1ModeledMs: 5
+    });
+    assert.equal(error.failureReportingDelayP95.observedMs, 13.25);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  row.evidence.boot.elapsedMs = 2400;
+  delete row.evidence.archive.elapsedMs;
+  assert.throws(() => run(row), error => {
+    assert.equal(error.elapsedAfterFirstFailure.observedMs, 2400);
+    assert.equal(error.failureReportingDelayP95.observedMs, null);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  row.evidence.archive.elapsedMs = 13.25;
+  const report = run(row);
+  assert.equal(report.observedDelayMs, 13.25);
+  assert.equal(report.v1ModeledDelayMs, 24);
+  assert.equal(report.elapsedAfterFirstFailure.observedMs,
+    orderHeadroomHistory([{schema: 1, receipts: [row]}]).elapsedAfterFirstFailureMs);
+});
+
+test("second checks after failures share a single ledger deadline", () => {
+  const rows = [1, 2, 3, 4].map(i => ({...receipt("archive", true, true), id: "audit-" + i}));
+  const start = 4 * 21600000 + 100;
+  rows[0].verifiedAt = new Date(start).toISOString();
+  rows[3].verifiedAt = new Date(start + 84).toISOString();
+  // 85 ms available, including 59 ms for the last audit and two 10 ms first failures.
+  for (const row of rows.slice(1, 3)) {
+    row.evidence.archive = {ok: false, elapsedMs: 10};
+    row.evidence.boot = {ok: row === rows[1]};
+  }
+  const checkpoint = {schema: 1, generation: 4, lastSlot: 4, receipts: rows};
+  const check = (measuredCases, lowerMs) => error => {
+    assert.deepEqual(error.elapsedAfterFirstFailure,
+      {cases: 2, measuredCases, lowerMs, upperMs: 6, observedMs: null, v1ModeledMs: 10});
+    return true;
+  };
+  assert.throws(() => replayWindow([checkpoint, checkpoint], 2, 3), check(0, 0));
+  rows[1].evidence.boot.elapsedMs = 3;
+  assert.throws(() => replay(checkpoint), check(1, 3));
+  rows[2].evidence.boot.elapsedMs = 2;
+  assert.equal(replayWindow([checkpoint], 2, 3).elapsedAfterFirstFailure.observedMs, 5);
+});
+
 test("partial and duplicate datasets cannot produce a score",()=>{
   const valid=receipt("archive",false,true);
   const partial=structuredClone(valid);
