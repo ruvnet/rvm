@@ -4402,3 +4402,71 @@ test("a missing first check can exceed a measured second just below the duration
   assert.equal(read("86399999.999999999").committedBeneficialSwapCountBounds.upper, 1);
   assert.equal(read("86400000").committedBeneficialSwapCountBounds.upper, 0);
 });
+
+test("the training freeze binds decimal review time at the first holdout result", () => {
+  const train = receipt("archive", true, true);
+  train.evidence.archive.elapsedMs = 21600000;
+  train.evidence.boot.elapsedMs = 0;
+  train.evidence.review = fixtureReview(train, "release.boot", true, 0, "deterministic",
+    {archive: 0.3, boot: 0});
+  const raw = JSON.stringify({schema: 1, receipts: [train]});
+  const sample = token => [parseReplaySource(raw.replace('"latencyMs":0.3', '"latencyMs":' + token))];
+  const exact = sample("0.3"), earlier = sample("0.29999999999999999");
+  const frozen = freezeFixedOrder(exact), before = freezeFixedOrder(earlier);
+  assert.deepEqual(earlier, exact); // Same binary64 value, different recorded deadline.
+  assert.deepEqual(freezeFixedOrder(sample("30e-2")), frozen);
+  assert.deepEqual(freezeFixedOrder(sample("29999999999999999e-17")), before);
+  assert.notEqual(frozen.trainingInputsSha256, before.trainingInputsSha256);
+  const later = {...receipt("archive", true, true), id: "audit-2",
+    verifiedAt: new Date(43200001).toISOString()};
+  later.evidence.archive.elapsedMs = 0.1;
+  later.evidence.boot.elapsedMs = 1.7;
+  const holdout = [parseReplaySource(JSON.stringify({schema: 1, receipts: [later]}))];
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    assert.throws(() => score(earlier, holdout, frozen), /expected freeze/);
+    // The first result must precede 2 minus 1.7 ms after slot opening.
+    assert.throws(() => score(exact, holdout, frozen), /first diagnostic/);
+    assert.equal(score(earlier, holdout, before).holdoutCases, 1);
+  }
+});
+
+test("holdout review decimals distinguish proven overlap from a possible later start", () => {
+  const train = receipt("archive", true, true);
+  const cutoff = 43200000 + 1000;
+  train.verifiedAt = new Date(cutoff).toISOString();
+  const training = [{schema: 1, receipts: [train]}];
+  const frozen = freezeFixedOrder(training);
+  const later = {...receipt("archive", true, true), id: "audit-2",
+    verifiedAt: new Date(cutoff + 1).toISOString()};
+  later.evidence.archive.elapsedMs = 1.7;
+  later.evidence.boot.elapsedMs = 0;
+  later.evidence.review = fixtureReview(later, "release.boot", true, 0, "deterministic",
+    {archive: 0.3, boot: 0});
+  const raw = JSON.stringify({schema: 1, receipts: [later]});
+  for (const score of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const read = token => score(training,
+      [parseReplaySource(raw.replace('"latencyMs":0.3', '"latencyMs":' + token))], frozen);
+    const exact = read("0.3"), shorter = read("0.29999999999999999");
+    assert.deepEqual(exact.startedBeforeTrainingCompletion, [later.id]);
+    assert.equal(exact.excludingProvenOverlap.cases, 0);
+    assert.equal(shorter.startedBeforeTrainingCompletion, undefined);
+    assert.notEqual(exact.holdoutInputsSha256, shorter.holdoutInputsSha256);
+    assert.deepEqual(read("3e-1"), exact);
+    assert.equal(shorter.v1ModeledDelayMs, exact.v1ModeledDelayMs);
+  }
+});
+
+test("a freeze cannot mix decimal checkpoint times with different binary durations", () => {
+  const train = receipt("archive", true, true);
+  train.evidence.boot.elapsedMs = 0.3;
+  const direct = {schema: 1, receipts: [train]};
+  const raw = JSON.stringify(direct);
+  const wire = parseReplaySource(raw);
+  const equal = parseReplaySource(raw.replace('"elapsedMs":0.3',
+    '"elapsedMs":0.299999999999999988897769753748434595763683319091796875'));
+  const frozen = freezeFixedOrder([direct]);
+  assert.notEqual(freezeFixedOrder([wire]).trainingInputsSha256, frozen.trainingInputsSha256);
+  assert.deepEqual(freezeFixedOrder([equal]), frozen);
+  assert.throws(() => replayHistory([direct, wire]), /Conflicting copies/);
+  assert.equal(replayHistory([direct, equal]).cases, 1);
+});
