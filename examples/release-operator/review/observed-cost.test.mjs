@@ -3961,3 +3961,72 @@ test("joint failure swap counts agree with paired rankings across rounded ties",
     }
   }
 });
+
+test("one missing order duration has a crossover even with unrelated timings missing", () => {
+  for (const check of ["archive", "boot"]) {
+    const other = check === "archive" ? "boot" : "archive";
+    const row = receipt("archive", false, false);
+    const pass = {...receipt("boot", true, true), id: "audit-2"};
+    delete pass.evidence.archive.elapsedMs;
+    delete row.evidence[check].elapsedMs;
+    const history = [{schema: 1, receipts: [row, pass]}];
+    const read = () => {
+      let crossover;
+      assert.throws(() => replayHistory([...history, ...history]), error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.observedDelayMs, undefined);
+        crossover = error.fixedOrderCrossover;
+        return true;
+      });
+      return crossover;
+    };
+    row.evidence[other].elapsedMs = 10;
+    const expected = {
+      id: "audit-1", diagnostic: check, tieMs: 10, lowerMs: 0, upperBoundMs: 86400000,
+      fasterBelow: check + "First", fasterAbove: other + "First", tiePossible: true
+    };
+    assert.deepEqual(read(), expected);
+    // An end timestamp of 19 ms excludes the 20 ms tie.
+    row.verifiedAt = new Date(21600000 + 19).toISOString();
+    assert.deepEqual(read(), {...expected, upperBoundMs: 10, tiePossible: false});
+    row.verifiedAt = new Date(21600000 + 20).toISOString();
+    assert.deepEqual(read(), {...expected, upperBoundMs: 11});
+    delete row.evidence[other].elapsedMs;
+    assert.equal(read(), null);
+    row.evidence[other].elapsedMs = 10;
+    row.evidence[check].elapsedMs = 10;
+    assert.equal(read(), null);
+  }
+});
+
+test("a pooled crossover respects guest startup and work outside the scoring window", () => {
+  const rows = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [anchor, archiveFailure, bootFailure, last] = rows;
+  const start = 4 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  archiveFailure.evidence.archive = {ok: false, elapsedMs: 2};
+  archiveFailure.evidence.boot = {ok: true, bootMs: 6};
+  bootFailure.evidence.archive.elapsedMs = 8;
+  bootFailure.evidence.boot = {ok: false, elapsedMs: 1};
+  last.evidence.archive.elapsedMs = 3;
+  last.evidence.boot.elapsedMs = 4;
+  const snapshot = {schema: 1, generation: 4, lastSlot: 4, receipts: rows};
+  function check(end, tiePossible) {
+    last.verifiedAt = new Date(start + end).toISOString();
+    assert.throws(() => replayWindow([snapshot], 2, 3), error => {
+      assert.deepEqual(error.fixedOrderCrossover, {
+        id: "audit-2", diagnostic: "boot", tieMs: 8, lowerMs: 5.5, upperBoundMs: end + 1 - 18,
+        fasterBelow: "bootFirst", fasterAbove: "archiveFirst", tiePossible
+      });
+      return true;
+    });
+  }
+  check(25, false);
+  check(26, true);
+  archiveFailure.evidence.boot.bootMs = 9;
+  assert.throws(() => replayWindow([snapshot], 2, 3), error => {
+    assert.equal(error.fixedOrderCrossover.lowerMs, 8.5);
+    assert.equal(error.fixedOrderCrossover.tiePossible, false);
+    return true;
+  });
+});
