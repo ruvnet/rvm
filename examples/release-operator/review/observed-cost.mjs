@@ -1399,6 +1399,14 @@ function replayReceipts(receipts, previousSlot = -1,
       v1ModeledMs: unpairedFirstFailureDurations.length ? unpairedFirstFailureModeledMs : null
     };
     error.timingPriorityIds = timingPriorityIds;
+    // Hindsight savings are the positive part of the improvement from a
+    // swap. Ignore cases that cannot improve and durations that cancel in
+    // the difference. This does not reduce the evidence needed for a score.
+    const canSave = new Set(timingPriorityIds);
+    error.missingSavingsTimingIds = {
+      archive: missingOrderDifferenceTimingIds.archive.filter(id => canSave.has(id)),
+      boot: missingOrderDifferenceTimingIds.boot.filter(id => canSave.has(id))
+    };
     error.widestReportingDelayInterval = widestReportingDelayInterval;
     error.widestSavingsInterval = widestSavingsInterval;
     error.widestRegressionInterval = widestRegressionInterval;
@@ -1862,6 +1870,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         missingTimingRequests: missingTimingRequests(error.missingTimingIds, timingSources),
         failureDelayTimingRequests: missingTimingRequests(error.missingFailureDelayTimingIds, timingSources),
         orderDifferenceTimingRequests: missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources),
+        savingsTimingRequests: missingTimingRequests(error.missingSavingsTimingIds, timingSources),
         outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
         widestSavingsInterval: error.widestSavingsInterval,
