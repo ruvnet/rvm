@@ -754,6 +754,38 @@ export function compareDurations(archive, boot) {
   return a < b ? -1 : 1;
 }
 
+// Counts use source precision. Displayed durations and v1 scores keep their
+// existing arithmetic. Call only for measured checks or known reporting times.
+export function v1UnderestimatesCheck(evidence, check) {
+  return compareDurations(evidence[check], {elapsedMs: v1Costs[check]}) > 0;
+}
+
+export function v1UnderestimatesReportingDelay(evidence) {
+  const [first, second] = evidence.order;
+  if (!evidence[first].ok) return v1UnderestimatesCheck(evidence, first);
+  const cost = v1ReportingDelayMs(evidence, first);
+  const a = evidence[first], b = evidence[second];
+  if (a.elapsedMs === 0 || b.elapsedMs === 0)
+    return compareDurations(a.elapsedMs === 0 ? b : a, {elapsedMs: cost}) > 0;
+
+  // Two positive decimals can round in opposite directions. Add digits
+  // from the least significant place, retaining only the carry and whether
+  // any fractional remainder survives. Work is linear in the source length.
+  const [x, xe] = durationKey(a, "elapsedMs").split("e");
+  const [y, ye] = durationKey(b, "elapsedMs").split("e");
+  const xp = x.length + Number(xe), yp = y.length + Number(ye);
+  let carry = 0, fraction = false;
+  for (let place = Math.min(Number(xe), Number(ye)); place < 0; place++) {
+    const sum = carry + Number(x[xp - place - 1] ?? 0) + Number(y[yp - place - 1] ?? 0);
+    if (sum % 10) fraction = true;
+    carry = Math.floor(sum / 10);
+  }
+  // Validated durations are capped at one day, so integer parts fit exactly.
+  const whole = (digits, point) => point <= 0 ? 0 : Number(digits.slice(0, point).padEnd(point, "0"));
+  const total = whole(x, xp) + whole(y, yp) + carry;
+  return total > cost || (total === cost && fraction);
+}
+
 function diagnosticCosts(receipts, complete) {
   // Compare each full measurement with v1 on exactly the same receipts.
   // Different diagnostics can have different samples when pairs are incomplete.
@@ -1044,9 +1076,10 @@ function replayReceipts(receipts, previousSlot = -1,
     const delayDeltaLower = sumPairedDeltas(delayTerms);
     const reportingTimeKnown = complete || (!e[first].ok && e[first].elapsedMs !== undefined);
     let errorTerms = delayTerms;
-    if (delayDeltaLower > 0) reportingUnderestimates.lower++;
+    const underestimated = reportingTimeKnown ? v1UnderestimatesReportingDelay(e) : delayDeltaLower > 0;
+    if (underestimated) reportingUnderestimates.lower++;
     if (reportingTimeKnown) {
-      if (delayDeltaLower > 0) reportingUnderestimates.upper++;
+      if (underestimated) reportingUnderestimates.upper++;
       if (delayDeltaLower < 0) errorTerms = delayTerms.map(ms => -ms);
     } else {
       // The exclusive deadline reserves the second probe even after a first failure.
@@ -1096,7 +1129,15 @@ function replayReceipts(receipts, previousSlot = -1,
       ]);
     // Both checks run even after a first failure. Count each separately
     // from reporting delay and exclude ties with the fixed v1 cost.
-    function countUnderestimates(bounds, cost, minimum, measured, upperDelta) {
+    function countUnderestimates(bounds, check, minimum, measured, upperDelta) {
+      if (e[check].elapsedMs !== undefined) {
+        if (v1UnderestimatesCheck(e, check)) {
+          bounds.lower++;
+          bounds.upper++;
+        }
+        return;
+      }
+      const cost = v1Costs[check];
       if (measured > cost) bounds.lower++;
       if (upperDelta <= 0) return;
       bounds.upper++;
@@ -1105,8 +1146,8 @@ function replayReceipts(receipts, previousSlot = -1,
     }
     const archiveUpperMinusV1 = upperMinusV1("archive", bootLower);
     const bootUpperMinusV1 = upperMinusV1("boot", archiveLower);
-    countUnderestimates(v1ArchiveUnderestimatedCases, v1Costs.archive, archiveLower, archiveLower, archiveUpperMinusV1);
-    countUnderestimates(v1BootUnderestimatedCases, v1Costs.boot, bootLower, measuredBootLower, bootUpperMinusV1);
+    countUnderestimates(v1ArchiveUnderestimatedCases, "archive", archiveLower, archiveLower, archiveUpperMinusV1);
+    countUnderestimates(v1BootUnderestimatedCases, "boot", bootLower, measuredBootLower, bootUpperMinusV1);
     archiveErrorLower.add(limit?.budget, e.archive.elapsedMs !== undefined, [archiveLower, -v1Costs.archive],
       Math.max(0, archiveLower - v1Costs.archive, -archiveUpperMinusV1));
     bootErrorLower.add(limit?.budget, e.boot.elapsedMs !== undefined, [bootLower, -v1Costs.boot],
