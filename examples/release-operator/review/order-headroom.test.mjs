@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseReplaySource } from "./observed-cost.mjs";
 import { rollingFixedOrderHoldout, fixedOrderHoldout, freezeFixedOrder, orderHeadroom, orderHeadroomHistory } from "./order-headroom.mjs";
 
 function fixture(first, archiveOK, bootOK) {
@@ -1504,5 +1505,35 @@ test("joint failures spanning the freeze can reverse the apparent holdout gain",
     assert.equal(report(first, {...second, id: "audit-4"}).excludingJointRunAtFreeze.omittedCases, 1);
     assert.equal(report(second).excludingJointRunAtFreeze, undefined);
     assert.equal(report({...next, id: "audit-2"}, second).excludingJointRunAtFreeze, undefined);
+  }
+});
+
+test("fixed order freezes and rolling copies distinguish rounded source durations", () => {
+  for (const check of ["archive", "boot"]) {
+    function sample(slot, token) {
+      const snapshot = fixture("archive", false, true);
+      const row = snapshot.receipts[0];
+      row.id = "audit-" + slot;
+      row.evidence[check].elapsedMs = "TOKEN";
+      return parseReplaySource(JSON.stringify(snapshot).replace('"TOKEN"', token));
+    }
+    const train = sample(1, "10.0000000000000001");
+    const equivalent = sample(1, "100000000000000001e-16");
+    const changed = sample(1, "10.0000000000000002");
+    const later = sample(2, "10");
+    assert.deepEqual(train, changed); // Both decode to the same binary64 value.
+    const frozen = freezeFixedOrder([train]);
+    assert.deepEqual(freezeFixedOrder([equivalent]), frozen);
+    assert.notEqual(freezeFixedOrder([changed]).trainingInputsSha256, frozen.trainingInputsSha256);
+    for (const evaluate of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+      assert.throws(() => evaluate([changed], [later], frozen), /expected freeze/);
+    }
+    const score = fixedOrderHoldout([train], [later], frozen);
+    assert.deepEqual(rollingFixedOrderHoldout([train], [equivalent, later], frozen), score);
+    assert.throws(() => rollingFixedOrderHoldout([train], [changed, later], frozen), /Conflicting copy/);
+    const other = fixedOrderHoldout([train], [sample(2, "10.0000000000000001")], frozen);
+    assert.notEqual(other.holdoutInputsSha256, score.holdoutInputsSha256);
+    assert.equal(other.recordedDelayMs, score.recordedDelayMs);
+    assert.equal(other.v1ModeledDelayMs, 24);
   }
 });
