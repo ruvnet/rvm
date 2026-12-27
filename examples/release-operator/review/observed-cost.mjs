@@ -770,8 +770,10 @@ export function v1UnderestimatesCheck(evidence, check) {
 export function v1UnderestimatesReportingDelay(evidence) {
   const [first, second] = evidence.order;
   if (!evidence[first].ok) return v1UnderestimatesCheck(evidence, first);
-  const cost = v1ReportingDelayMs(evidence, first);
-  const a = evidence[first], b = evidence[second];
+  return sumExceedsCost(evidence[first], evidence[second], v1ReportingDelayMs(evidence, first));
+}
+
+function sumExceedsCost(a, b, cost) {
   if (a.elapsedMs === 0 || b.elapsedMs === 0)
     return compareDurations(a.elapsedMs === 0 ? b : a, {elapsedMs: cost}) > 0;
 
@@ -1084,7 +1086,18 @@ function replayReceipts(receipts, previousSlot = -1,
     const delayDeltaLower = sumPairedDeltas(delayTerms);
     const reportingTimeKnown = complete || (!e[first].ok && e[first].elapsedMs !== undefined);
     let errorTerms = delayTerms;
-    const underestimated = reportingTimeKnown ? v1UnderestimatesReportingDelay(e) : delayDeltaLower > 0;
+    // When only one check is measured, keep its original decimal token.
+    // A rounded tie with v1 can hide a strict underestimate even at the
+    // minimum possible duration of the missing check. Never score that floor.
+    let underestimated = delayDeltaLower > 0;
+    if (reportingTimeKnown) underestimated = v1UnderestimatesReportingDelay(e);
+    else if (e[first].ok && delayDeltaLower === 0) {
+      underestimated = sumExceedsCost(
+        e.archive.elapsedMs === undefined ? {elapsedMs: archiveLower} : e.archive,
+        e.boot.elapsedMs === undefined ? {elapsedMs: bootLower} : e.boot,
+        modeledDelay
+      );
+    }
     if (underestimated) reportingUnderestimates.lower++;
     if (reportingTimeKnown) {
       if (underestimated) reportingUnderestimates.upper++;
