@@ -126,6 +126,13 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
         throw error;
       }
     }
+    // A duration measured under a different order cannot establish the
+    // recorded failure delay. Older rows omit the order and use the receipt.
+    if (Object.hasOwn(row, "order") && !isDeepStrictEqual(row.order, receipt.evidence?.order)) {
+      const error = Error("Timing row disagrees with the recorded diagnostic order");
+      error.timingSourceMismatch = {...source, field: "order", rowIndex, receiptIndex};
+      throw error;
+    }
     // Copied requests can be fulfilled in parts, but a response must never
     // attribute a measurement to a diagnostic outside its declared fields.
     const durationFields = ["archiveElapsedMs", "bootElapsedMs"];
