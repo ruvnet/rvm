@@ -4030,3 +4030,59 @@ test("a pooled crossover respects guest startup and work outside the scoring win
     return true;
   });
 });
+
+test("v1 underestimate counts retain decimal precision through completion of the second check", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "boot" ? "archive" : "boot";
+    const base = first === "boot" ? 5 : 24;
+    for (const [token, count] of [[base + ".0000000000000001", 1], [base + "0e-1", 0],
+                                  [(base - 1) + ".9999999999999999", 0]]) {
+      const row = receipt(first, false, false);
+      row.evidence[first].elapsedMs = "source";
+      delete row.evidence[second].elapsedMs;
+      const snapshot = parseReplaySource(JSON.stringify({schema: 1, receipts: [row]}).replace('"source"', token));
+      const check = report => {
+        const expected = {lower: count, upper: count};
+        assert.deepEqual(report[first === "boot" ? "v1BootUnderestimatedCases" : "v1ArchiveUnderestimatedCases"], expected);
+        assert.deepEqual(report.v1ReportingDelayUnderestimatedCases, expected);
+      };
+      assert.throws(() => replay(snapshot), error => {
+        assert.equal(error.observedDelayMs, undefined);
+        check(error);
+        return true;
+      });
+      snapshot.receipts[0].evidence[second].elapsedMs = 50;
+      const report = orderHeadroomHistory([snapshot, snapshot]);
+      check(report);
+      assert.equal(report.v1ModeledDelayMs, base);
+      assert.equal(report.observedDelayMs, base);
+    }
+  }
+});
+
+test("v1 compares summed reporting durations before rounding either source decimal", () => {
+  for (const first of ["archive", "boot"]) {
+    for (const [a, b, count] of [
+      ["24.0000000000000002", "4.9999999999999999", 1],
+      ["24.0000000000000001", "4.9999999999999999", 0],
+      ["24.0000000000000001", "4.9999999999999998", 0],
+      ["2.41e1", "4.9", 0], ["29", "5e-324", 1], ["0", "29", 0]
+    ]) {
+      const row = receipt(first, true, true);
+      const source = JSON.stringify({schema: 1, receipts: [row]}).replace("13.25", a).replace("45.75", b);
+      const snapshot = parseReplaySource(source);
+      const report = orderHeadroomHistory([snapshot]);
+      assert.equal(report.v1ModeledDelayMs, 29);
+      assert.deepEqual(report.v1ReportingDelayUnderestimatedCases, {lower: count, upper: count});
+      // A separate first failure has no missing reporting duration.
+      const extra = {...receipt("boot", true, false), id: "audit-2"};
+      extra.evidence.boot.elapsedMs = 5;
+      delete extra.evidence.archive.elapsedMs;
+      assert.throws(() => replayHistory([snapshot, {schema: 1, receipts: [extra]}]), error => {
+        assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower: count, upper: count});
+        assert.equal(error.observedDelayMs, undefined);
+        return true;
+      });
+    }
+  }
+});
