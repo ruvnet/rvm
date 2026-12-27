@@ -696,6 +696,19 @@ function sharedReportingUpper(intervals, rank) {
   return pooled.sort((a, b) => b - a)[intervals.length - rank];
 }
 
+// Only break binary64 ties. The source keys strip trailing zeros, so
+// equal decimal orders can be compared lexically, including prefixes.
+function compareDurations(archive, boot) {
+  const difference = archive.elapsedMs - boot.elapsedMs;
+  if (difference !== 0 || archive.elapsedMs === 0) return difference;
+  const [a, aExponent] = durationKey(archive, "elapsedMs").split("e");
+  const [b, bExponent] = durationKey(boot, "elapsedMs").split("e");
+  const order = (a.length + Number(aExponent)) - (b.length + Number(bExponent));
+  if (order !== 0) return order;
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 function diagnosticCosts(receipts, complete) {
   // Compare each full measurement with v1 on exactly the same receipts.
   // Different diagnostics can have different samples when pairs are incomplete.
@@ -726,8 +739,9 @@ function diagnosticCosts(receipts, complete) {
       archive.elapsedMs, -boot.elapsedMs, -v1Costs.archive, v1Costs.boot
     ])));
     const counts = pairedDurationByFirstCheck[order[0]];
-    if (archive.elapsedMs < boot.elapsedMs) counts.archiveFaster++;
-    else if (boot.elapsedMs < archive.elapsedMs) counts.bootFaster++;
+    const comparison = compareDurations(archive, boot);
+    if (comparison < 0) counts.archiveFaster++;
+    else if (comparison > 0) counts.bootFaster++;
     else counts.tied++;
   }
   const pairedArchiveMinusBoot = {
