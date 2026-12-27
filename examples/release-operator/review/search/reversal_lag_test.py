@@ -1563,6 +1563,80 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(delay_direction(0, 0, None, None),
                          dict(v1="tie", fixed_duration="unresolved", reverses_v1=None))
 
+    def test_exclusive_clock_endpoint_across_shared_deadlines(self):
+        from reversal_lag import _shared_duration_endpoint
+
+        # The first two rows can add strictly less than 5 ms together.
+        # Idle time before the last row clears the backlog, but cannot
+        # make that original 5 ms attainable.
+        caps = {1: 3, 2: 2, 3: 4}
+        timeline = [(1, 0, None), (2, 0, 5), (3, 8, 6)]
+        self.assertEqual(_shared_duration_endpoint(caps, timeline), (9, True))
+        self.assertEqual(_shared_duration_endpoint(caps, timeline[:2]), (None, False))
+        timeline[1] = (2, 0, 6)
+        self.assertEqual(_shared_duration_endpoint(caps, timeline), (9, False))
+        timeline[2] = (3, 1, 6)
+        self.assertEqual(_shared_duration_endpoint(caps, timeline), (7, True))
+
+    def test_exclusive_clock_endpoint_resolves_baseline_ranking(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        evidence = dict(order=["archive", "boot"], archive=dict(ok=False, elapsedMs=5),
+                        boot=dict(ok=False))
+        row = dict(id="audit-1", mode="audit", actualMoneyMovedCents=0, evidence=evidence,
+                   verifiedAt="1970-01-01T06:00:00.009Z")
+
+        def replay():
+            raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            groups = {s: g for g in report["failure_order_groups"] for s in g["settings"]}
+            return report["bounded_best_baselines"]["fixed_duration"], groups
+
+        # Both checks finish strictly before 10 ms. Boot takes less
+        # than 5 ms, although the rounded upper delta is zero.
+        winners, groups = replay()
+        boot = groups["cost2p8"]
+        self.assertFalse(boot["single_timing_tie"]["fits_timing_bounds"])
+        self.assertEqual(boot["failure_delta_bounds"]["upper_us"], 0)
+        self.assertEqual(boot["delay_direction"]["fixed_duration"], "faster")
+        self.assertEqual(groups["cost16p1"]["versus_cold64"]["delay_direction"]["fixed_duration"], "slower")
+        self.assertEqual(winners, ["cold64", "raw64"])
+
+        # Swap known and unknown. Now archive wins, reversing v1.
+        evidence["boot"]["elapsedMs"] = evidence["archive"].pop("elapsedMs")
+        winners, groups = replay()
+        self.assertEqual(winners, ["legacy4"])
+        self.assertTrue(groups["cost2p8"]["delay_direction"]["reverses_v1"])
+        row["verifiedAt"] = "1970-01-01T06:00:00.010Z"
+        winners, groups = replay()
+        self.assertIsNone(winners)
+        self.assertEqual(groups["cost2p8"]["delay_direction"]["fixed_duration"], "unresolved")
+
+    def test_exclusive_clock_endpoint_rules_out_unattainable_quarter_gain(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        # A boot failure after 9 ms can save 25% only if the passing
+        # archive takes at least 3 ms. The recorded finish excludes 12.
+        evidence = dict(order=["archive", "boot"], archive=dict(ok=True),
+                        boot=dict(ok=False, elapsedMs=9))
+        row = dict(id="audit-1", mode="audit", actualMoneyMovedCents=0, evidence=evidence,
+                   verifiedAt="1970-01-01T06:00:00.011Z")
+
+        def target():
+            raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            group = next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
+            self.assertEqual(group["target_25pct"], group["versus_legacy4"]["target_25pct"])
+            return group["target_25pct"]
+
+        self.assertEqual(target()["gap_lower_us"], 0)
+        self.assertTrue(target()["ruled_out"])
+        row["verifiedAt"] = "1970-01-01T06:00:00.012Z"
+        evidence["archive"]["elapsedMs"] = 3
+        self.assertFalse(target()["ruled_out"])
+
     def test_single_timing_tie_carries_work_to_next_deadline(self):
         import json
         from reversal_lag import replay_timing_files

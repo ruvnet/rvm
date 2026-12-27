@@ -439,9 +439,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     bounds_only uses partial evidence for fixed duration bounds, never
     for paired totals, even when all measurements become available.
     Its delay_direction compares each setting with recorded order before
-    rounding. versus_cold64, versus_raw64 and versus_legacy4 use the same
-    history. Each returns None if missing history could change its failure
-    order. Only strict opposite directions count as a v1 reversal.
+    rounding. A zero bound can exclude equality if the completion
+    interval ends exactly there. versus_cold64, versus_raw64 and
+    versus_legacy4 use the same history. Each returns None if missing
+    history could change its failure order. Only strict opposite directions count as a v1 reversal.
     single_timing_tie gives the exact tie in ms as a rational string
     when just one missing duration affects the difference. Check
     fits_timing_bounds before interpreting the faster side of the tie.
@@ -737,18 +738,28 @@ def preserved_startup_target(changed_passes, gap, durations, startup_bounds, tim
 
 def extra_duration_bound(missing, timeline):
     """Bound additional delay above the floors of one sign of the delta."""
-    return shared_duration_bound({s: 86_400_000 - lower for s, lower in missing.items()}, timeline)
+    return _extra_duration_endpoint(missing, timeline)[0]
+
+
+def _extra_duration_endpoint(missing, timeline):
+    return _shared_duration_endpoint({s: 86_400_000 - lower for s, lower in missing.items()}, timeline)
 
 
 def shared_duration_bound(capacities, timeline):
-    """Upper bound on extra work across slots, with one capacity per slot.
+    """Upper bound on extra work across slots, with one capacity per slot."""
+    return _shared_duration_endpoint(capacities, timeline)[0]
+
+
+def _shared_duration_endpoint(capacities, timeline):
+    """Return the upper bound and whether a strict deadline excludes it.
 
     Idle time before a slot can absorb prior extra work. Only the remainder
     competes with later work for the next completion deadline. A missing
     check beyond the last timestamp has no evidence-based upper endpoint.
     """
     if not capacities:
-        return 0
+        return 0, False
+    exclusive = False
     absorbed = pending = 0
     last_missing = max(capacities)
     last_deadline = -1
@@ -758,9 +769,17 @@ def shared_duration_bound(capacities, timeline):
         pending -= used
         pending += capacities.get(slot, 0)
         if slack is not None:
-            pending = min(pending, slack)
+            # A finish stamped t must precede t + 1 ms. Even equality
+            # with the available slack excludes the endpoint. Idle time
+            # only transfers work from pending to absorbed, preserving
+            # a strict total. A later binding deadline is itself strict.
+            if pending >= slack:
+                pending = slack
+                exclusive = True
             last_deadline = slot
-    return absorbed + pending if last_deadline >= last_missing else None
+    if last_deadline < last_missing:
+        return None, False
+    return absorbed + pending, exclusive
 
 
 def recorded_delay_floor(slots, recorded_archive, outcomes, durations, startup_bounds):
@@ -792,16 +811,17 @@ def fixed_duration_bounds(reordered, candidate_archive, outcomes, durations, sta
                                     timeline, recorded)[:2]
 
 
-def delay_direction(modeled, delta, savings, penalty):
+def delay_direction(modeled, delta, savings, penalty, *, savings_exclusive=False, penalty_exclusive=False):
     """Compare the candidate with recorded order using exact endpoints.
 
     Missing endpoints are open to either sign unless the other endpoint
-    already proves a strict difference. Zero at one end permits a tie.
+    already proves a strict difference. A zero endpoint permits a tie
+    only if the corresponding amount of extra work can be reached.
     """
     v1 = "faster" if modeled < 0 else "slower" if modeled > 0 else "tie"
-    if savings is not None and delta > savings:
+    if savings is not None and (delta > savings or (savings_exclusive and delta == savings)):
         fixed = "slower"
-    elif penalty is not None and delta < -penalty:
+    elif penalty is not None and (delta < -penalty or (penalty_exclusive and delta == -penalty)):
         fixed = "faster"
     elif savings == penalty == delta == 0:
         fixed = "tie"
@@ -880,8 +900,8 @@ def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, 
             missing = added if coefficient > 0 else avoided
             missing[slot] = Fraction(duration or 0)
         delta += coefficient * Fraction(duration or 0)
-    savings = extra_duration_bound(avoided, timeline)
-    penalty = extra_duration_bound(added, timeline)
+    savings, savings_exclusive = _extra_duration_endpoint(avoided, timeline)
+    penalty, penalty_exclusive = _extra_duration_endpoint(added, timeline)
     bounds = {"lower_us": None if savings is None else floor((delta - savings) * 1000),
               "upper_us": None if penalty is None else ceil((delta + penalty) * 1000),
               "v1_delta_ms": modeled}
@@ -894,10 +914,15 @@ def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, 
         return bounds, None, None, avoided, None
     logged_floor, logged_v1 = recorded
     gap = None if savings is None else delta + (logged_floor - 3 * savings) / 4
+    # A zero infimum still rules out the target if it requires
+    # reaching the excluded maximum savings. Measured equality stands.
+    excluded = None if gap is None else gap > 0 or (gap == 0 and savings_exclusive)
     target = {"gap_lower_us": None if gap is None else floor(gap * 1000),
-              "ruled_out": None if gap is None else gap > 0,
+              "ruled_out": excluded,
               "v1_gap_us": 1000 * modeled + 250 * logged_v1}
-    return bounds, target, gap, avoided, delay_direction(modeled, delta, savings, penalty)
+    direction = delay_direction(modeled, delta, savings, penalty,
+                                savings_exclusive=savings_exclusive, penalty_exclusive=penalty_exclusive)
+    return bounds, target, gap, avoided, direction
 
 
 def consecutive_runs(slots):
