@@ -2203,10 +2203,20 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                 if floor is not None:
                     candidate = set(group["archive_first_failed_slots"])
                     changed = candidate ^ first
-                    bounds, _, _, _, direction = _duration_bounds_and_gap(
+                    bounds, target, _, _, direction = _duration_bounds_and_gap(
                         changed, candidate, outcomes_by_slot, durations, startup_bounds, timeline, floor)
                     group[key] = {"different_failed_slots": sorted(changed),
-                                  "failure_delta_bounds": bounds, "delay_direction": direction}
+                                  "failure_delta_bounds": bounds, "delay_direction": direction,
+                                  "target_25pct": target}
+        for group in ranked_groups:
+            # C - 3/4 min(B) = max(C - 3/4 B). Any strictly positive
+            # lower bound rules out the target, even with an unknown
+            # winner. Use exact signs, never rounded microseconds.
+            witnesses = [name for name in baseline_orders
+                         if (comparison := group["versus_" + name]) is not None
+                         and comparison["target_25pct"]["ruled_out"] is True]
+            group["target_25pct_vs_best_baseline"] = {
+                "ruled_out": True if witnesses else None, "witnesses": witnesses}
     if paired_costs or failure_pairs:
         report["failure_pairs" if failure_pairs else "paired_costs"] = _compare_paired_costs(
             rows, slots, ranked_groups, traces, durations, start, failure_pairs=failure_pairs,
@@ -2224,7 +2234,8 @@ if __name__ == "__main__":
     mode.add_argument("--timing-bounds", action="store_true",
                       help="use partial --timings files to bound delay differences against recorded "
                            "orders and all three v1 baselines. Compare winners with each failure run omitted. "
-                           "Never score paired totals.")
+                           "Check whether fixed durations exclude a 25%% gain against the best baseline. "
+                           "Never infer a pass or score paired totals.")
     mode.add_argument("--paired-timing-request", action="store_true",
                       help="list missing full durations for every scored receipt without scoring. "
                            "Fill timing_request rows from existing evidence and supply the object "

@@ -1300,6 +1300,57 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(scored["paired_costs"]["recorded"],
                              {"elapsed_ms": 2+7+62*2+4, "v1_ms": 63*29+24})
 
+    def test_recorded_savings_can_miss_the_best_baseline_target(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        row = probe_row(1)
+        row["evidence"].update(
+            passed=False, archive=dict(ok=False, error="Archive verification failed", elapsedMs=12),
+            boot=dict(ok=False, error="Guest boot verification failed", elapsedMs=3))
+        raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        report = replay_timing_files(raw, [], bounds_only=True)
+        group = next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
+        # 75% saved against recorded archive first, zero against boot first.
+        self.assertEqual(group["target_25pct"]["gap_lower_us"], -6000)
+        self.assertEqual(group["versus_cold64"]["target_25pct"]["gap_lower_us"], 750)
+        self.assertEqual(group["target_25pct_vs_best_baseline"],
+                         dict(ruled_out=True, witnesses=["cold64", "raw64"]))
+
+    def test_baseline_target_exclusion_needs_one_strict_witness(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [probe_row(1), probe_row(2)]
+        for row in rows:
+            row["evidence"].update(
+                passed=False, boot=dict(ok=False, error="Guest boot verification failed", elapsedMs=2))
+        rows[0]["evidence"]["archive"] = dict(ok=False, error="Archive verification failed", elapsedMs=1)
+
+        def replay():
+            raw = json.dumps(dict(schema=1, generation=2, lastSlot=2, receipts=rows)).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            group = next(g for g in report["failure_order_groups"] if "cost4p1" in g["settings"])
+            return report["bounded_best_baselines"]["fixed_duration"], group
+
+        # 3 ms versus 4 ms for all three. Equality is never an exclusion.
+        _, group = replay()
+        self.assertEqual(group["target_25pct_vs_best_baseline"], dict(ruled_out=None, witnesses=[]))
+        rows[0]["evidence"]["boot"]["elapsedMs"] = 1.9999
+        _, group = replay()
+        self.assertEqual(group["versus_raw64"]["target_25pct"]["gap_lower_us"], 0)
+        self.assertEqual(group["target_25pct_vs_best_baseline"],
+                         dict(ruled_out=True, witnesses=["cold64", "raw64"]))
+
+        # Neither boot first total is known. Legacy alone still excludes
+        # the target, even though we cannot identify the fastest trace.
+        del rows[0]["evidence"]["boot"]["elapsedMs"]
+        rows[1]["evidence"]["archive"]["elapsedMs"] = 0.9999
+        winners, group = replay()
+        self.assertIsNone(winners)
+        self.assertEqual(group["target_25pct_vs_best_baseline"], dict(ruled_out=True, witnesses=["legacy4"]))
+        self.assertIsNone(group["versus_cold64"]["target_25pct"]["ruled_out"])
+
     def test_cold64_bounds_distinguish_incumbent_loss_from_simulation_tie(self):
         import json
         from reversal_lag import replay_grid_orders, replay_timing_files
