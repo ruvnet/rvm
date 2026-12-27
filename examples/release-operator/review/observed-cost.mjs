@@ -479,6 +479,22 @@ function* guestStartupPairs(receipts) {
   }
 }
 
+// Select the slowest recorded startups before filtering on timing availability.
+// Include every tie at the cutoff. Startup is never a full diagnostic duration.
+function guestStartupTailCoverage(startups) {
+  if (!startups.length) return null;
+  const times = startups.map(row => row.evidence.boot.bootMs).sort((a, b) => a - b);
+  const p95Ms = times[Math.ceil(95 * times.length / 100) - 1];
+  const tail = startups.filter(row => row.evidence.boot.bootMs >= p95Ms);
+  const missingPairIds = tail
+    .filter(({evidence: {archive, boot}}) => archive.elapsedMs === undefined || boot.elapsedMs === undefined)
+    .map(row => row.id);
+  return {
+    startups: startups.length, p95Ms, atOrAbove: tail.length,
+    completePairs: tail.length - missingPairIds.length, missingPairIds
+  };
+}
+
 // Sensitivity of the retained guest startup sample only. Removing both
 // observations in a slow pair can expose dependence that single omissions miss.
 function startupP95LeavePairOut(receipts, sorted) {
@@ -1224,8 +1240,10 @@ function replayReceipts(receipts, previousSlot = -1,
       error.p95UpperRecovery.push({id, missing, bestUpperMs});
     }
     Object.assign(error, diagnosticCosts(receipts, coverage.complete));
-    const startup = receipts.filter(({evidence: {boot}}) =>
-      boot.ok && boot.elapsedMs === undefined && Number.isSafeInteger(boot.bootMs))
+    const recordedStartups = receipts.filter(({evidence: {boot}}) =>
+      boot.ok && Number.isSafeInteger(boot.bootMs));
+    error.guestStartupTailCoverage = guestStartupTailCoverage(recordedStartups);
+    const startup = recordedStartups.filter(row => row.evidence.boot.elapsedMs === undefined)
       .map(({id, evidence: {boot}}) => ({receiptId: id, bootMs: boot.bootMs}))
       .sort((a, b) => a.bootMs - b.bootMs);
     error.v1ReportingDelayUnderestimatedCases = reportingUnderestimates;
@@ -1753,6 +1771,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationGainLowerFraction: error.retainedFixedDurationGainLowerFraction,
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
         incompleteFixedDurationSavingsUpperMs: error.incompleteFixedDurationSavingsUpperMs,
+        guestStartupTailCoverage: error.guestStartupTailCoverage,
         guestStartupChanges: error.guestStartupChanges,
         guestStartupP95LeavePairOut: error.guestStartupP95LeavePairOut,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
