@@ -199,6 +199,7 @@ function scoreWithSources(score, input, sources, byDigest, ...args) {
       const timingSources = new Map();
       for (const [digest, checkpoint] of byDigest) indexTimingSources(timingSources, digest, checkpoint);
       error.missingTimingRequests = missingTimingRequests(error.missingTimingIds, timingSources);
+      error.failureDelayTimingRequests = missingTimingRequests(error.missingFailureDelayTimingIds, timingSources);
       error.orderDifferenceTimingRequests = missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources);
     }
     throw error;
@@ -387,6 +388,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck,
         missingTimingRequests: error.missingTimingRequests,
+        failureDelayTimingRequests: error.failureDelayTimingRequests,
         orderDifferenceTimingRequests: error.orderDifferenceTimingRequests,
         missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
