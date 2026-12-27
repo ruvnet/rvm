@@ -406,6 +406,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
         retainedFixedDurationGainLowerFraction: error.retainedFixedDurationGainLowerFraction,
         retainedFixedDurationGainUpperFraction: error.retainedFixedDurationGainUpperFraction,
+        guestStartupTailCoverage: error.guestStartupTailCoverage,
         guestStartupChanges: error.guestStartupChanges,
         guestStartupP95LeavePairOut: error.guestStartupP95LeavePairOut,
         guestStartupWithoutFullBoot: error.guestStartupWithoutFullBoot,
