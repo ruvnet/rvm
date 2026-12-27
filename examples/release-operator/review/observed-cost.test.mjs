@@ -3927,3 +3927,37 @@ test("equal timing coverage can omit every slow guest startup", () => {
   for (const row of rows) delete row.evidence.boot.bootMs;
   assert.equal(sample(0), null);
 });
+
+test("joint failure swap counts agree with paired rankings across rounded ties", () => {
+  for (const first of ["archive", "boot"]) {
+    for (const [archive, boot, faster] of [
+      ["9.9999999999999999", "10", "archive"],
+      ["10.0000000000000002", "10.0000000000000001", "boot"],
+      ["100000000000000001e-16", "10.0000000000000001", null],
+      ["0", "0.0", null]
+    ]) {
+      assert.equal(Number(archive), Number(boot));
+      const row = receipt(first, false, false);
+      row.evidence.archive.elapsedMs = "ARCHIVE";
+      row.evidence.boot.elapsedMs = "BOOT";
+      const bytes = JSON.stringify({schema: 1, receipts: [row]})
+        .replace('"ARCHIVE"', archive).replace('"BOOT"', boot);
+      const history = [parseReplaySource(bytes), parseReplaySource(bytes)];
+      const summary = orderHeadroomHistory(history);
+      const window = receiptWindowCoverage(history, 1, 1);
+      const ranking = faster ? faster + "Faster" : "tied";
+      assert.equal(summary.pairedDurationByFirstCheck[first][ranking], 1);
+      const benefit = Number(faster !== null && first !== faster);
+      const harm = Number(first === faster);
+      assert.deepEqual(window.committedBeneficialSwapCountBounds, {lower: benefit, upper: benefit});
+      assert.deepEqual(window.committedHarmfulSwapCountBounds, {lower: harm, upper: harm});
+      assert.deepEqual(window.swapBenefitSlots.positiveAtRecordedDurations, benefit ? [1] : []);
+      const reversed = Number(faster === "archive");
+      assert.deepEqual(window.recordedJointFailureV1Reversals, {lower: reversed, upper: reversed, unresolvedSlots: []});
+      assert.equal(summary.jointFailureV1Order.reversed, reversed);
+      assert.equal(summary.jointFailureV1Order.agreed, Number(faster === "boot"));
+      assert.equal(summary.jointFailureV1Order.tied, Number(faster === null));
+      assert.equal(summary.v1ModeledDelayMs, first === "archive" ? 24 : 5);
+    }
+  }
+});
