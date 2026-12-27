@@ -113,6 +113,7 @@ test("a rolling history can span the full 90 day trial", () => {
     model: "observed-cost-replay-v1", cases: 360,
     reportingDelayP95: {rank: 342, observedMs: 13.25, v1ModeledMs: 24},
     v1ReportingDelayAbsoluteErrorP95Ms: 10.75,
+    failureReportingDelayP95: {cases: 360, rank: 342, lowerMs: 13.25, upperMs: 13.25, observedMs: 13.25, v1ModeledMs: 24},
     v1FailureDelayAbsoluteErrorP95: {cases: 360, rank: 342, lowerMs: 10.75, observedMs: 10.75},
     fixedDurationBootFirstMinusArchiveFirstMs: {lower: 360 * 45.75, upper: 360 * 45.75},
     fixedDurationOrderLeaveOneOut: {
@@ -218,6 +219,9 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
       fixedDurationBootFirstMinusArchiveFirstMs: {lower: difference, upper: difference},
       fixedDurationOrderLeaveOneOut: null,
       v1ReportingDelayAbsoluteErrorP95Ms: Math.abs(observed - model),
+      failureReportingDelayP95: a && b ? null : {
+        cases: 1, rank: 1, lowerMs: observed, upperMs: observed, observedMs: observed, v1ModeledMs: model
+      },
       v1FailureDelayAbsoluteErrorP95: a && b ? null : {
         cases: 1, rank: 1, lowerMs: Math.abs(observed - model), observedMs: Math.abs(observed - model)
       },
@@ -4085,4 +4089,56 @@ test("v1 compares summed reporting durations before rounding either source decim
       });
     }
   }
+});
+
+test("equal absolute v1 errors can hide opposite failure reporting delays", () => {
+  for (const elapsedMs of [12, 36]) {
+    const failure = receipt("archive", false, true);
+    failure.evidence.archive.elapsedMs = elapsedMs;
+    const pass = {...receipt("boot", true, true), id: "audit-2"};
+    pass.evidence.boot.elapsedMs = 5000;
+    const history = [{schema: 1, receipts: [failure, pass]}];
+    const expected = {cases: 1, rank: 1, lowerMs: elapsedMs, upperMs: elapsedMs,
+      observedMs: elapsedMs, v1ModeledMs: 24};
+    assert.equal(replayHistory(history).v1FailureDelayAbsoluteErrorP95.observedMs, 12);
+    assert.deepEqual(replayHistory(history).failureReportingDelayP95, expected);
+    assert.equal(replayWindow(history, 2, 2).failureReportingDelayP95, null);
+    delete failure.evidence.boot.elapsedMs;
+    assert.throws(() => replayHistory([...history, ...history]), error => {
+      assert.deepEqual(error.failureReportingDelayP95, expected);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+  }
+});
+
+test("failure delay p95 reserves successful work and shares slack across failed audits", () => {
+  const receipts = Array.from({length: 22}, (_, i) => {
+    const row = {...receipt("archive", true, i === 21), id: "audit-" + (i + 1)};
+    row.evidence.archive.elapsedMs = 4;
+    row.evidence.boot.elapsedMs = 6;
+    return row;
+  });
+  const snapshot = {schema: 1, generation: 22, lastSlot: 22, receipts};
+  const start = 22 * 21600000 + 100;
+  receipts[18].verifiedAt = new Date(start).toISOString();
+  receipts[21].verifiedAt = new Date(start + 129).toISOString();
+  for (const row of receipts.slice(19, 21)) {
+    row.evidence.archive.elapsedMs = 10;
+    delete row.evidence.boot.elapsedMs;
+  }
+  // Two failures share under 120 ms after the final 10 ms success.
+  const score = () => replayWindow([snapshot], 2, 22);
+  const check = upperMs => error => {
+    assert.deepEqual(error.failureReportingDelayP95,
+      {cases: 20, rank: 19, lowerMs: 10, upperMs, observedMs: null, v1ModeledMs: 29});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  };
+  assert.throws(score, check(60));
+  receipts[19].evidence.boot.elapsedMs = 80;
+  assert.throws(score, check(30));
+  receipts[20].evidence.boot.elapsedMs = 19;
+  assert.deepEqual(score().failureReportingDelayP95,
+    {cases: 20, rank: 19, lowerMs: 29, upperMs: 29, observedMs: 29, v1ModeledMs: 29});
 });
