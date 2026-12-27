@@ -3892,3 +3892,38 @@ test("matching marginal costs and pooled gaps can hide errors in every paired ga
   });
   assert.throws(() => run({...partial, id: "audit-1"}), error => error.pairedGapMeanAbsoluteErrorMs === null);
 });
+
+test("equal timing coverage can omit every slow guest startup", () => {
+  const rows = Array.from({length: 20}, (_, i) => {
+    const row = {...receipt("archive", true, true), id: "audit-" + (i + 1)};
+    row.evidence.boot.bootMs = i + 1;
+    return row;
+  });
+  function sample(missing) {
+    const copy = structuredClone(rows);
+    delete copy[missing].evidence.archive.elapsedMs;
+    delete copy[missing + 1].evidence.boot.elapsedMs;
+    const snapshot = {schema: 1, receipts: copy};
+    let coverage;
+    assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+      assert.equal(error.coverage.complete, 18);
+      assert.equal(error.observedDelayMs, undefined);
+      coverage = error.guestStartupTailCoverage;
+      return true;
+    });
+    return coverage;
+  }
+  assert.deepEqual(sample(18), {
+    startups: 20, p95Ms: 19, atOrAbove: 2, completePairs: 0,
+    missingPairIds: ["audit-19", "audit-20"]
+  });
+  assert.deepEqual(sample(0), {
+    startups: 20, p95Ms: 19, atOrAbove: 2, completePairs: 2, missingPairIds: []
+  });
+  rows[0].evidence.boot.bootMs = 19;
+  assert.deepEqual(sample(0), {
+    startups: 20, p95Ms: 19, atOrAbove: 3, completePairs: 2, missingPairIds: ["audit-1"]
+  });
+  for (const row of rows) delete row.evidence.boot.bootMs;
+  assert.equal(sample(0), null);
+});
