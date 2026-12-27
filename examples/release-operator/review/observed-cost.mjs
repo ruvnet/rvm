@@ -869,6 +869,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const reportingErrorLower = [];
   const failureErrorLower = [];
   const afterFailureLower = [], afterFailureUpper = [];
+  const diagnosticLower = [], diagnosticUpper = [];
   let afterFailureMeasured = 0, afterFailureModeledMs = 0;
   const missingFailureDelayTimingIds = {archive: [], boot: []};
   let largestErrorTerms = [];
@@ -1139,6 +1140,18 @@ function replayReceipts(receipts, previousSlot = -1,
       Math.min(maxDurationMs, sumPairedDeltas([...availableTerms, -otherLower]));
     const firstUpper = e[first].elapsedMs ?? remainingProbeMs(nextLower);
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
+    // Both checks run even when the first fails. Their separate maxima
+    // can spend the same slack. Cap the pair once, then share any ledger
+    // deadline across receipts, including those with different outcomes.
+    diagnosticLower.push(archiveLower, bootLower);
+    if (complete) {
+      diagnosticUpper.push(archiveLower, bootLower);
+    } else {
+      const caps = [e.archive.elapsedMs ?? maxDurationMs, e.boot.elapsedMs ?? maxDurationMs];
+      const limited = availableTerms.length > 0 &&
+        sumPairedDeltas([...availableTerms, -caps[0], -caps[1]]) < 0;
+      bounds.add(limit?.budget, diagnosticUpper, limited ? availableTerms : caps, [archiveLower, bootLower]);
+    }
     // The reporting clock stops on a first failure, but the second check
     // still runs. Accumulate it directly, without subtracting rounded totals.
     if (!e[first].ok) {
@@ -1279,6 +1292,12 @@ function replayReceipts(receipts, previousSlot = -1,
   bounds.flush();
   constrainCounts(underestimateGroups);
   const observedDelayMs = sumPairedDeltas(reportingDurations);
+  const diagnosticFloor = sumPairedDeltas(diagnosticLower);
+  const totalDiagnosticElapsed = {
+    lowerMs: diagnosticFloor, upperMs: sumPairedDeltas(diagnosticUpper),
+    observedMs: coverage.complete === coverage.total ? diagnosticFloor : null,
+    v1ModeledMs: receipts.length * (v1Costs.archive + v1Costs.boot)
+  };
   const afterFailureCases = afterFailureLower.length;
   const afterFailureFloor = sumPairedDeltas(afterFailureLower);
   const elapsedAfterFirstFailure = afterFailureCases ? {
@@ -1378,6 +1397,7 @@ function replayReceipts(receipts, previousSlot = -1,
     );
     error.failureReportingDelayP95 = failureReportingDelayP95;
     error.elapsedAfterFirstFailure = elapsedAfterFirstFailure;
+    error.totalDiagnosticElapsed = totalDiagnosticElapsed;
     error.v1FailureDelayAbsoluteErrorP95 = v1FailureDelayAbsoluteErrorP95;
     error.v1ArchiveMeanAbsoluteErrorLowerMs = archiveErrorLower.mean(receipts.length);
     error.v1BootMeanAbsoluteErrorLowerMs = bootErrorLower.mean(receipts.length);
@@ -1464,7 +1484,8 @@ function replayReceipts(receipts, previousSlot = -1,
     v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,
     failureReportingDelayP95, v1FailureDelayAbsoluteErrorP95, elapsedAfterFirstFailure,
     fixedDurationBootFirstMinusArchiveFirstMs, fixedDurationOrderLeaveOneOut,
-    observedDelayMs, v1ModeledDelayMs, ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
+    observedDelayMs, v1ModeledDelayMs, totalDiagnosticElapsed,
+    ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
 // Each snapshot must pass the single-checkpoint sequence and outcome checks.
 // Defer only timing coverage so that overlapping snapshots report unique cases.
@@ -1923,6 +1944,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1ErrorP95LowerLeaveOneOut: error.v1ErrorP95LowerLeaveOneOut,
         failureReportingDelayP95: error.failureReportingDelayP95,
         elapsedAfterFirstFailure: error.elapsedAfterFirstFailure,
+        totalDiagnosticElapsed: error.totalDiagnosticElapsed,
         v1FailureDelayAbsoluteErrorP95: error.v1FailureDelayAbsoluteErrorP95,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
