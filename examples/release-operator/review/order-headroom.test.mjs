@@ -1537,3 +1537,49 @@ test("fixed order freezes and rolling copies distinguish rounded source duration
     assert.equal(other.v1ModeledDelayMs, 24);
   }
 });
+
+function jointSample(slot, archive, boot) {
+  const snapshot = fixture("archive", false, false);
+  snapshot.receipts[0].id = "audit-" + slot;
+  return parseReplaySource(JSON.stringify(snapshot)
+    .replace('"elapsedMs":12', '"elapsedMs":' + archive)
+    .replace('"elapsedMs":3', '"elapsedMs":' + boot));
+}
+
+test("an exact measured tie freezes archive first even when binary addition favors boot", () => {
+  const training = [jointSample(1, "0.1", "0.3"), jointSample(2, "0.2", "0")];
+  const frozen = freezeFixedOrder(training);
+  assert.equal(frozen.selected, "archiveFirst");
+  const later = jointSample(3, "12", "3");
+  for (const run of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = run(training, [later], frozen);
+    assert.equal(report.selectedDelayMs, 12);
+    assert.equal(report.v1TrainingComparator.selected, "bootFirst");
+    assert.equal(report.v1ModeledDelayMs, 24);
+  }
+});
+
+test("distinct recorded times that round alike still select the faster check", () => {
+  const training = [jointSample(1, "10.0000000000000001", "10")];
+  const frozen = freezeFixedOrder(training);
+  assert.equal(frozen.selected, "bootFirst");
+  const later = jointSample(2, "12", "3");
+  const report = fixedOrderHoldout(training, [later], frozen);
+  assert.equal(report.selectedDelayMs, 3);
+  assert.deepEqual(report.trainingOrderEvidence, {archiveFaster: 0, bootFaster: 1, tied: 0});
+});
+
+test("single and joint omissions rank exact margins and refreeze on remaining evidence", () => {
+  const training = [jointSample(1, "10.0000000000000001", "10"), jointSample(2, "1", "1"),
+    jointSample(4, "10.0000000000000002", "10"), jointSample(5, "1", "1")];
+  const later = jointSample(6, "12", "3");
+  for (const run of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const result = run(training, [later], freezeFixedOrder(training));
+    assert.equal(result.worstTrainingOmission.omittedReceipt, "audit-4");
+    assert.equal(result.worstTrainingJointRunOmission.first, "audit-4");
+    for (const omission of [result.worstTrainingOmission, result.worstTrainingJointRunOmission]) {
+      assert.equal(omission.remainingSavedMs, 1e-16);
+      assert.equal(omission.selectedAfterOmission, freezeFixedOrder(training.slice(0, 2)).selected);
+    }
+  }
+});
