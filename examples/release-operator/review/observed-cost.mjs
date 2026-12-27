@@ -398,7 +398,7 @@ export function boundDuration(record, field = "elapsedMs") {
 // Completion timestamps define exclusive integer millisecond endpoints.
 // Compensating binary64 addition cannot undo rounding of the source tokens.
 // Accumulate nonnegative decimal work by column, retaining fractional carry
-// between audits. Only deadline comparisons use this clock, never v1 scores.
+// between audits. Use for timing comparisons only, never v1 scores.
 function workClock(whole = 0, fraction = []) {
   function add(key, sign = 1) {
     if (!key) return;
@@ -431,7 +431,43 @@ function workClock(whole = 0, fraction = []) {
     add(high, sign);
     add(low, -sign);
   }
-  return {charge, chargeCheck, compare, gap, copy: () => workClock(whole, fraction.slice())};
+  // Borrowing leaves a floor and a nonnegative fraction without trailing
+  // zeros. Their lexicographic order is exact, even for negative margins.
+  function parts() {
+    return {whole, digits: fraction.join("")};
+  }
+  return {charge, chargeCheck, compare, gap, parts, copy: () => workClock(whole, fraction.slice())};
+}
+
+// Measured archive-first delay minus boot-first delay. A check contributes
+// its duration only if the other check fails. Review time cancels. Keep
+// the two signs separately so even a negative residual rounds only once.
+export function trainingDifference(receipts) {
+  const forward = workClock(), reverse = workClock();
+  for (const {evidence: e} of receipts) {
+    if (!e.boot.ok) {
+      forward.chargeCheck(e, "archive");
+      reverse.chargeCheck(e, "archive", -1);
+    }
+    if (!e.archive.ok) {
+      forward.chargeCheck(e, "boot", -1);
+      reverse.chargeCheck(e, "boot");
+    }
+  }
+  const sign = forward.compare(0);
+  const {whole, digits} = forward.parts();
+  return {
+    whole, digits, sign,
+    selected: sign <= 0 ? "archiveFirst" : "bootFirst",
+    compare(other) {
+      return Math.sign(whole - other.whole) ||
+        (digits === other.digits ? 0 : digits < other.digits ? -1 : 1);
+    },
+    milliseconds() {
+      const magnitude = sign < 0 ? reverse.parts() : {whole, digits};
+      return sign * Number(magnitude.whole + "." + magnitude.digits);
+    }
+  };
 }
 
 // A training audit cannot finish before its slot opens plus the recorded
