@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { v1UnderestimatesCheck, v1UnderestimatesReportingDelay, compareDurations, durationKey, sameEmbeddedDurations, bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { v1UnderestimatesCheck, v1UnderestimatesReportingDelay, compareDurations, boundDuration, sameEmbeddedDurations, trainingCutoff, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -213,15 +213,6 @@ function summarize({ receipts, score }) {
   };
 }
 
-// Keep historical numeric digests when the JSON number round trips.
-// Otherwise bind the exact normalized decimal as a string in the hash input.
-function boundDuration(check) {
-  const {elapsedMs} = check;
-  const source = durationKey(check, "elapsedMs");
-  const rounded = durationKey({elapsedMs}, "elapsedMs");
-  return source === rounded ? elapsedMs : source;
-}
-
 // Bind the inputs used for scoring in canonical slot order after deduplication.
 function inputsSha256(receipts, bindReviewTime = false, frozenGenerations) {
   const hasReviewTime = bindReviewTime && receipts.some(({evidence: {review}}) =>
@@ -234,7 +225,7 @@ function inputsSha256(receipts, bindReviewTime = false, frozenGenerations) {
     // Holdout admission uses the individual terms. A rounded total can bind
     // two distinct training cutoffs to the same freeze.
     if (hasReviewTime) fields.push(evidence.review?.version === 1
-      ? evidence.review.steps.map(step => step.latencyMs) : []);
+      ? evidence.review.steps.map(step => boundDuration(step, "latencyMs")) : []);
     return fields;
   });
   const version = hasReviewTime ? "fixed-order-inputs-v4" : hasCompletionTimes ? "fixed-order-inputs-v2" : "fixed-order-inputs-v1";
@@ -378,33 +369,13 @@ function worstJointRunOmission(receipts, savings) {
 }
 
 function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, generationById}) {
-  // Work relative to the final training slot so epoch-sized numbers do not
-  // discard the fractional milliseconds in measured durations.
   const trainingEndSlot = Number(frozen.trainingEnd.slice(6));
-  const originMs = trainingEndSlot * 21600000;
+  const cutoff = trainingCutoff(trainingReceipts);
   // A slot opening after every recorded completion proves temporal separation.
   // A missing completion has no upper bound; order alone cannot prove it.
   const finalCompletionSlot = trainingReceipts.every(row => row.verifiedAt)
     ? Math.max(...trainingReceipts.map(row => Math.floor(Date.parse(row.verifiedAt) / 21600000)))
     : Infinity;
-  const trainingTimestamps = trainingReceipts.filter(row => row.verifiedAt)
-    .map(row => Date.parse(row.verifiedAt) - originMs);
-  const lastRecordedTrainingMs = Math.max(...trainingTimestamps);
-  const latestInterval = trainingReceipts.map(({id, evidence}) => ({
-    slotStart: (Number(id.slice(6)) - trainingEndSlot) * 21600000,
-    durations: [evidence.archive.elapsedMs, evidence.boot.elapsedMs,
-      ...(evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [])]
-  })).reduce((latest, row) =>
-    sumPairedDeltas([row.slotStart - latest.slotStart, ...row.durations,
-      ...latest.durations.map(ms => -ms)]) > 0 ? row : latest);
-  const trainingTerms = latestInterval.durations.map(ms => -ms);
-  // Compare signed terms before rounding so the exclusive millisecond boundary
-  // is identical for admission and for reporting overlap.
-  function atOrBeforeTraining(end, terms) {
-    return (Number.isFinite(lastRecordedTrainingMs) &&
-      sumPairedDeltas([end - lastRecordedTrainingMs, ...terms]) <= 0) ||
-      sumPairedDeltas([end - latestInterval.slotStart, ...terms, ...trainingTerms]) <= 0;
-  }
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
   const first = selected === "archiveFirst" ? "archive" : "boot";
   const alternate = first === "archive" ? "boot" : "archive";
@@ -438,17 +409,13 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     validatePooledHistory([...trainingReceipts, ...receipts], generationById);
     // Without a completion timestamp, slot opening is the earliest possible completion.
     const earliestCompletion = row => row.verifiedAt
-      ? Date.parse(row.verifiedAt) - originMs
-      : (Number(row.id.slice(6)) - trainingEndSlot) * 21600000;
+      ? Date.parse(row.verifiedAt)
+      : Number(row.id.slice(6)) * 21600000;
     for (const row of receipts) {
       const end = earliestCompletion(row);
-      if (atOrBeforeTraining(end, []))
+      if (cutoff.completion(end))
         throw Error("Holdout completion must follow all recorded training completions");
-      // Sequential checks: the first result existed before the second check ran.
-      // Allow the full 1 ms omitted by the holdout's ISO timestamp.
-      const secondLower = row.evidence.order[1] === "boot"
-        ? bootDurationLowerMs(row.evidence.boot) : (row.evidence.archive.elapsedMs ?? 0);
-      if (row.verifiedAt && atOrBeforeTraining(end, [1, -secondLower]))
+      if (row.verifiedAt && cutoff.firstResult(end, row.evidence))
         throw Error("Holdout first diagnostic completed before the training cutoff");
     }
   }, trainingCases, trainingEndSlot, generationById);
@@ -476,14 +443,8 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
   const startedBeforeTrainingCompletion = [];
   for (const { id, evidence, verifiedAt } of holdout.receipts) {
-    // Plan review precedes both probes. Bound the start of the whole audit
-    // using its sequential timings and the exclusive completion boundary.
-    if (verifiedAt) {
-      const end = Date.parse(verifiedAt) - originMs;
-      const reviewTerms = evidence.review?.version === 1 ? evidence.review.steps.map(step => -step.latencyMs) : [];
-      if (atOrBeforeTraining(end, [1, -evidence.archive.elapsedMs, -evidence.boot.elapsedMs, ...reviewTerms]))
-        startedBeforeTrainingCompletion.push(id);
-    }
+    if (verifiedAt && cutoff.start(Date.parse(verifiedAt), evidence))
+      startedBeforeTrainingCompletion.push(id);
     const selectedV1 = v1ReportingDelayMs(evidence, first);
     selectedV1ModeledDelayMs += selectedV1;
     const [recordedFirst] = evidence.order;
