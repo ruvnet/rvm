@@ -526,6 +526,7 @@ test("window command counts complementary timing files without scoring untimed a
     v1ReportingDelayAbsoluteErrorP95Ms: 19,
     failureReportingDelayP95: {cases: 1, rank: 1, lowerMs: 5, upperMs: 5, observedMs: 5, v1ModeledMs: 24},
     elapsedAfterFirstFailure: {cases: 1, measuredCases: 1, lowerMs: 7, upperMs: 7, observedMs: 7, v1ModeledMs: 5},
+    totalDiagnosticElapsed: {lowerMs: 12, upperMs: 12, observedMs: 12, v1ModeledMs: 29},
     v1FailureDelayAbsoluteErrorP95: {cases: 1, rank: 1, lowerMs: 19, observedMs: 19},
     fixedDurationBootFirstMinusArchiveFirstMs: {lower: 7, upper: 7},
     fixedDurationOrderLeaveOneOut: null,
@@ -547,6 +548,8 @@ test("window command counts complementary timing files without scoring untimed a
   assert.deepEqual(JSON.parse(incomplete.stderr).sources, sources);
   assert.deepEqual(JSON.parse(incomplete.stderr).elapsedAfterFirstFailure,
     {cases: 2, measuredCases: 1, lowerMs: 7, upperMs: 86400007, observedMs: null, v1ModeledMs: 10});
+  assert.deepEqual(JSON.parse(incomplete.stderr).totalDiagnosticElapsed,
+    {lowerMs: 12, upperMs: 172800012, observedMs: null, v1ModeledMs: 58});
   assert.deepEqual(JSON.parse(incomplete.stderr).failureReportingDelayP95,
     {cases: 2, rank: 2, lowerMs: 5, upperMs: 86400000, observedMs: null, v1ModeledMs: 24});
   assert.deepEqual(JSON.parse(incomplete.stderr).v1FailureDelayAbsoluteErrorP95,
