@@ -111,6 +111,7 @@ test("a rolling history can span the full 90 day trial", () => {
   assert.throws(() => replay(snapshot(rows.slice(0, 65))), /64/);
   assert.deepEqual(replayHistory(history), {
     model: "observed-cost-replay-v1", cases: 360,
+    totalDiagnosticElapsed: {lowerMs: 21240, upperMs: 21240, observedMs: 21240, v1ModeledMs: 10440},
     reportingDelayP95: {rank: 342, observedMs: 13.25, v1ModeledMs: 24},
     elapsedAfterFirstFailure: {cases: 360, measuredCases: 360, lowerMs: 16470, upperMs: 16470,
       observedMs: 16470, v1ModeledMs: 1800},
@@ -208,6 +209,7 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     const model = first==="archive" && !a ? 24 : first==="boot" && !b ? 5 : 29;
     assert.deepEqual(run(row), {
       model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
+      totalDiagnosticElapsed: {lowerMs: 59, upperMs: 59, observedMs: 59, v1ModeledMs: 29},
       elapsedAfterFirstFailure: row.evidence[first].ok ? null : {
         cases: 1, measuredCases: 1, lowerMs: 59 - observed, upperMs: 59 - observed,
         observedMs: 59 - observed, v1ModeledMs: 29 - model
@@ -284,6 +286,60 @@ test("second checks after failures share a single ledger deadline", () => {
   assert.throws(() => replay(checkpoint), check(1, 3));
   rows[2].evidence.boot.elapsedMs = 2;
   assert.equal(replayWindow([checkpoint], 2, 3).elapsedAfterFirstFailure.observedMs, 5);
+});
+
+test("reporting and subsequent work cannot each spend the same audit interval", () => {
+  const row = receipt("archive", false, true);
+  row.verifiedAt = new Date(21600000 + 99).toISOString();
+  delete row.evidence.archive.elapsedMs;
+  row.evidence.boot = {ok: true, bootMs: 21};
+  assert.throws(() => run(row), error => {
+    assert.equal(error.retainedReportingDelayUpperMs, 79.5);
+    assert.equal(error.elapsedAfterFirstFailure.upperMs, 100);
+    assert.deepEqual(error.totalDiagnosticElapsed,
+      {lowerMs: 20.5, upperMs: 100, observedMs: null, v1ModeledMs: 29});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  row.evidence.archive.elapsedMs = 60;
+  row.evidence.boot.elapsedMs = 39;
+  const report = run(row);
+  assert.equal(report.observedDelayMs, 60);
+  assert.equal(report.v1ModeledDelayMs, 24);
+  assert.equal(report.totalDiagnosticElapsed.observedMs, 99);
+  assert.equal(report.totalDiagnosticElapsed.observedMs,
+    orderHeadroomHistory([{schema: 1, receipts: [row]}]).totalDiagnosticElapsedMs);
+});
+
+test("a window shares remaining diagnostic time across passes and first failures", () => {
+  const receipts = [1, 2, 3, 4].map(i => ({...receipt("archive", true, true), id: "audit-" + i}));
+  const start = 4 * 21600000 + 100;
+  receipts[0].verifiedAt = new Date(start).toISOString();
+  receipts[3].verifiedAt = new Date(start + 84).toISOString();
+  // The final pair reserves 59 of 85 ms. One missing check contributes
+  // to reporting, the other runs after a first failure.
+  receipts[1].evidence.archive = {ok: false, elapsedMs: 10};
+  receipts[1].evidence.boot = {ok: true};
+  receipts[2].evidence.archive = {ok: true};
+  receipts[2].evidence.boot = {ok: true, elapsedMs: 10};
+  const snapshot = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  const score = () => replayWindow([snapshot, snapshot], 2, 3);
+  assert.throws(score, error => {
+    assert.equal(error.retainedReportingDelayUpperMs, 26);
+    assert.equal(error.elapsedAfterFirstFailure.upperMs, 6);
+    assert.deepEqual(error.totalDiagnosticElapsed,
+      {lowerMs: 20, upperMs: 26, observedMs: null, v1ModeledMs: 58});
+    return true;
+  });
+  receipts[1].evidence.boot.elapsedMs = 3;
+  assert.throws(score, error => {
+    assert.deepEqual(error.totalDiagnosticElapsed,
+      {lowerMs: 23, upperMs: 26, observedMs: null, v1ModeledMs: 58});
+    return true;
+  });
+  receipts[2].evidence.archive.elapsedMs = 2;
+  assert.deepEqual(score().totalDiagnosticElapsed,
+    {lowerMs: 25, upperMs: 25, observedMs: 25, v1ModeledMs: 58});
 });
 
 test("partial and duplicate datasets cannot produce a score",()=>{
