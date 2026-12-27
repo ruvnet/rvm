@@ -714,7 +714,7 @@ function sharedReportingUpper(intervals, rank) {
 
 // Only break binary64 ties. The source keys strip trailing zeros, so
 // equal decimal orders can be compared lexically, including prefixes.
-function compareDurations(archive, boot) {
+export function compareDurations(archive, boot) {
   const difference = archive.elapsedMs - boot.elapsedMs;
   if (difference !== 0 || archive.elapsedMs === 0) return difference;
   const [a, aExponent] = durationKey(archive, "elapsedMs").split("e");
@@ -1456,6 +1456,12 @@ export function receiptWindowCoverage(snapshots, firstSlot, lastSlot) {
 function swapBenefit(row, slot, first, second, limit) {
   const {evidence} = row;
   if (evidence[second].ok) return {guaranteed: false, possible: false};
+  // With both failure durations recorded, the source decimals settle the
+  // order even when the numerical delay difference rounds to zero.
+  if (!evidence[first].ok && evidence[first].elapsedMs !== undefined && evidence[second].elapsedMs !== undefined) {
+    const beneficial = compareDurations(evidence[first], evidence[second]) > 0;
+    return {guaranteed: beneficial, possible: beneficial};
+  }
   const firstLower = first === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
   const firstUpper = evidence[first].elapsedMs ?? maxDurationMs;
   const secondLower = second === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
@@ -1600,7 +1606,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
       failingCases.recorded++;
       if (archiveTimed && bootTimed) {
         failingCases.timed++;
-        if (maximumFixedDurationSavingMs(evidence[first], evidence[second]) > 0)
+        if (benefit.guaranteed)
           swapBenefitSlots.positiveAtRecordedDurations.push(slot);
       } else if (!evidence[second].ok) {
         swapBenefitSlots.secondFailureMissingTiming.push(slot);
