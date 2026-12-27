@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { compareDurations, durationKey, sameEmbeddedDurations, bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { v1UnderestimatesCheck, v1UnderestimatesReportingDelay, compareDurations, durationKey, sameEmbeddedDurations, bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -101,7 +101,7 @@ function summarize({ receipts, score }) {
       -modeledDelay
     ];
     const reportingError = sumPairedDeltas(errorTerms);
-    if (reportingError > 0) underestimatedReportingDelays++;
+    if (v1UnderestimatesReportingDelay(evidence)) underestimatedReportingDelays++;
     const magnitude = Math.abs(reportingError);
     absoluteReportingErrors.push(magnitude);
     const magnitudeTerms = reportingError < 0 ? errorTerms.map(ms => -ms) : errorTerms;
@@ -164,8 +164,8 @@ function summarize({ receipts, score }) {
   const failureMeans = failingCases
     ? standardizeObservedTimings({archiveFailedOnly, bootFailedOnly, bothFailed}, failingCases).means
     : null;
-  const underestimatedArchives = receipts.filter(({evidence}) => evidence.archive.elapsedMs > v1Costs.archive).length;
-  const underestimatedBoots = receipts.filter(({evidence}) => evidence.boot.elapsedMs > v1Costs.boot).length;
+  const underestimatedArchives = receipts.filter(({evidence}) => v1UnderestimatesCheck(evidence, "archive")).length;
+  const underestimatedBoots = receipts.filter(({evidence}) => v1UnderestimatesCheck(evidence, "boot")).length;
   return {
     v1ArchiveUnderestimatedCases: {lower: underestimatedArchives, upper: underestimatedArchives},
     v1BootUnderestimatedCases: {lower: underestimatedBoots, upper: underestimatedBoots},
