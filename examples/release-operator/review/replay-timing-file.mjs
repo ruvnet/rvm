@@ -208,6 +208,7 @@ function scoreWithSources(score, input, sources, byDigest, ...args) {
       error.missingTimingRequests = missingTimingRequests(error.missingTimingIds, timingSources);
       error.failureDelayTimingRequests = missingTimingRequests(error.missingFailureDelayTimingIds, timingSources);
       error.orderDifferenceTimingRequests = missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources);
+      error.savingsTimingRequests = missingTimingRequests(error.missingSavingsTimingIds, timingSources);
     }
     throw error;
   }
@@ -397,6 +398,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         missingTimingRequests: error.missingTimingRequests,
         failureDelayTimingRequests: error.failureDelayTimingRequests,
         orderDifferenceTimingRequests: error.orderDifferenceTimingRequests,
+        savingsTimingRequests: error.savingsTimingRequests,
         missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
         widestSavingsInterval: error.widestSavingsInterval,
