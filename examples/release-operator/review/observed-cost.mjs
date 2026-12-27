@@ -607,6 +607,35 @@ function fixedOrderInterval(rows, omitted) {
   return {lower: sumPairedDeltas(lower), upper: sumPairedDeltas(upper)};
 }
 
+// Only a check whose counterpart failed affects the fixed order difference.
+// With one such measurement absent, solve for the duration that would tie
+// the pooled delays. Other missing timings still preclude a complete score.
+function fixedOrderCrossover(rows, missing) {
+  if (missing.archive.length + missing.boot.length !== 1) return null;
+  const diagnostic = missing.archive.length ? "archive" : "boot";
+  const other = diagnostic === "archive" ? "boot" : "archive";
+  const [id] = missing[diagnostic];
+  const target = rows.find(row => row.id === id);
+  const lowerMs = target[diagnostic + "Lower"];
+  const upperBoundMs = target[diagnostic + "Upper"];
+  const terms = [];
+  for (const row of rows) {
+    if (row[diagnostic + "Failed"]) terms.push(row[other + "Lower"]);
+    if (row !== target && row[other + "Failed"]) terms.push(-row[diagnostic + "Lower"]);
+  }
+  // Compare before rounding the tie. The duration cap is inclusive, but
+  // the completion deadline excludes equality even for shared intervals.
+  const fitsDeadline = !target.availableTerms.length || sumPairedDeltas([
+    ...target.availableTerms, -target[other + "Lower"], ...terms.map(ms => -ms)
+  ]) > 0;
+  return {
+    id, diagnostic, tieMs: sumPairedDeltas(terms), lowerMs, upperBoundMs,
+    fasterBelow: diagnostic + "First", fasterAbove: other + "First",
+    tiePossible: fitsDeadline && sumPairedDeltas([...terms, -lowerMs]) >= 0 &&
+      sumPairedDeltas([...terms, -maxDurationMs]) <= 0
+  };
+}
+
 // Omit one contribution, not the evidence that this audit ran. Its
 // measured durations and timing floors still constrain the shared budget.
 // Null means there was no strict preference. An empty list means it held
@@ -1095,7 +1124,7 @@ function replayReceipts(receipts, previousSlot = -1,
       upperDeltas[orderKey].push(-nextLower);
     }
     if (!e.archive.ok || !e.boot.ok) fixedOrderFailures.push({
-      id: receipt.id, budget: limit?.budget, archiveFailed: !e.archive.ok, bootFailed: !e.boot.ok,
+      id: receipt.id, availableTerms, budget: limit?.budget, archiveFailed: !e.archive.ok, bootFailed: !e.boot.ok,
       archiveLower, bootLower, archiveUpper: first === "archive" ? firstUpper : nextUpper,
       bootUpper: first === "boot" ? firstUpper : nextUpper
     });
@@ -1270,6 +1299,7 @@ function replayReceipts(receipts, previousSlot = -1,
     };
     error.fixedDurationBootFirstMinusArchiveFirstMs = fixedDurationBootFirstMinusArchiveFirstMs;
     error.fixedDurationOrderLeaveOneOut = fixedDurationOrderLeaveOneOut;
+    error.fixedOrderCrossover = fixedOrderCrossover(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
       bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
@@ -1771,6 +1801,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
         fixedDurationBootFirstMinusArchiveFirstMs: error.fixedDurationBootFirstMinusArchiveFirstMs,
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
+        fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
         fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
