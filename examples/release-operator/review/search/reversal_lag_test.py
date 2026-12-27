@@ -1664,6 +1664,64 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-1"):
             replay_timing_files(raw, files)
 
+    def test_baseline_delta_request_finds_a_term_invisible_to_recorded_order(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["boot", "archive"], archive=dict(ok=i != 39),
+                                   boot=dict(ok=True))) for i in range(1, 40)]
+
+        def snapshot():
+            return json.dumps(dict(schema=1, generation=39, lastSlot=39, receipts=rows)).encode()
+
+        # All settings follow the recorded order. Only raw64 and legacy4
+        # would report this archive failure before paying for boot.
+        self.assertEqual(replay_timing_files(snapshot(), [], request_deltas=True)["timing_request"]["rows"], [])
+        del rows[-1]["evidence"]["order"]
+        raw = snapshot()
+        digest = hashlib.sha256(raw).hexdigest()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "qa"
+            path.write_bytes(raw)
+            report = json.loads(subprocess.check_output([
+                sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                "--checkpoint", str(path), "--baseline-delta-request"]))
+            self.assertEqual(path.read_bytes(), raw)
+        self.assertNotIn("paired_costs", report)
+        request = report["timing_request"]
+        self.assertEqual(request["rows"], [dict(id="audit-39", receiptIndex=38,
+                         checkpointSha256=digest, fields=["bootElapsedMs"])])
+        request["rows"][0]["bootElapsedMs"] = 7
+        sources = [json.dumps(request).encode()]
+        filled = replay_timing_files(raw, sources, request_baseline_deltas=True)
+        self.assertEqual(filled["timing_request"]["rows"], [])
+        bounds = replay_timing_files(raw, sources, bounds_only=True)
+        for group in bounds["failure_order_groups"]:
+            for name, us in (("cold64", 0), ("raw64", 7000), ("legacy4", 7000)):
+                delta = group["versus_" + name]["failure_delta_bounds"]
+                self.assertEqual((delta["lower_us"], delta["upper_us"]), (us, us))
+        with self.assertRaises(ValueError):
+            replay_timing_files(raw, sources)
+
+    def test_baseline_delta_request_rejects_missing_context_and_mixed_scopes(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(archive=dict(ok=i != 37), boot=dict(ok=True)))
+                for i in range(5, 69)]
+        raw = json.dumps(dict(schema=1, generation=68, lastSlot=68, receipts=rows)).encode()
+        with self.assertRaisesRegex(ValueError, "Unresolved cold64 order at audit-37"):
+            replay_timing_files(raw, [], request_baseline_deltas=True)
+        with self.assertRaisesRegex(ValueError, "Choose one timing request scope"):
+            replay_timing_files(raw, [], request_baseline_deltas=True, request_deltas=True)
+
     def test_delta_request_omits_shared_orders_and_requires_known_order(self):
         import json
         from reversal_lag import replay_timing_files

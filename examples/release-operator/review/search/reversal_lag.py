@@ -416,7 +416,8 @@ def timing_windows(checkpoint, earlier):
 
 def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), recover_warmup=False,
                         failure_pairs=False, request_failures=False, request_pairs=False,
-                        comparison_scope=None, bounds_only=False, request_deltas=False):
+                        comparison_scope=None, bounds_only=False, request_deltas=False,
+                        request_baseline_deltas=False):
     """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
     Earlier files require their original checkpoint and unchanged overlap.
@@ -428,7 +429,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     request_pairs includes passing receipts needed for full replay totals.
     request_deltas lists only missing terms of the fixed duration delay
     differences between every grid setting and the recorded order.
-    Filling those terms need not determine totals or percentage savings.
+    request_baseline_deltas instead compares every setting with all three
+    frozen baselines. Their orders depend only on prior outcomes, so no
+    recorded order is needed. Ambiguous baseline history blocks the request.
+    Filling either request need not determine totals or percentage savings.
     comparison_scope narrows a failure request to the smallest set of
     missing durations that would cover another order disagreement.
     All request modes join partial inputs and return no scores.
@@ -447,8 +451,8 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
     """
-    if request_deltas:
-        if request_failures or comparison_scope is not None:
+    if request_deltas or request_baseline_deltas:
+        if request_failures or comparison_scope is not None or (request_deltas and request_baseline_deltas):
             raise ValueError("Choose one timing request scope")
         request_failures = True
     if comparison_scope is not None:
@@ -510,7 +514,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
                                  prefix=prefix, failure_pairs=failure_pairs,
                                  request_digest=digest if requesting else None,
                                  comparison_scope=comparison_scope, request_deltas=request_deltas,
-                                 include_direction=bounds_only)
+                                 request_baseline_deltas=request_baseline_deltas, include_direction=bounds_only)
     source = {"checkpointSha256": digest}
     if prefix:
         source["contextReceipts"] = len(prefix)
@@ -1890,7 +1894,7 @@ def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
 
 def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False,
                         request_digest=None, comparison_scope=None, require_amount=False,
-                        request_deltas=False, include_direction=False):
+                        request_deltas=False, request_baseline_deltas=False, include_direction=False):
     """Use only an overlap validated by timing_windows as extra context."""
     if paired_costs and failure_pairs:
         raise ValueError("Full and failure pair replay are mutually exclusive")
@@ -1928,7 +1932,20 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
     for archive_slots, names in groups.items():
         key = tuple(slot for slot in archive_slots if slot in failed)
         failure_groups.setdefault(key, []).extend(names)
+    if request_baseline_deltas or (request_digest is None and (include_direction or paired_costs or failure_pairs)):
+        evicted = checkpoint["generation"] - len(rows)
+        baseline_orders = {name: baseline_failure_orders(slots, outcomes, start, evicted, name)
+                           for name in ("cold64", "raw64", "legacy4")}
     if request_digest is not None:
+        if request_baseline_deltas:
+            for name, orders in baseline_orders.items():
+                unresolved = orders["unresolved_failed_slots"]
+                if unresolved:
+                    raise ValueError(f"Unresolved {name} order at audit-{unresolved[0]}")
+            # A term cancels everywhere only if all grid and baseline
+            # traces choose the same first diagnostic on that failure.
+            failure_traces = list(failure_groups)
+            failure_traces.extend(o["archive_first_failed_slots"] for o in baseline_orders.values())
         # Bind every requested field to the current snapshot. Earlier
         # sources may fill some durations but have different row indices.
         requests = {}
@@ -1936,12 +1953,14 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
             slot = slots[i]
             if not paired_costs and slot not in failed:
                 continue
-            if slot not in recorded_first:
+            if not request_baseline_deltas and slot not in recorded_first:
                 raise ValueError(f"Missing recorded order at audit-{slot}")
             checks = ("archive", "boot")
-            if request_deltas:
-                logged_archive = recorded_first[slot] == "archive"
-                if all((slot in key) == logged_archive for key in failure_groups):
+            if request_deltas or request_baseline_deltas:
+                if request_baseline_deltas:
+                    if len({slot in trace for trace in failure_traces}) == 1:
+                        continue
+                elif all((slot in key) == (recorded_first[slot] == "archive") for key in failure_groups):
                     continue
                 # A check contributes to the difference only when the
                 # other check fails and can stop the clock before it.
@@ -2173,10 +2192,6 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
         ) if compared else None,
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
-    if include_direction or paired_costs or failure_pairs:
-        evicted = checkpoint["generation"] - len(rows)
-        baseline_orders = {name: baseline_failure_orders(slots, outcomes, start, evicted, name)
-                           for name in ("cold64", "raw64", "legacy4")}
     if include_direction:
         def winners_on(scored):
             return bounded_best_baselines(
@@ -2228,6 +2243,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--baseline-delta-request", action="store_true",
+                      help="request missing durations for grid delay differences against all three "
+                           "frozen baselines. Requires unambiguous orders. Does not score totals.")
     mode.add_argument("--delta-timing-request", action="store_true",
                       help="request missing durations affecting grid delay differences versus recorded "
                            "orders. Use replies with --timing-bounds. Does not establish paired totals.")
@@ -2261,7 +2279,7 @@ if __name__ == "__main__":
                         help="use earlier outcomes to score additional fully timed target receipts")
     args = parser.parse_args()
     requesting = (args.failure_timing_request or args.paired_timing_request or args.delta_timing_request
-                  or args.comparison_timing_request is not None)
+                  or args.baseline_delta_request or args.comparison_timing_request is not None)
     replay = args.paired_costs or args.failure_pairs or requesting or args.timing_bounds
     if args.recover_warmup and not (args.earlier_checkpoint and replay):
         parser.error("--recover-warmup requires --earlier-checkpoint and a replay or request mode")
@@ -2278,6 +2296,7 @@ if __name__ == "__main__":
                                      recover_warmup=args.recover_warmup, failure_pairs=args.failure_pairs,
                                      request_failures=args.failure_timing_request,
                                      request_deltas=args.delta_timing_request,
+                                     request_baseline_deltas=args.baseline_delta_request,
                                      request_pairs=args.paired_timing_request,
                                      comparison_scope=args.comparison_timing_request,
                                      bounds_only=args.timing_bounds)
