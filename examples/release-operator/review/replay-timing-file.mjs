@@ -431,6 +431,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1ErrorP95LowerLeaveOneOut: error.v1ErrorP95LowerLeaveOneOut,
         failureReportingDelayP95: error.failureReportingDelayP95,
         elapsedAfterFirstFailure: error.elapsedAfterFirstFailure,
+        totalDiagnosticElapsed: error.totalDiagnosticElapsed,
         v1FailureDelayAbsoluteErrorP95: error.v1FailureDelayAbsoluteErrorP95,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
