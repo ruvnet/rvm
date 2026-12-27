@@ -1184,3 +1184,27 @@ test("timing joins distinguish conflicting decimal measurements even when both r
     assert.throws(() => replayHistory([parseReplaySource(embedded), parseReplaySource(different[0])]), /Conflicting copies/);
   }
 });
+
+test("paired duration rankings preserve source precision when numbers round to a tie", () => {
+  const id = "audit-1";
+  const evidence = {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true}};
+  const checkpoint = JSON.stringify({schema: 1, receipts: [{id, mode: "audit", actualMoneyMovedCents: 0, evidence}]});
+  const checkpointSha256 = createHash("sha256").update(checkpoint).digest("hex");
+  for (const [archive, boot, winner] of [
+    ["9.9999999999999999", "10", "archiveFaster"],
+    ["10.0000000000000001", "10", "bootFaster"],
+    ["10.0000000000000001", "10.0000000000000002", "archiveFaster"],
+    ["100000000000000001e-16", "10.0000000000000001", "tied"],
+    ["0", "0.0", "tied"]
+  ]) {
+    assert.equal(Number(archive), Number(boot));
+    const rows = [{id, archiveElapsedMs: "A", bootElapsedMs: "B"}];
+    const timings = JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})
+      .replace('"A"', archive).replace('"B"', boot);
+    const pair = [checkpoint, timings];
+    for (const score of [replayTimingFile(...pair), replayTimingHistory([pair, pair])]) {
+      assert.equal(score.pairedDurationByFirstCheck.archive[winner], 1, archive + " vs " + boot);
+      assert.equal(score.v1ModeledDelayMs, 24);
+    }
+  }
+});
