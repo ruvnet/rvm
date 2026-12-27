@@ -4142,3 +4142,40 @@ test("failure delay p95 reserves successful work and shares slack across failed 
   assert.deepEqual(score().failureReportingDelayP95,
     {cases: 20, rank: 19, lowerMs: 29, upperMs: 29, observedMs: 29, v1ModeledMs: 29});
 });
+
+test("a recorded archive plus the guest startup floor can already exceed v1 before boot completes", () => {
+  for (const first of ["archive", "boot"]) {
+    for (const [token, lower] of [["28.5000000000000001", 1], ["28.5", 0], ["28.4999999999999999", 0]]) {
+      const row = receipt(first, true, true);
+      row.evidence.boot = {ok: true, bootMs: 1};
+      const source = JSON.stringify({schema: 1, receipts: [row]}).replace("13.25", token);
+      const snapshot = parseReplaySource(source);
+      assert.throws(() => replay(snapshot), error => {
+        assert.equal(error.coverage.missingBoot, 1);
+        assert.equal(error.observedDelayMs, undefined);
+        assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower, upper: 1});
+        return true;
+      });
+      // Measuring exactly the minimum must preserve the guaranteed count.
+      snapshot.receipts[0].evidence.boot.elapsedMs = 0.5;
+      const report = orderHeadroomHistory([snapshot]);
+      assert.deepEqual(report.v1ReportingDelayUnderestimatedCases, {lower, upper: lower});
+      assert.equal(report.v1ModeledDelayMs, 29);
+    }
+  }
+});
+
+test("a single measurement above 29 ms proves an underestimate without assigning the missing duration", () => {
+  for (const first of ["archive", "boot"]) {
+    for (const known of ["archive", "boot"]) {
+      const row = receipt(first, true, true);
+      delete row.evidence[known === "boot" ? "archive" : "boot"].elapsedMs;
+      const source = JSON.stringify({schema: 1, receipts: [row]}).replace(/13\.25|45\.75/, "29.0000000000000001");
+      assert.throws(() => replay(parseReplaySource(source)), error => {
+        assert.equal(error.coverage.complete, 0);
+        assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower: 1, upper: 1});
+        return true;
+      });
+    }
+  }
+});
