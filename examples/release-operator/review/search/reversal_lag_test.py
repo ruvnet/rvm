@@ -1563,6 +1563,69 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(delay_direction(0, 0, None, None),
                          dict(v1="tie", fixed_duration="unresolved", reverses_v1=None))
 
+    def test_single_timing_tie_carries_work_to_next_deadline(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=i != 1, elapsedMs=5),
+                                   boot=dict(ok=i != 1))) for i in range(3)]
+        # A joint failure followed by a pass. At the tie both failed
+        # checks cost 5 ms, then the passing archive takes another 5.
+        rows[0]["verifiedAt"] = "1970-01-01T12:00:00.000Z"
+        rows[2]["verifiedAt"] = "1970-01-01T12:00:00.014Z"
+
+        def fits():
+            raw = json.dumps(dict(schema=1, generation=3, lastSlot=2, receipts=rows)).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            group = next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
+            return group["single_timing_tie"]["fits_timing_bounds"]
+
+        self.assertFalse(fits())
+        # Starting the joint failure one millisecond earlier frees
+        # enough time, including the wait for the last slot to open.
+        rows[0]["verifiedAt"] = "1970-01-01T11:59:59.999Z"
+        self.assertTrue(fits())
+        rows[0]["verifiedAt"] = "1970-01-01T06:00:00.000Z"
+        rows[2]["verifiedAt"] = "1970-01-01T12:00:00.005Z"
+        self.assertTrue(fits())
+
+    def test_single_timing_tie_on_joint_failure_checks_both_durations(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        evidence = dict(order=["archive", "boot"], archive=dict(ok=False), boot=dict(ok=False))
+        row = dict(id="audit-1", mode="audit", actualMoneyMovedCents=0, evidence=evidence,
+                   verifiedAt="1970-01-01T06:00:00.009Z")
+
+        def groups():
+            raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            self.assertNotIn("paired_costs", report)
+            return {s: g for g in report["failure_order_groups"] for s in g["settings"]}
+
+        self.assertIsNone(groups()["cost2p8"]["single_timing_tie"])
+        evidence["archive"]["elapsedMs"] = 5
+        # A tie at 5 ms would consume exactly 10 ms for both checks.
+        # The completion interval excludes its upper endpoint.
+        result = groups()
+        expected = dict(id="audit-1", field="bootElapsedMs", tie_ms="5",
+                        candidate_faster_when="below", fits_timing_bounds=False)
+        self.assertEqual(result["cost2p8"]["single_timing_tie"], expected)
+        self.assertEqual(result["cost2p8"]["versus_legacy4"]["single_timing_tie"], expected)
+        self.assertIsNone(result["cost2p8"]["versus_cold64"]["single_timing_tie"])
+        self.assertEqual(result["cost16p1"]["versus_cold64"]["single_timing_tie"],
+                         dict(expected, candidate_faster_when="above"))
+        evidence["archive"]["elapsedMs"] = 4.9999
+        self.assertEqual(groups()["cost2p8"]["single_timing_tie"],
+                         dict(expected, tie_ms="49999/10000", fits_timing_bounds=True))
+        evidence["boot"]["elapsedMs"] = 4.9999
+        self.assertIsNone(groups()["cost2p8"]["single_timing_tie"])
+        del evidence["archive"]["elapsedMs"]
+        self.assertEqual(groups()["cost2p8"]["single_timing_tie"],
+                         dict(expected, field="archiveElapsedMs", candidate_faster_when="above",
+                              tie_ms="49999/10000", fits_timing_bounds=True))
+
     def test_partial_delay_direction_before_microsecond_rounding(self):
         import hashlib
         import json
@@ -1594,6 +1657,10 @@ class ReversalTests(unittest.TestCase):
             return next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
 
         group = compare(5.4999)
+        self.assertEqual(group["single_timing_tie"], dict(
+            id="audit-1", field="bootElapsedMs", candidate_faster_when="below",
+            tie_ms="54999/10000", fits_timing_bounds=False))
+        self.assertTrue(compare(5.5)["single_timing_tie"]["fits_timing_bounds"])
         self.assertEqual(group["failure_delta_bounds"],
                          dict(lower_us=0, upper_us=None, v1_delta_ms=-19))
         self.assertEqual(group["delay_direction"],
@@ -1607,6 +1674,7 @@ class ReversalTests(unittest.TestCase):
                              dict(v1="faster", fixed_duration=direction, reverses_v1=reversal))
         del rows[0]["evidence"]["order"]
         self.assertIsNone(compare(5.4999)["delay_direction"])
+        self.assertIsNone(compare(5.4999)["single_timing_tie"])
 
     def test_delta_request_resolves_differences_but_never_scores_partial_pairs(self):
         import hashlib

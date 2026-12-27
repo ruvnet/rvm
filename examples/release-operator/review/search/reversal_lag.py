@@ -442,6 +442,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     rounding. versus_cold64, versus_raw64 and versus_legacy4 use the same
     history. Each returns None if missing history could change its failure
     order. Only strict opposite directions count as a v1 reversal.
+    single_timing_tie gives the exact tie in ms as a rational string
+    when just one missing duration affects the difference. Check
+    fits_timing_bounds before interpreting the faster side of the tie.
     bounded_best_baselines lists all proven winners per metric or None
     when the winning set is uncertain. baseline_run_omissions repeats
     the comparison excluding one contiguous run of failed audits from
@@ -808,6 +811,55 @@ def delay_direction(modeled, delta, savings, penalty):
     return {"v1": v1, "fixed_duration": fixed, "reverses_v1": reversal}
 
 
+def _delay_terms(reordered, candidate_archive, outcomes):
+    """Yield the noncancelling terms of candidate minus comparator delay."""
+    for slot in reordered:
+        archive_ok, boot_ok = outcomes[slot]
+        sign = 1 if slot in candidate_archive else -1
+        for check, coefficient in (("archive", 0 if boot_ok else sign),
+                                   ("boot", 0 if archive_ok else -sign)):
+            if coefficient:
+                yield slot, check, coefficient
+
+
+def single_timing_tie(reordered, candidate_archive, outcomes, durations, startup_bounds, timeline):
+    """Solve known + sign * missing_ms = 0 for one unknown full duration.
+
+    Missing work that cancels still constrains the clock at its floor.
+    A tie is algebraic, not a measurement. The ratio string preserves
+    exact decimal inputs even when the gap is below one microsecond.
+    """
+    known = Fraction(0)
+    missing = None
+    for slot, check, sign in _delay_terms(reordered, candidate_archive, outcomes):
+        if (slot, check) in durations:
+            known += sign * durations[slot, check]
+        elif missing is None:
+            missing = slot, check, sign
+        else:
+            return None
+    if missing is None:
+        return None
+    slot, check, sign = missing
+    tie = -sign * known
+    lower = (startup_bounds.get(slot) or 0) if check == "boot" else 0
+    fits = lower <= tie <= 86_400_000
+    # Only work above the reserved floor consumes more slack. Idle
+    # time before the missing check cannot absorb its own overrun.
+    extra = tie - Fraction(lower)
+    for current, idle, slack in timeline:
+        if current < slot:
+            continue
+        if current > slot:
+            extra = max(0, extra - idle)
+        if slack is not None and extra >= slack:
+            fits = False
+            break
+    return {"id": f"audit-{slot}", "field": check + "ElapsedMs", "tie_ms": str(tie),
+            "candidate_faster_when": "below" if sign > 0 else "above",
+            "fits_timing_bounds": fits}
+
+
 def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, startup_bounds,
                              timeline, recorded):
     """Bound total candidate minus recorded delay with fixed durations.
@@ -820,20 +872,14 @@ def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, 
     delta = Fraction(0)
     modeled = 0
     added, avoided = {}, {}
-    for slot in reordered:
-        archive_ok, boot_ok = outcomes[slot]
-        sign = 1 if slot in candidate_archive else -1
-        for check, coefficient in (("archive", 0 if boot_ok else sign),
-                                   ("boot", 0 if archive_ok else -sign)):
-            if not coefficient:
-                continue
-            modeled += coefficient * V1_MS[check]
-            duration = durations.get((slot, check))
-            if duration is None:
-                duration = startup_bounds.get(slot) if check == "boot" else 0
-                missing = added if coefficient > 0 else avoided
-                missing[slot] = Fraction(duration or 0)
-            delta += coefficient * Fraction(duration or 0)
+    for slot, check, coefficient in _delay_terms(reordered, candidate_archive, outcomes):
+        modeled += coefficient * V1_MS[check]
+        duration = durations.get((slot, check))
+        if duration is None:
+            duration = startup_bounds.get(slot) if check == "boot" else 0
+            missing = added if coefficient > 0 else avoided
+            missing[slot] = Fraction(duration or 0)
+        delta += coefficient * Fraction(duration or 0)
     savings = extra_duration_bound(avoided, timeline)
     penalty = extra_duration_bound(added, timeline)
     bounds = {"lower_us": None if savings is None else floor((delta - savings) * 1000),
@@ -2099,6 +2145,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                               "weakly_dominates_settings": sorted(dominated)})
         if include_direction:
             ranked_groups[-1]["delay_direction"] = direction
+            ranked_groups[-1]["single_timing_tie"] = None if direction is None else single_timing_tie(
+                reordered, set(key), outcomes_by_slot, durations, startup_bounds, timeline)
     # The observed order needs no reconstructed policy history. Include the
     # warmup receipts here when the reversal itself is visible on both sides.
     logged_archive = {s for s in slots[target_start:] if outcomes_by_slot[s] == (False, True)}
@@ -2222,6 +2270,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                         changed, candidate, outcomes_by_slot, durations, startup_bounds, timeline, floor)
                     group[key] = {"different_failed_slots": sorted(changed),
                                   "failure_delta_bounds": bounds, "delay_direction": direction,
+                                  "single_timing_tie": single_timing_tie(
+                                      changed, candidate, outcomes_by_slot, durations, startup_bounds, timeline),
                                   "target_25pct": target}
         for group in ranked_groups:
             # C - 3/4 min(B) = max(C - 3/4 B). Any strictly positive
@@ -2253,7 +2303,7 @@ if __name__ == "__main__":
                       help="use partial --timings files to bound delay differences against recorded "
                            "orders and all three v1 baselines. Compare winners with each failure run omitted. "
                            "Check whether fixed durations exclude a 25%% gain against the best baseline. "
-                           "Never infer a pass or score paired totals.")
+                           "Show the tie point for one missing duration. Never infer a pass or score paired totals.")
     mode.add_argument("--paired-timing-request", action="store_true",
                       help="list missing full durations for every scored receipt without scoring. "
                            "Fill timing_request rows from existing evidence and supply the object "
