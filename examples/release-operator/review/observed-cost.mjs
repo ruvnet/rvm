@@ -868,6 +868,8 @@ function replayReceipts(receipts, previousSlot = -1,
   const reportingMeanError = meanErrorFloor();
   const reportingErrorLower = [];
   const failureErrorLower = [];
+  const afterFailureLower = [], afterFailureUpper = [];
+  let afterFailureMeasured = 0, afterFailureModeledMs = 0;
   const missingFailureDelayTimingIds = {archive: [], boot: []};
   let largestErrorTerms = [];
   let largestErrorLower = null;
@@ -1137,6 +1139,14 @@ function replayReceipts(receipts, previousSlot = -1,
       Math.min(maxDurationMs, sumPairedDeltas([...availableTerms, -otherLower]));
     const firstUpper = e[first].elapsedMs ?? remainingProbeMs(nextLower);
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
+    // The reporting clock stops on a first failure, but the second check
+    // still runs. Accumulate it directly, without subtracting rounded totals.
+    if (!e[first].ok) {
+      afterFailureLower.push(nextLower);
+      bounds.add(limit?.budget, afterFailureUpper, [nextUpper], [nextLower]);
+      if (e[second].elapsedMs !== undefined) afterFailureMeasured++;
+      afterFailureModeledMs += v1Costs[second];
+    }
     const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
     const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
     const interval = {reportingLower, reportingUpper, modeledDelay, budget: limit?.budget};
@@ -1269,6 +1279,14 @@ function replayReceipts(receipts, previousSlot = -1,
   bounds.flush();
   constrainCounts(underestimateGroups);
   const observedDelayMs = sumPairedDeltas(reportingDurations);
+  const afterFailureCases = afterFailureLower.length;
+  const afterFailureFloor = sumPairedDeltas(afterFailureLower);
+  const elapsedAfterFirstFailure = afterFailureCases ? {
+    cases: afterFailureCases, measuredCases: afterFailureMeasured,
+    lowerMs: afterFailureFloor, upperMs: sumPairedDeltas(afterFailureUpper),
+    observedMs: afterFailureMeasured === afterFailureCases ? afterFailureFloor : null,
+    v1ModeledMs: afterFailureModeledMs
+  } : null;
   validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
   // Rank the same receipts independently for each metric. The v1 percentile
   // need not come from the audit that determines the observed percentile.
@@ -1359,6 +1377,7 @@ function replayReceipts(receipts, previousSlot = -1,
       receipts, reportingErrorLower, sortedErrorFloors, absoluteErrorP95LowerMs
     );
     error.failureReportingDelayP95 = failureReportingDelayP95;
+    error.elapsedAfterFirstFailure = elapsedAfterFirstFailure;
     error.v1FailureDelayAbsoluteErrorP95 = v1FailureDelayAbsoluteErrorP95;
     error.v1ArchiveMeanAbsoluteErrorLowerMs = archiveErrorLower.mean(receipts.length);
     error.v1BootMeanAbsoluteErrorLowerMs = bootErrorLower.mean(receipts.length);
@@ -1443,7 +1462,7 @@ function replayReceipts(receipts, previousSlot = -1,
     // With both full durations present every lower endpoint is exact.
     reportingDelayP95: {rank, observedMs: lowerMs, v1ModeledMs},
     v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,
-    failureReportingDelayP95, v1FailureDelayAbsoluteErrorP95,
+    failureReportingDelayP95, v1FailureDelayAbsoluteErrorP95, elapsedAfterFirstFailure,
     fixedDurationBootFirstMinusArchiveFirstMs, fixedDurationOrderLeaveOneOut,
     observedDelayMs, v1ModeledDelayMs, ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
@@ -1903,6 +1922,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1ReportingDelayAbsoluteErrorP95LowerMs: error.v1ReportingDelayAbsoluteErrorP95LowerMs,
         v1ErrorP95LowerLeaveOneOut: error.v1ErrorP95LowerLeaveOneOut,
         failureReportingDelayP95: error.failureReportingDelayP95,
+        elapsedAfterFirstFailure: error.elapsedAfterFirstFailure,
         v1FailureDelayAbsoluteErrorP95: error.v1FailureDelayAbsoluteErrorP95,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
