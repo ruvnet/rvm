@@ -1563,6 +1563,75 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(delay_direction(0, 0, None, None),
                          dict(v1="tie", fixed_duration="unresolved", reverses_v1=None))
 
+    def test_joint_failure_runs_expose_loss_against_best_baseline(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        # Two joint failures, one archive failure, two boot failures.
+        # cost16p1 starts with archive four times before switching to boot.
+        # Against cold64 it loses 3 ms, saves 10, then loses 1. Durations
+        # of the three exclusive failures cancel and remain unknown.
+        rows = []
+        for slot, (archive, boot) in enumerate(((2, 1), (3, 1), (None, 10), (1, None), (12, None)), 1):
+            evidence = dict(archive=dict(ok=slot > 3), boot=dict(ok=slot == 3))
+            for check, ms in (("archive", archive), ("boot", boot)):
+                if ms is not None:
+                    evidence[check]["elapsedMs"] = ms
+            rows.append(dict(id=f"audit-{slot}", mode="audit", actualMoneyMovedCents=0, evidence=evidence))
+        raw = json.dumps(dict(schema=1, generation=5, lastSlot=5, receipts=rows)).encode()
+        report = replay_timing_files(raw, [], bounds_only=True)
+        self.assertNotIn("paired_costs", report)
+        self.assertEqual(report["bounded_best_baselines"]["fixed_duration"], ["cold64", "raw64"])
+        group = next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+        for name in ("cold64", "raw64", "legacy4"):
+            comparison = group["versus_" + name]
+            self.assertEqual(comparison["delay_direction"]["fixed_duration"], "faster")
+            burst, = comparison["joint_failure_runs"]
+            self.assertEqual((burst["first_slot"], burst["last_slot"]), (1, 2))
+            if name == "legacy4":
+                self.assertEqual(burst["delay_direction"]["fixed_duration"], "tie")
+                self.assertFalse(burst["hidden_loss"]["fixed_duration"])
+            else:
+                self.assertEqual(comparison["failure_delta_bounds"]["lower_us"], -6000)
+                self.assertEqual(burst["failure_delta_bounds"],
+                                 dict(lower_us=3000, upper_us=3000, v1_delta_ms=38))
+                self.assertEqual(burst["hidden_loss"], dict(fixed_duration=True, v1=False))
+
+    def test_joint_failure_runs_separate_v1_from_full_durations(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        # Archive first loses 19 ms on the joint failure in v1 but saves
+        # 5 ms on each later failure. With these durations it wins both.
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(archive=dict(ok=False, elapsedMs=1), boot=dict(ok=i > 1, elapsedMs=2)))
+                for i in range(1, 6)]
+        raw = json.dumps(dict(schema=1, generation=5, lastSlot=5, receipts=rows)).encode()
+        report = replay_timing_files(raw, [], bounds_only=True)
+        group = next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+        cold = group["versus_cold64"]
+        self.assertEqual(cold["failure_delta_bounds"]["v1_delta_ms"], -1)
+        burst, = cold["joint_failure_runs"]
+        self.assertEqual(burst["hidden_loss"], dict(fixed_duration=False, v1=True))
+        self.assertTrue(burst["delay_direction"]["reverses_v1"])
+
+    def test_joint_failure_runs_split_at_gaps_and_preserve_uncertainty(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(archive=dict(ok=i == 4, elapsedMs=5), boot=dict(ok=i == 4)))
+                for i in (1, 3, 4, 5)]
+        rows[0]["verifiedAt"] = "1970-01-01T06:00:00.009Z"
+        raw = json.dumps(dict(schema=1, generation=4, lastSlot=5, receipts=rows)).encode()
+        report = replay_timing_files(raw, [], bounds_only=True)
+        group = next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
+        bursts = group["versus_legacy4"]["joint_failure_runs"]
+        self.assertEqual([(b["first_slot"], b["last_slot"]) for b in bursts], [(1, 1), (3, 3), (5, 5)])
+        self.assertEqual(bursts[0]["delay_direction"]["fixed_duration"], "faster")
+        self.assertEqual(bursts[1]["delay_direction"]["fixed_duration"], "unresolved")
+        self.assertIsNone(bursts[1]["hidden_loss"]["fixed_duration"])
+
     def test_exclusive_clock_endpoint_across_shared_deadlines(self):
         from reversal_lag import _shared_duration_endpoint
 

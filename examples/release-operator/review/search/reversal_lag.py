@@ -446,6 +446,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     single_timing_tie gives the exact tie in ms as a rational string
     when just one missing duration affects the difference. Check
     fits_timing_bounds before interpreting the faster side of the tie.
+    Each resolved baseline comparison includes joint_failure_runs.
+    A hidden_loss is a strict delay increase on a contiguous run of
+    double failures despite a strict overall saving against that same
+    baseline. An unresolved comparison reports None. Runs describe
+    outcomes, not independent incidents or proven shared causes.
     bounded_best_baselines lists all proven winners per metric or None
     when the winning set is uncertain. baseline_run_omissions repeats
     the comparison excluding one contiguous run of failed audits from
@@ -2277,6 +2282,26 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
              "winners": winners_on(compared.difference(run))}
             for run, count, _ in omissions
         ]
+        joint_runs = consecutive_runs(sorted(joint))
+
+        def joint_failure_runs(candidate, changed, pooled, run_floors):
+            # Restrict the score only. Both policies still see all earlier
+            # outcomes, and every receipt still constrains the clock.
+            runs = []
+            for run, reference in zip(joint_runs, run_floors, strict=True):
+                bounds, _, _, _, direction = _duration_bounds_and_gap(
+                    changed.intersection(run), candidate, outcomes_by_slot,
+                    durations, startup_bounds, timeline, reference)
+                hidden = {}
+                for metric in ("fixed_duration", "v1"):
+                    overall, local = pooled[metric], direction[metric]
+                    hidden[metric] = (None if "unresolved" in (overall, local)
+                                      else overall == "faster" and local == "slower")
+                runs.append({"first_slot": run[0], "last_slot": run[-1],
+                             "failure_delta_bounds": bounds, "delay_direction": direction,
+                             "hidden_loss": hidden})
+            return runs
+
         for baseline, orders in baseline_orders.items():
             report[baseline] = orders
             first = set(orders["archive_first_failed_slots"])
@@ -2285,6 +2310,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
             floor = None
             if compared and not orders["unresolved_failed_slots"]:
                 floor = recorded_delay_floor(compared, first, outcomes_by_slot, durations, startup_bounds)
+                run_floors = [recorded_delay_floor(run, first, outcomes_by_slot, durations, startup_bounds)
+                              for run in joint_runs]
             for group in ranked_groups:
                 key = "versus_" + baseline
                 group[key] = None
@@ -2294,6 +2321,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                     bounds, target, _, _, direction = _duration_bounds_and_gap(
                         changed, candidate, outcomes_by_slot, durations, startup_bounds, timeline, floor)
                     group[key] = {"different_failed_slots": sorted(changed),
+                                  "joint_failure_runs": joint_failure_runs(candidate, changed, direction, run_floors),
                                   "failure_delta_bounds": bounds, "delay_direction": direction,
                                   "single_timing_tie": single_timing_tie(
                                       changed, candidate, outcomes_by_slot, durations, startup_bounds, timeline),
@@ -2327,6 +2355,7 @@ if __name__ == "__main__":
     mode.add_argument("--timing-bounds", action="store_true",
                       help="use partial --timings files to bound delay differences against recorded "
                            "orders and all three v1 baselines. Compare winners with each failure run omitted. "
+                           "Flag overall gains that hide losses during consecutive joint failures. "
                            "Check whether fixed durations exclude a 25%% gain against the best baseline. "
                            "Show the tie point for one missing duration. Never infer a pass or score paired totals.")
     mode.add_argument("--paired-timing-request", action="store_true",
