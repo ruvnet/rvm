@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { durationKey, sameEmbeddedDurations, bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { compareDurations, durationKey, sameEmbeddedDurations, bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -85,12 +85,13 @@ function summarize({ receipts, score }) {
     if (!archive.ok && !boot.ok) {
       // Either check reports a failure immediately upon completion.
       const archiveFirst = v1ReportingDelayMs(evidence, "archive") < v1ReportingDelayMs(evidence, "boot");
-      const extraMs = archiveFirst ? archive.elapsedMs - boot.elapsedMs : boot.elapsedMs - archive.elapsedMs;
+      const comparison = archiveFirst ? compareDurations(archive, boot) : compareDurations(boot, archive);
       jointFailureV1Order.cases++;
-      if (extraMs > 0) {
+      if (comparison > 0) {
         jointFailureV1Order.reversed++;
-        jointFailurePenalties.push(extraMs);
-      } else if (extraMs < 0) jointFailureV1Order.agreed++;
+        // Count using source precision, but report milliseconds at replay precision.
+        jointFailurePenalties.push(Math.abs(archive.elapsedMs - boot.elapsedMs));
+      } else if (comparison < 0) jointFailureV1Order.agreed++;
       else jointFailureV1Order.tied++;
     }
     const modeledDelay = v1ReportingDelayMs(evidence, first);
