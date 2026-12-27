@@ -1260,6 +1260,49 @@ test("failure delay requests stop at the first failure and preserve checkpoint c
     const report = JSON.parse(result.stderr);
     assert.equal(report.error, "incomplete-timings");
     assert.deepEqual(report.failureDelayTimingRequests, requests.slice(0, 2));
+    // Only the joint failure can benefit from a swap in this window.
+    assert.deepEqual(report.savingsTimingRequests,
+      [{...requests[1], fields: ["archiveElapsedMs", "bootElapsedMs"]}]);
+  }
+});
+
+test("resolve possible savings without requesting durations that cancel or cannot help", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const receipts = [[true, true], [false, true], [true, false], [false, false],
+                      [true, false], [false, false], [false, false]].map(([a, b], i) => ({
+      id: "audit-" + (i + 1), mode: "audit", actualMoneyMovedCents: 0,
+      evidence: {order: [first, second], [first]: {ok: a}, [second]: {ok: b}}
+    }));
+    // A measured passing first check fixes the saving even without a second time.
+    receipts[4].evidence[first].elapsedMs = 7;
+    receipts[5].evidence[first].elapsedMs = 0;
+    receipts[6].evidence[second].elapsedMs = 4;
+    const bytes = JSON.stringify({schema: 1, receipts});
+    const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+    const pair = rows => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})];
+    const field = first + "ElapsedMs", other = second + "ElapsedMs";
+    const requests = [
+      {id: "audit-3", receiptIndex: 2, checkpointSha256, fields: [field]},
+      {id: "audit-4", receiptIndex: 3, checkpointSha256, fields: ["archiveElapsedMs", "bootElapsedMs"]},
+      {id: "audit-7", receiptIndex: 6, checkpointSha256, fields: [field]}
+    ];
+    assert.throws(() => replayTimingFile(...pair([])), error => {
+      assert.deepEqual(error.savingsTimingRequests, requests);
+      assert.equal(error.missingTimingRequests.length, 7);
+      return true;
+    });
+    const recovered = pair([{...requests[0], [field]: 5}, {...requests[1], [field]: 8, [other]: 3},
+      {...requests[2], [field]: 2}]);
+    assert.throws(() => replayTimingHistory([pair([]), recovered, recovered]), error => {
+      assert.deepEqual(error.savingsTimingRequests, []);
+      // 5 + (8 - 3) + 7 + max(2 - 4, 0). Five pairs remain incomplete.
+      assert.equal(error.retainedFixedDurationSavingsLowerMs, 17);
+      assert.equal(error.retainedFixedDurationSavingsUpperMs, 17);
+      assert.equal(error.missingTimingRequests.length, 5);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
   }
 });
 
