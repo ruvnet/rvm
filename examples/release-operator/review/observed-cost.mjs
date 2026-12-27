@@ -49,6 +49,10 @@ export function attachDuration(result, row, field) {
 // A joined copy may already have additional sidecar timings. Compare just
 // the embedded measurements after checking the original object structure.
 export function sameEmbeddedDurations(original, joined) {
+  const review = original.evidence?.review;
+  if (review?.version === 1 && Array.isArray(review.steps) &&
+      review.steps.some((step, i) => durationKey(step, "latencyMs") !==
+        durationKey(joined.evidence.review.steps[i], "latencyMs"))) return false;
   return ["archive", "boot"].every(check => {
     const result = original.evidence?.[check];
     return result?.elapsedMs === undefined ||
@@ -62,8 +66,8 @@ export function parseReplaySource(bytes, roundedBootRows = new WeakSet(), rounde
   const roundedSchemas = new WeakSet();
   const roundedVersions = new WeakSet();
   const parsed = JSON.parse(source, function (key, value, context) {
-    if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs"].includes(key) &&
-        Number.isFinite(value) && value > 0 && value <= maxDurationMs)
+    if (["elapsedMs", "archiveElapsedMs", "bootElapsedMs", "latencyMs"].includes(key) &&
+        Number.isFinite(value) && value > 0 && (key === "latencyMs" || value <= maxDurationMs))
       rememberDuration(this, key, value, decimalKey(context.source));
     if ((key === "schema" || key === "version") && value === 1 && context.source !== "1") {
       // Among numbers that decode to one, exact decimal one has only a
@@ -368,6 +372,53 @@ function appendMinimumWork(terms, evidence) {
   terms.push(evidence.archive.elapsedMs ?? 0, bootDurationLowerMs(evidence.boot));
 }
 
+// A raw JSON token is a decimal measurement. A caller passing a Number
+// directly instead supplies a binary fraction. Preserve that value exactly:
+// n / 2^k = (n * 5^k) / 10^k, with k bounded by binary64 precision and range.
+function workKey(object, field, fallback = 0) {
+  const value = object[field] ?? fallback;
+  if (!value) return null;
+  const source = durationSources.get(object)?.get(field);
+  if (source?.value === value) return source.key;
+  if (Number.isInteger(value)) return decimalKey(String(value));
+  const [whole, fraction] = value.toString(2).split(".");
+  const numerator = BigInt("0b" + whole + fraction);
+  return String(numerator * 5n ** BigInt(fraction.length)) + "e-" + fraction.length;
+}
+
+// Completion timestamps define exclusive integer millisecond endpoints.
+// Compensating binary64 addition cannot undo rounding of the source tokens.
+// Accumulate nonnegative decimal work by column, retaining fractional carry
+// between audits. Only deadline comparisons use this clock, never v1 scores.
+function workClock() {
+  let whole = 0;
+  const fraction = [];
+  function add(key) {
+    if (!key) return;
+    const [digits, exponent] = key.split("e");
+    const point = digits.length + Number(exponent);
+    if (point > 0) whole += Number(digits.slice(0, point).padEnd(point, "0"));
+    let carry = 0;
+    for (let i = digits.length - point - 1; i >= 0; i--) {
+      const sum = (fraction[i] ?? 0) + Number(digits[point + i] ?? 0) + carry;
+      fraction[i] = sum % 10;
+      carry = Math.floor(sum / 10);
+    }
+    whole += carry;
+    while (fraction.at(-1) === 0) fraction.pop();
+  }
+  function charge(e) {
+    if (e.review?.version === 1)
+      for (const step of e.review.steps) add(workKey(step, "latencyMs"));
+    add(workKey(e.archive, "elapsedMs"));
+    add(workKey(e.boot, "elapsedMs", bootDurationLowerMs(e.boot)));
+  }
+  function compare(ms) {
+    return whole === ms ? Math.sign(fraction.length) : Math.sign(whole - ms);
+  }
+  return {charge, compare};
+}
+
 // A backwards clock makes the timeline unreliable for replay. Compare known
 // completions in ledger order, allowing ties at the recorded resolution.
 function recordLedgerLimits(receipts, ledgerLimits) {
@@ -376,14 +427,17 @@ function recordLedgerLimits(receipts, ledgerLimits) {
   // Keep elapsed terms separate from epoch milliseconds. Rounding each
   // completion independently would give each audit another millisecond.
   const work = [];
+  let clock = workClock();
   for (const {id, verifiedAt, evidence} of receipts) {
     const start = Number(id.slice(6)) * 21600000;
-    if (!anchor || sumPairedDeltas([...work, anchor.time - start]) <= 0) {
+    if (!anchor || clock.compare(start - anchor.time) <= 0) {
       anchor = {id, time: start};
       work.length = 0;
+      clock = workClock();
     }
     startDelays.set(id, {anchor, earlier: [...work]});
     appendMinimumWork(work, evidence);
+    clock.charge(evidence);
     if (verifiedAt === undefined) continue;
     const time = Date.parse(verifiedAt);
     if (previous && time < previous.time) {
@@ -393,15 +447,16 @@ function recordLedgerLimits(receipts, ledgerLimits) {
     }
     // The true completion lies in [time, time + 1). Carry the later of
     // the timestamp floor and earliest feasible completion to the next row.
-    if (sumPairedDeltas([...work, anchor.time - time, -1]) >= 0) {
+    if (clock.compare(time + 1 - anchor.time) >= 0) {
       const error = Error("Sequential audit work exceeds the completion interval");
       error.timingInterval = {reason: "sequential-overlap", previousReceiptId: anchor.id, receiptId: id};
       throw error;
     }
     previous = {id, time};
-    if (sumPairedDeltas([...work, anchor.time - time]) <= 0) {
+    if (clock.compare(time - anchor.time) <= 0) {
       anchor = previous;
       work.length = 0;
+      clock = workClock();
     }
   }
 
@@ -409,17 +464,20 @@ function recordLedgerLimits(receipts, ledgerLimits) {
   // endpoint applies once to the whole sequence, including untimestamped rows.
   let deadline, budget;
   const laterWork = [];
+  let laterClock = workClock();
   for (let index = receipts.length - 1; index >= 0; index--) {
     const {id, verifiedAt, evidence} = receipts[index];
     if (verifiedAt !== undefined) {
       const time = Date.parse(verifiedAt);
-      if (deadline === undefined || sumPairedDeltas([time - deadline, ...laterWork]) <= 0) {
+      if (deadline === undefined || laterClock.compare(deadline - time) <= 0) {
         deadline = time;
         budget = undefined;
         laterWork.length = 0;
+        laterClock = workClock();
       }
     }
     if (deadline === undefined) continue;
+    laterClock.charge(evidence);
     const {anchor: startAnchor, earlier} = startDelays.get(id);
     const start = Number(id.slice(6)) * 21600000;
     if (!earlier.length && !laterWork.length && startAnchor.time === start) {
@@ -1040,8 +1098,8 @@ function replayReceipts(receipts, previousSlot = -1,
     const archiveLower = e.archive.elapsedMs ?? 0;
     // Both probes run sequentially, including after a failure. Allow the
     // receipt timestamp its millisecond resolution when checking fractional timings.
-    // The next ISO millisecond is excluded. Compare the signed terms before
-    // rounding their sum so a duration just below that boundary still fits.
+    // The next ISO millisecond is excluded. Keep the displayed budget
+    // separate from the exact comparison against that endpoint.
     const reviewTerms = e.review?.version === 1 ? e.review.steps.map(step => step.latencyMs) : [];
     let intervalUpper = Infinity;
     if (slotElapsedMs !== undefined) {
@@ -1050,8 +1108,9 @@ function replayReceipts(receipts, previousSlot = -1,
         ? sumPairedDeltas([slotElapsedMs + 1, ...reviewTerms.map(ms => -ms)])
         : -Infinity;
     }
-    if (slotElapsedMs !== undefined && (intervalUpper <= 0 ||
-        sumPairedDeltas([archiveLower, bootLower, ...reviewTerms, -(slotElapsedMs + 1)]) >= 0)) {
+    const clock = workClock();
+    if (slotElapsedMs !== undefined) clock.charge(e);
+    if (slotElapsedMs !== undefined && clock.compare(slotElapsedMs + 1) >= 0) {
       const error = Error("Recorded diagnostic elapsed time exceeds the audit slot interval");
       error.timingInterval = {receiptId: receipt.id, archiveLowerMs: archiveLower,
         bootLowerMs: bootLower, availableUpperMs: intervalUpper};
