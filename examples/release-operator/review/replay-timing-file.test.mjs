@@ -1345,3 +1345,16 @@ test("a timing row cannot override the recorded diagnostic order, even across pa
     }
   }
 });
+
+test("joined source decimals respect the exclusive slot endpoint", () => {
+  const row = {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    verifiedAt: new Date(21600000).toISOString(), evidence: {
+      order: ["archive", "boot"], archive: {ok: true}, boot: {ok: true}}};
+  const bytes = JSON.stringify({schema: 1, receipts: [row]});
+  const timing = JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(bytes).digest("hex"),
+    rows: [{id: row.id, archiveElapsedMs: 0.3, bootElapsedMs: 0.7}]});
+  assert.throws(() => replayTimingFile(bytes, timing), /audit slot interval/);
+  const below = timing.replace('"bootElapsedMs":0.7', '"bootElapsedMs":0.69999999999999999');
+  assert.equal(replayTimingHistory([[bytes, below]]).v1ModeledDelayMs, 29);
+});
