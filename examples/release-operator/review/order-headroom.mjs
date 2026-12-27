@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { durationKey, sameEmbeddedDurations, bootDurationLowerMs, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -212,6 +212,15 @@ function summarize({ receipts, score }) {
   };
 }
 
+// Keep historical numeric digests when the JSON number round trips.
+// Otherwise bind the exact normalized decimal as a string in the hash input.
+function boundDuration(check) {
+  const {elapsedMs} = check;
+  const source = durationKey(check, "elapsedMs");
+  const rounded = durationKey({elapsedMs}, "elapsedMs");
+  return source === rounded ? elapsedMs : source;
+}
+
 // Bind the inputs used for scoring in canonical slot order after deduplication.
 function inputsSha256(receipts, bindReviewTime = false, frozenGenerations) {
   const hasReviewTime = bindReviewTime && receipts.some(({evidence: {review}}) =>
@@ -219,7 +228,7 @@ function inputsSha256(receipts, bindReviewTime = false, frozenGenerations) {
   const hasCompletionTimes = receipts.some(row => Object.hasOwn(row, "verifiedAt"));
   const rows = receipts.map(({id, verifiedAt, evidence}) => {
     const {order, archive, boot} = evidence;
-    const fields = [id, order[0], archive.ok, archive.elapsedMs, boot.ok, boot.elapsedMs];
+    const fields = [id, order[0], archive.ok, boundDuration(archive), boot.ok, boundDuration(boot)];
     if (hasCompletionTimes || hasReviewTime) fields.push(verifiedAt ?? null);
     // Holdout admission uses the individual terms. A rounded total can bind
     // two distinct training cutoffs to the same freeze.
@@ -276,7 +285,7 @@ export function rollingFixedOrderHoldout(trainingSnapshots, rollingSnapshots, ex
       recordSnapshotGenerations(snapshot, training.generationById);
       const receipts = snapshot.receipts.filter(row => {
         if (!byId.has(row.id)) return true;
-        if (!isDeepStrictEqual(byId.get(row.id), row))
+        if (!isDeepStrictEqual(byId.get(row.id), row) || !sameEmbeddedDurations(row, byId.get(row.id)))
           throw Error("Conflicting copy of training receipt " + row.id);
         return false;
       });
