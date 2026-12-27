@@ -843,6 +843,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const byFirstCheck = emptyOrderCoverage();
   const reportingDurations = [];
   const reportingIntervals = [];
+  const failureIntervals = [];
   const unpairedFirstFailureDurations = [];
   let unpairedFirstFailureModeledMs = 0;
   let v1ModeledDelayMs = 0, previous = previousSlot;
@@ -1125,7 +1126,9 @@ function replayReceipts(receipts, previousSlot = -1,
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
     const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
     const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
-    reportingIntervals.push({reportingLower, reportingUpper, modeledDelay, budget: limit?.budget});
+    const interval = {reportingLower, reportingUpper, modeledDelay, budget: limit?.budget};
+    reportingIntervals.push(interval);
+    if (outcome !== "bothPassed") failureIntervals.push(interval);
     // Distance from the v1 cost to the feasible full boot duration interval.
     const measuredBootLower = e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0);
     // Compare the available time with v1 before rounding the remaining budget.
@@ -1257,7 +1260,7 @@ function replayReceipts(receipts, previousSlot = -1,
   // Rank the same receipts independently for each metric. The v1 percentile
   // need not come from the audit that determines the observed percentile.
   const rank = Math.ceil(95 * receipts.length / 100);
-  const ranked = key => reportingIntervals.map(row => row[key]).sort((a, b) => a - b);
+  const ranked = (key, rows = reportingIntervals) => rows.map(row => row[key]).sort((a, b) => a - b);
   const v1ModeledMs = ranked("modeledDelay")[rank - 1];
   const lowerMs = ranked("reportingLower")[rank - 1];
   // Compare each receipt with its own v1 prediction before ranking. Matching
@@ -1271,6 +1274,15 @@ function replayReceipts(receipts, previousSlot = -1,
   const allFailureDelaysKnown = !missingFailureDelayTimingIds.archive.length && !missingFailureDelayTimingIds.boot.length;
   const failureRank = Math.ceil(95 * failureErrorLower.length / 100);
   const failureLowerMs = failureErrorLower.sort((a, b) => a - b)[failureRank - 1];
+  // Compare the two delay percentiles on the same failure sample. Each
+  // percentile can come from a different audit. Keep the paired error below.
+  const failureDelayFloor = ranked("reportingLower", failureIntervals)[failureRank - 1];
+  const failureReportingDelayP95 = failureRank ? {
+    cases: failureIntervals.length, rank: failureRank, lowerMs: failureDelayFloor,
+    upperMs: allFailureDelaysKnown ? failureDelayFloor : sharedReportingUpper(failureIntervals, failureRank),
+    observedMs: allFailureDelaysKnown ? failureDelayFloor : null,
+    v1ModeledMs: ranked("modeledDelay", failureIntervals)[failureRank - 1]
+  } : null;
   const v1FailureDelayAbsoluteErrorP95 = failureRank ? {
     cases: failureErrorLower.length, rank: failureRank, lowerMs: failureLowerMs,
     observedMs: allFailureDelaysKnown ? failureLowerMs : null
@@ -1333,6 +1345,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.v1ErrorP95LowerLeaveOneOut = leaveOneOutErrorP95(
       receipts, reportingErrorLower, sortedErrorFloors, absoluteErrorP95LowerMs
     );
+    error.failureReportingDelayP95 = failureReportingDelayP95;
     error.v1FailureDelayAbsoluteErrorP95 = v1FailureDelayAbsoluteErrorP95;
     error.v1ArchiveMeanAbsoluteErrorLowerMs = archiveErrorLower.mean(receipts.length);
     error.v1BootMeanAbsoluteErrorLowerMs = bootErrorLower.mean(receipts.length);
@@ -1409,7 +1422,7 @@ function replayReceipts(receipts, previousSlot = -1,
     // With both full durations present every lower endpoint is exact.
     reportingDelayP95: {rank, observedMs: lowerMs, v1ModeledMs},
     v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,
-    v1FailureDelayAbsoluteErrorP95,
+    failureReportingDelayP95, v1FailureDelayAbsoluteErrorP95,
     fixedDurationBootFirstMinusArchiveFirstMs, fixedDurationOrderLeaveOneOut,
     observedDelayMs, v1ModeledDelayMs, ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
@@ -1867,6 +1880,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         v1ReportingDelayMeanAbsoluteErrorLowerMs: error.v1ReportingDelayMeanAbsoluteErrorLowerMs,
         v1ReportingDelayAbsoluteErrorP95LowerMs: error.v1ReportingDelayAbsoluteErrorP95LowerMs,
         v1ErrorP95LowerLeaveOneOut: error.v1ErrorP95LowerLeaveOneOut,
+        failureReportingDelayP95: error.failureReportingDelayP95,
         v1FailureDelayAbsoluteErrorP95: error.v1FailureDelayAbsoluteErrorP95,
         v1ArchiveMeanAbsoluteErrorLowerMs: error.v1ArchiveMeanAbsoluteErrorLowerMs,
         v1BootMeanAbsoluteErrorLowerMs: error.v1BootMeanAbsoluteErrorLowerMs,
