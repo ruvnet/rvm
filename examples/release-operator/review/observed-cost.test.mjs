@@ -4343,3 +4343,62 @@ test("decimal review latency uses the same deadline and survives pooling", () =>
   assert.equal(replayHistory([below, sample("29999999999999999e-17")]).cases, 1);
   assert.throws(() => replayHistory([below, sample("0.29999999999999998")]), /Conflicting copies/);
 });
+
+test("a missing joint failure duration can tie below the rounded half deadline", () => {
+  for (const first of ["archive", "boot"]) {
+    const row = receipt(first, false, false);
+    row.verifiedAt = new Date(21600000 + 19).toISOString();
+    const second = row.evidence.order[1];
+    row.evidence[first].elapsedMs = "measured";
+    delete row.evidence[second].elapsedMs;
+    const raw = JSON.stringify({schema: 1, receipts: [row]});
+    const sample = token => parseReplaySource(raw.replace('"measured"', token));
+    const below = sample("9.9999999999999999");
+    const window = receiptWindowCoverage([below], 1, 1);
+    assert.deepEqual(window.beneficialSwapCountBounds, {lower: 0, upper: 1});
+    assert.deepEqual(window.committedHarmfulSwapCountBounds, {lower: 0, upper: 1});
+    assert.deepEqual(window.recordedJointFailureV1Reversals, {lower: 0, upper: 1, unresolvedSlots: [1]});
+    // An admissible completion strictly reverses the apparent guaranteed win.
+    below.receipts[0].evidence[second].elapsedMs = 10;
+    assert.equal(receiptWindowCoverage([below], 1, 1).committedHarmfulSwapCountBounds.lower, 1);
+    for (const token of ["10", "10.0000000000000001"]) {
+      const atLimit = receiptWindowCoverage([sample(token)], 1, 1);
+      assert.deepEqual(atLimit.beneficialSwapCountBounds, {lower: 1, upper: 1});
+      assert.equal(atLimit.committedHarmfulSwapCountBounds.upper, 0);
+    }
+  }
+});
+
+test("joint failure counts share exact decimal slack with work outside the window", () => {
+  const rows = [1, 2, 3, 4].map(i => ({...receipt("archive", true, true), id: "audit-" + i}));
+  const start = 4 * 21600000 + 100;
+  rows[0].verifiedAt = new Date(start).toISOString();
+  rows[3].verifiedAt = new Date(start + 98).toISOString();
+  for (const row of rows.slice(1, 3)) {
+    row.evidence.archive = {ok: false};
+    row.evidence.boot = {ok: false, elapsedMs: 10};
+  }
+  // Two tied pairs need 40 ms, leaving strictly less than 59 ms for the last audit.
+  rows[3].evidence.archive.elapsedMs = "outside";
+  const raw = JSON.stringify({schema: 1, generation: 4, lastSlot: 4, receipts: rows});
+  const read = token => {
+    const source = parseReplaySource(raw.replace('"outside"', token));
+    return receiptWindowCoverage([source, source], 2, 3);
+  };
+  const below = read("13.2499999999999999");
+  assert.deepEqual(below.committedBeneficialSwapCountBounds, {lower: 0, upper: 2});
+  assert.deepEqual(below.committedHarmfulSwapCountBounds, {lower: 0, upper: 2});
+  assert.equal(below.recordedJointFailureV1Reversals.lower, 0);
+  const exact = read("13.25");
+  assert.equal(exact.committedBeneficialSwapCountBounds.upper, 1);
+  assert.equal(exact.committedHarmfulSwapCountBounds.lower, 1);
+});
+
+test("a missing first check can exceed a measured second just below the duration cap", () => {
+  const row = receipt("archive", false, false);
+  delete row.evidence.archive.elapsedMs;
+  const raw = JSON.stringify({schema: 1, receipts: [row]});
+  const read = token => receiptWindowCoverage([parseReplaySource(raw.replace("45.75", token))], 1, 1);
+  assert.equal(read("86399999.999999999").committedBeneficialSwapCountBounds.upper, 1);
+  assert.equal(read("86400000").committedBeneficialSwapCountBounds.upper, 0);
+});
