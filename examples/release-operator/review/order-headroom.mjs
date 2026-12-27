@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { v1UnderestimatesCheck, v1UnderestimatesReportingDelay, compareDurations, boundDuration, sameEmbeddedDurations, trainingCutoff, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { v1UnderestimatesCheck, v1UnderestimatesReportingDelay, compareDurations, boundDuration, trainingDifference, sameEmbeddedDurations, trainingCutoff, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -241,19 +241,8 @@ export function freezeFixedOrder(trainingSnapshots) {
   return freezeTraining(replayHistoryWithReceipts(trainingSnapshots));
 }
 
-function archiveMinusBootDelayMs({archive, boot}) {
-  return (boot.ok ? 0 : archive.elapsedMs) - (archive.ok ? 0 : boot.elapsedMs);
-}
-
 function freezeTraining(training) {
-  // Keep gains and losses separate until compensated summation, including
-  // when both checks fail and their durations have very different magnitudes.
-  const differences = [];
-  for (const {evidence: {archive, boot}} of training.receipts) {
-    if (!boot.ok) differences.push(archive.elapsedMs);
-    if (!archive.ok) differences.push(-boot.elapsedMs);
-  }
-  const selected = sumPairedDeltas(differences) <= 0 ? "archiveFirst" : "bootFirst";
+  const {selected} = trainingDifference(training.receipts);
   return Object.freeze({
     model: "fixed-order-freeze-v1", selected,
     trainingEnd: training.receipts.at(-1).id, trainingCases: training.receipts.length,
@@ -325,12 +314,11 @@ function leaveOneOutSavings(receipts, savings) {
 
 // A gap or a nonqualifying outcome ends the run. Adjacent failures need
 // not share a cause. Compare original terms so rounded totals cannot hide a tie.
-function largestJointRun(receipts, savings, lossesOnly) {
+function* jointRuns(receipts, include = () => true) {
   function qualifies(index) {
     const {archive, boot} = receipts[index].evidence;
-    return !archive.ok && !boot.ok && (!lossesOnly || sumPairedDeltas(savings[index]) < 0);
+    return !archive.ok && !boot.ok && include(index);
   }
-  let largest;
   let start = 0;
   while (start < receipts.length) {
     if (!qualifies(start)) {
@@ -340,13 +328,18 @@ function largestJointRun(receipts, savings, lossesOnly) {
     let end = start + 1;
     while (end < receipts.length && qualifies(end) &&
         Number(receipts[end].id.slice(6)) - Number(receipts[end - 1].id.slice(6)) === 1) end++;
-    if (end - start >= 2) {
-      const terms = savings.slice(start, end).flat();
-      const difference = largest ? sumPairedDeltas([...terms, ...largest.terms.map(ms => -ms)]) : 0;
-      if (!largest || (lossesOnly ? difference < 0 : difference > 0))
-        largest = {start, end, terms};
-    }
+    if (end - start >= 2) yield {start, end};
     start = end;
+  }
+}
+
+function largestJointRun(receipts, savings, lossesOnly) {
+  let largest;
+  for (const {start, end} of jointRuns(receipts, i => !lossesOnly || sumPairedDeltas(savings[i]) < 0)) {
+    const terms = savings.slice(start, end).flat();
+    const difference = largest ? sumPairedDeltas([...terms, ...largest.terms.map(ms => -ms)]) : 0;
+    if (!largest || (lossesOnly ? difference < 0 : difference > 0))
+      largest = {start, end, terms};
   }
   return largest;
 }
@@ -368,6 +361,44 @@ function worstJointRunOmission(receipts, savings) {
     remainingSavedMs: sumPairedDeltas([...savings.slice(0, worst.start), ...savings.slice(worst.end)].flat())};
 }
 
+// Dropping the largest contribution to the selected order gives its
+// smallest remaining advantage. Resolve exact ties by earliest slot.
+function trainingSensitivity(receipts, first) {
+  const direction = first === "boot" ? 1 : -1;
+  const trainingOrderEvidence = {archiveFaster: 0, bootFaster: 0, tied: 0};
+  let single, run;
+  function larger(previous, start, end, difference) {
+    return !previous || direction * difference.compare(previous.difference) > 0
+      ? {start, end, difference} : previous;
+  }
+  for (const [i, row] of receipts.entries()) {
+    const difference = trainingDifference([row]);
+    if (difference.sign < 0) trainingOrderEvidence.archiveFaster++;
+    else if (difference.sign > 0) trainingOrderEvidence.bootFaster++;
+    else trainingOrderEvidence.tied++;
+    single = larger(single, i, i + 1, difference);
+  }
+  for (const {start, end} of jointRuns(receipts)) {
+    if (end - start < receipts.length)
+      run = larger(run, start, end, trainingDifference(receipts.slice(start, end)));
+  }
+  function omit({start, end}) {
+    const remaining = trainingDifference([...receipts.slice(0, start), ...receipts.slice(end)]);
+    return {remainingSavedMs: direction * remaining.milliseconds() || 0,
+      selectedAfterOmission: remaining.selected};
+  }
+  return {
+    trainingOrderEvidence,
+    worstTrainingOmission: receipts.length < 2 ? null :
+      {omittedReceipt: receipts[single.start].id, ...omit(single)},
+    worstTrainingJointRunOmission: run && {
+      first: receipts[run.start].id, last: receipts[run.end - 1].id,
+      omittedCases: run.end - run.start, remainingCases: receipts.length - (run.end - run.start),
+      ...omit(run)
+    }
+  };
+}
+
 function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, generationById}) {
   const trainingEndSlot = Number(frozen.trainingEnd.slice(6));
   const cutoff = trainingCutoff(trainingReceipts);
@@ -378,26 +409,8 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     : Infinity;
   const { selected, trainingEnd, trainingCases, trainingInputsSha256 } = frozen;
   const first = selected === "archiveFirst" ? "archive" : "boot";
-  const alternate = first === "archive" ? "boot" : "archive";
-  const trainingSavings = [];
-  const trainingOrderEvidence = {archiveFaster: 0, bootFaster: 0, tied: 0};
-  for (const {evidence} of trainingReceipts) {
-    trainingSavings.push(savingTerms(evidence, first, alternate));
-    const difference = archiveMinusBootDelayMs(evidence);
-    if (difference < 0) trainingOrderEvidence.archiveFaster++;
-    else if (difference > 0) trainingOrderEvidence.bootFaster++;
-    else trainingOrderEvidence.tied++;
-  }
-  const worstTrainingOmission = leaveOneOutSavings(trainingReceipts, trainingSavings);
-  // Adjacent failures can jointly drive the freeze even when each alone is dispensable.
-  const worstTrainingJointRunOmission = worstJointRunOmission(trainingReceipts, trainingSavings);
-  for (const omission of [worstTrainingOmission, worstTrainingJointRunOmission]) {
-    if (!omission) continue;
-    const margin = omission.remainingSavedMs;
-    // The frozen selector chooses archive first on a tie.
-    const keepSelected = margin > 0 || (margin === 0 && first === "archive");
-    omission.selectedAfterOmission = keepSelected ? selected : alternate + "First";
-  }
+  const {trainingOrderEvidence, worstTrainingOmission, worstTrainingJointRunOmission} =
+    trainingSensitivity(trainingReceipts, first);
   // Use the same training outcomes and tie rule, but choose this comparator
   // using only the original v1 costs. Both orders are fixed before holdout.
   const v1Difference = trainingReceipts.reduce((sum, {evidence}) =>
