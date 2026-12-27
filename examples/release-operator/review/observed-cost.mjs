@@ -390,19 +390,18 @@ function workKey(object, field, fallback = 0) {
 // Compensating binary64 addition cannot undo rounding of the source tokens.
 // Accumulate nonnegative decimal work by column, retaining fractional carry
 // between audits. Only deadline comparisons use this clock, never v1 scores.
-function workClock() {
-  let whole = 0;
-  const fraction = [];
-  function add(key) {
+function workClock(whole = 0, fraction = []) {
+  function add(key, sign = 1) {
     if (!key) return;
     const [digits, exponent] = key.split("e");
     const point = digits.length + Number(exponent);
-    if (point > 0) whole += Number(digits.slice(0, point).padEnd(point, "0"));
+    if (point > 0) whole += sign * Number(digits.slice(0, point).padEnd(point, "0"));
     let carry = 0;
     for (let i = digits.length - point - 1; i >= 0; i--) {
-      const sum = (fraction[i] ?? 0) + Number(digits[point + i] ?? 0) + carry;
-      fraction[i] = sum % 10;
+      const sum = (fraction[i] ?? 0) + sign * Number(digits[point + i] ?? 0) + carry;
+      // Borrow across columns when comparing two exact timing gaps.
       carry = Math.floor(sum / 10);
+      fraction[i] = sum - 10 * carry;
     }
     whole += carry;
     while (fraction.at(-1) === 0) fraction.pop();
@@ -416,26 +415,44 @@ function workClock() {
   function compare(ms) {
     return whole === ms ? Math.sign(fraction.length) : Math.sign(whole - ms);
   }
-  return {charge, compare};
+  function gap([high, low], sign = 1) {
+    add(high, sign);
+    add(low, -sign);
+  }
+  return {charge, compare, gap, copy: () => workClock(whole, fraction.slice())};
+}
+
+// Build the exact minimum only when joint failures need it. Each
+// hypothetical ordering gets its own copy of the same remaining budget.
+function minimumClock(receipts, begin, end) {
+  let clock;
+  return () => {
+    if (!clock) {
+      clock = workClock();
+      for (let i = begin; i <= end; i++) clock.charge(receipts[i].evidence);
+    }
+    return clock.copy();
+  };
 }
 
 // A backwards clock makes the timeline unreliable for replay. Compare known
 // completions in ledger order, allowing ties at the recorded resolution.
 function recordLedgerLimits(receipts, ledgerLimits) {
   const startDelays = new Map();
-  let previous, anchor;
+  let previous, anchor, begin;
   // Keep elapsed terms separate from epoch milliseconds. Rounding each
   // completion independently would give each audit another millisecond.
   const work = [];
   let clock = workClock();
-  for (const {id, verifiedAt, evidence} of receipts) {
+  for (const [index, {id, verifiedAt, evidence}] of receipts.entries()) {
     const start = Number(id.slice(6)) * 21600000;
     if (!anchor || clock.compare(start - anchor.time) <= 0) {
       anchor = {id, time: start};
+      begin = index;
       work.length = 0;
       clock = workClock();
     }
-    startDelays.set(id, {anchor, earlier: [...work]});
+    startDelays.set(id, {anchor, begin, earlier: [...work]});
     appendMinimumWork(work, evidence);
     clock.charge(evidence);
     if (verifiedAt === undefined) continue;
@@ -455,6 +472,7 @@ function recordLedgerLimits(receipts, ledgerLimits) {
     previous = {id, time};
     if (clock.compare(time - anchor.time) <= 0) {
       anchor = previous;
+      begin = index + 1;
       work.length = 0;
       clock = workClock();
     }
@@ -462,7 +480,7 @@ function recordLedgerLimits(receipts, ledgerLimits) {
 
   // Walk back from the tightest known completion. Its exclusive millisecond
   // endpoint applies once to the whole sequence, including untimestamped rows.
-  let deadline, budget;
+  let deadline, budget, endIndex;
   const laterWork = [];
   let laterClock = workClock();
   for (let index = receipts.length - 1; index >= 0; index--) {
@@ -471,6 +489,7 @@ function recordLedgerLimits(receipts, ledgerLimits) {
       const time = Date.parse(verifiedAt);
       if (deadline === undefined || laterClock.compare(deadline - time) <= 0) {
         deadline = time;
+        endIndex = index;
         budget = undefined;
         laterWork.length = 0;
         laterClock = workClock();
@@ -478,7 +497,7 @@ function recordLedgerLimits(receipts, ledgerLimits) {
     }
     if (deadline === undefined) continue;
     laterClock.charge(evidence);
-    const {anchor: startAnchor, earlier} = startDelays.get(id);
+    const {anchor: startAnchor, begin: startIndex, earlier} = startDelays.get(id);
     const start = Number(id.slice(6)) * 21600000;
     if (!earlier.length && !laterWork.length && startAnchor.time === start) {
       // An isolated receipt already has its own slot limit.
@@ -493,7 +512,8 @@ function recordLedgerLimits(receipts, ledgerLimits) {
       const minimum = [...earlier, ...laterWork];
       const slack = sumPairedDeltas([deadline + 1 - startAnchor.time, ...minimum.map(ms => -ms)]);
       budget = {anchor: startAnchor, slack: Math.max(0, slack),
-        // Keep the unrounded terms for strict comparisons with a tie.
+        // Include work outside a selected window when testing a possible tie.
+        tieClock: minimumClock(receipts, startIndex, endIndex),
         minimum, duration: deadline + 1 - startAnchor.time};
     }
     ledgerLimits.set(id, {elapsedMs: deadline - start, reserved, budget});
@@ -1676,21 +1696,33 @@ function swapBenefit(row, slot, first, second, limit) {
     return {guaranteed: beneficial, possible: beneficial};
   }
   const firstLower = first === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
-  const firstUpper = evidence[first].elapsedMs ?? maxDurationMs;
+  if (evidence[first].ok) return {guaranteed: firstLower > 0,
+    possible: (evidence[first].elapsedMs ?? maxDurationMs) > 0};
+
+  // A tie needs exactly the difference between the two minimum durations.
+  // Test this difference against the exclusive deadline before rounding.
+  const x = workKey(evidence[first], "elapsedMs", firstLower);
   const secondLower = second === "boot" ? bootDurationLowerMs(evidence.boot) : (evidence.archive.elapsedMs ?? 0);
-  const secondUpper = evidence[second].elapsedMs ?? maxDurationMs;
-  let guaranteed = firstLower > (evidence[first].ok ? 0 : secondUpper);
-  let possible = firstUpper > (evidence[first].ok ? 0 : secondLower);
-  if (!evidence[first].ok && (limit || row.verifiedAt !== undefined)) {
-    // A tie at either lower bound requires both sequential checks to fit
-    // before the exclusive end of the recorded completion millisecond.
-    const end = (limit?.elapsedMs ?? Date.parse(row.verifiedAt) - slot * 21600000) + 1;
-    const review = evidence.review?.version === 1 ? evidence.review.steps.map(step => step.latencyMs) : [];
-    const tieFits = duration => sumPairedDeltas([...(limit?.reserved ?? []), duration, duration, ...review, -end]) < 0;
-    guaranteed ||= !tieFits(firstLower);
-    possible &&= tieFits(secondLower);
+  const y = workKey(evidence[second], "elapsedMs", secondLower);
+  const difference = workClock();
+  difference.gap([x, y]);
+  const order = difference.compare(0);
+  const gap = order > 0 ? [x, y] : [y, x];
+  let fits = true;
+  if (limit || row.verifiedAt !== undefined) {
+    const clock = limit ? limit.budget.tieClock() : workClock();
+    if (!limit) clock.charge(evidence);
+    clock.gap(gap);
+    const end = limit ? limit.budget.duration : Date.parse(row.verifiedAt) - slot * 21600000 + 1;
+    fits = clock.compare(end) < 0;
   }
-  return {guaranteed, possible, firstLower, secondLower};
+  // A strict win requires either an existing lead at the floors or
+  // enough time for the missing first check to exceed the second.
+  const secondMinimum = evidence[second].elapsedMs === undefined ? {elapsedMs: secondLower} : evidence[second];
+  const canPass = evidence[first].elapsedMs === undefined &&
+    compareDurations(secondMinimum, {elapsedMs: maxDurationMs}) < 0;
+  return {guaranteed: order > 0 && (!fits || evidence[second].elapsedMs !== undefined),
+    possible: order > 0 || (fits && canPass), order, gap};
 }
 
 // A joint failure can change the count only by reaching a tie or crossing
@@ -1700,11 +1732,9 @@ function countSwaps(bounds, swap, budget, groups) {
   if (swap.guaranteed) bounds.lower++;
   if (swap.possible) bounds.upper++;
   if (!budget || swap.guaranteed || !swap.possible) return;
-  const {firstLower, secondLower} = swap;
-  if (firstLower === secondLower) return;
+  if (swap.order === 0) return;
   const {avoid, achieve} = countGaps(groups, budget, bounds);
-  if (firstLower > secondLower) avoid.push([firstLower, -secondLower]);
-  else achieve.push([secondLower, -firstLower]);
+  (swap.order > 0 ? avoid : achieve).push(swap.gap);
 }
 
 function countGaps(groups, budget, bounds) {
@@ -1716,10 +1746,26 @@ function countGaps(groups, budget, bounds) {
 
 // A gap may have several signed terms. Compare before rounding to keep
 // fractional evidence at a strict deadline, including ties at the cutoff.
-function constrainCounts(groups) {
+function excludedTies(gaps, budget) {
+  gaps.sort((a, b) => {
+    const difference = workClock();
+    difference.gap(a);
+    difference.gap(b, -1);
+    return difference.compare(0);
+  });
+  const clock = budget.tieClock();
+  for (const [i, gap] of gaps.entries()) {
+    clock.gap(gap);
+    if (clock.compare(budget.duration) >= 0) return gaps.length - i;
+  }
+  return 0;
+}
+
+function constrainCounts(groups, exactTies = false) {
   for (const [budget, counts] of groups) {
     function excluded(gaps) {
       if (gaps.length < 2) return 0;
+      if (exactTies) return excludedTies(gaps, budget);
       gaps.sort((a, b) => sumPairedDeltas([...a, ...b.map(ms => -ms)]));
       const used = [...budget.minimum, -budget.duration];
       for (const [index, gap] of gaps.entries()) {
@@ -1829,7 +1875,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
-  constrainCounts(swapGroups);
+  constrainCounts(swapGroups, true);
   // Unobserved slots may contain beneficial swaps, except where the ledger
   // proves no audit was committed. Neither bound estimates elapsed time.
   const missingCommittedCountBounds = {
