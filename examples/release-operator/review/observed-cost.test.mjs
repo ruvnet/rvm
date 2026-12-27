@@ -4292,3 +4292,54 @@ test("a single measurement above 29 ms proves an underestimate without assigning
     }
   }
 });
+
+test("the exclusive completion deadline uses source decimals for both probes", () => {
+  const row = receipt("archive", true, true);
+  row.verifiedAt = new Date(21600000).toISOString();
+  const snapshot = {schema: 1, generation: 1, lastSlot: 1, receipts: [row]};
+  const pair = (a, b) => parseReplaySource(JSON.stringify(snapshot)
+    .replace("13.25", a).replace("45.75", b));
+  // 0.3 and 0.7 sum to slightly less than one in compensated binary arithmetic.
+  for (const boot of ["0.7", "7e-1", "0.70000000000000001"]) {
+    assert.throws(() => replay(pair("0.3", boot)), /audit slot interval/);
+  }
+  // Both of these round to 0.5 as Numbers, but the first pair still fits.
+  const valid = pair("0.49999999999999999", "0.5");
+  assert.equal(replay(valid).v1ModeledDelayMs, 29);
+  assert.throws(() => replay(pair("0.5", "0.5")), /audit slot interval/);
+  delete valid.receipts[0].evidence.boot.elapsedMs;
+  valid.receipts[0].evidence.boot.bootMs = 1;
+  assert.throws(() => replay(valid), error => error.coverage?.missingBoot === 1);
+});
+
+test("the ledger charges decimal work across consecutive audits before applying the deadline", () => {
+  const rows = [1, 2, 3].map(i => ({...receipt("archive", true, true), id: "audit-" + i}));
+  const instant = new Date(3 * 21600000 + 100).toISOString();
+  rows[0].verifiedAt = rows[2].verifiedAt = instant;
+  rows[1].evidence.archive.elapsedMs = 0.3;
+  rows[1].evidence.boot.elapsedMs = rows[2].evidence.boot.elapsedMs = 0;
+  rows[2].evidence.archive.elapsedMs = "lastDuration";
+  const raw = JSON.stringify({schema: 1, generation: 3, lastSlot: 3, receipts: rows});
+  const sample = token => parseReplaySource(raw.replace('"lastDuration"', token));
+  assert.throws(() => replayWindow([sample("0.7")], 2, 3),
+    error => error.timingInterval?.reason === "sequential-overlap");
+  assert.equal(replayHistory([sample("0.69999999999999999")]).cases, 3);
+});
+
+test("decimal review latency uses the same deadline and survives pooling", () => {
+  const row = receipt("archive", true, true);
+  row.verifiedAt = new Date(21600000 + 1).toISOString();
+  row.evidence.archive.elapsedMs = 0.7;
+  row.evidence.boot.elapsedMs = 0;
+  row.evidence.review = fixtureReview(row, "release.boot", true, 0, "deterministic",
+    {archive: 0.3, boot: 1});
+  const raw = JSON.stringify({schema: 1, receipts: [row]});
+  // Numbers passed directly retain their binary fractions. The wire values
+  // instead consume precisely 2 ms, at the excluded endpoint.
+  assert.equal(run(row).cases, 1);
+  assert.throws(() => replay(parseReplaySource(raw)), /audit slot interval/);
+  const sample = token => parseReplaySource(raw.replace('"latencyMs":0.3', '"latencyMs":' + token));
+  const below = sample("0.29999999999999999");
+  assert.equal(replayHistory([below, sample("29999999999999999e-17")]).cases, 1);
+  assert.throws(() => replayHistory([below, sample("0.29999999999999998")]), /Conflicting copies/);
+});
