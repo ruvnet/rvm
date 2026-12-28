@@ -2802,6 +2802,9 @@ test("p95 recovery budgets match exhaustive subsets even when single recoveries 
   assert.throws(() => replayHistory([snapshot, snapshot]), error => {
     assert.deepEqual(error.p95UpperRecovery, []);
     assert.equal(error.observedDelayMs, undefined);
+    // Each of these six reporting times lacks exactly one measurement.
+    assert.deepEqual(error.p95UpperRecoveryByTimingBudget, error.p95UpperRecoveryByBudget.map(
+      ({receiptsNeeded, bestUpperMs}) => ({timingsNeeded: receiptsNeeded, bestUpperMs})));
     assert.deepEqual(error.p95UpperRecoveryByBudget, [
       {receiptsNeeded: 2, bestUpperMs: 75},
       {receiptsNeeded: 3, bestUpperMs: 60},
@@ -4469,4 +4472,43 @@ test("a freeze cannot mix decimal checkpoint times with different binary duratio
   assert.deepEqual(freezeFixedOrder([equal]), frozen);
   assert.throws(() => replayHistory([direct, wire]), /Conflicting copies/);
   assert.equal(replayHistory([direct, equal]).cases, 1);
+});
+
+test("p95 recovery counts individual timings needed to resolve reporting delays", () => {
+  const rows = Array.from({length: 20}, (_, i) => {
+    const row = receipt("archive", true, true);
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = 4;
+    row.evidence.boot.elapsedMs = 6;
+    return row;
+  });
+  // Rank 19 requires resolving two of three tied delays. The failure
+  // needs only the first check. The entirely untimed pass needs both.
+  const [failed, untimed, partial] = rows;
+  for (const [i, row] of rows.slice(0, 3).entries()) {
+    row.verifiedAt = new Date((i + 1) * 21600000 + 99).toISOString();
+    delete row.evidence.boot.elapsedMs;
+  }
+  failed.evidence.archive = {ok: false};
+  delete untimed.evidence.archive.elapsedMs;
+  partial.evidence.archive.elapsedMs = 40;
+  const snapshot = {schema: 1, receipts: rows};
+  assert.throws(() => replayHistory([snapshot, snapshot]), error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.deepEqual(error.p95UpperRecoveryByBudget, [{receiptsNeeded: 2, bestUpperMs: 10}]);
+    assert.deepEqual(error.p95UpperRecoveryByTimingBudget, [
+      {timingsNeeded: 2, bestUpperMs: 40},
+      {timingsNeeded: 3, bestUpperMs: 10}
+    ]);
+    return true;
+  });
+  // A measured first failure makes the missing second check irrelevant to p95.
+  failed.evidence.archive.elapsedMs = 10;
+  assert.throws(() => replay(snapshot), error => {
+    assert.deepEqual(error.p95UpperRecoveryByTimingBudget, [
+      {timingsNeeded: 1, bestUpperMs: 40},
+      {timingsNeeded: 2, bestUpperMs: 10}
+    ]);
+    return true;
+  });
 });
