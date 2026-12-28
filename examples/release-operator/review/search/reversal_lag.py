@@ -22,6 +22,7 @@ PROBE_ARCHIVE_SHA256 = "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74
 BASELINE_SHA256 = "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e"
 V1_MS = {"archive": 24, "boot": 5}
 RETAINED_AUDITS = 64
+BASELINE_WIDTHS = {"cold64": 64, "raw64": 64, "legacy4": 4}
 WIDTHS = (2, 4, 8, 16, 32)
 PRIORS = (1, 2, 4, 8)
 REVIEW_POLICY_V1 = "b00a48aafd1b1d70ed968085b57eaa171cb2294cd69925143a665d269b33a5a5"
@@ -460,6 +461,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     the comparison excluding one contiguous run of failed audits from
     scores at a time, retaining history and timing constraints. Neither
     supplies elapsed totals.
+    baseline_context_recovery lists ambiguous decisions and the inclusive
+    range of earlier checkpoints covering their full history. Each must
+    match the target overlap and be used with recover_warmup. None means
+    full coverage is impossible. Shorter histories can still prove order
+    by margin. Resolving order alone need not settle the timing ranking.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
@@ -1915,7 +1921,7 @@ def baseline_failure_orders(slots, outcomes, start, evicted, baseline):
     are unknown. Both comparisons are monotone in the failure counts, so
     the two opposite extremes suffice to determine order or ambiguity.
     """
-    width = {"cold64": 64, "raw64": 64, "legacy4": 4}[baseline]
+    width = BASELINE_WIDTHS[baseline]
 
     def archive_first(a, b):
         if baseline == "legacy4":
@@ -1984,6 +1990,24 @@ def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
     return _replay_grid_orders(checkpoint, paired_costs=paired_costs, prefix=[], failure_pairs=failure_pairs)
 
 
+def baseline_context_recovery(orders, slots, target_start, generation):
+    """Locate missing predecessors by receipt generation, even across skipped slots."""
+    first = generation - len(slots) + 1
+    earliest = first + target_start  # Must overlap the target itself.
+    by_slot = {slot: first + i for i, slot in enumerate(slots)}
+    recovery = {}
+    for name, decisions in orders.items():
+        for slot in decisions["unresolved_failed_slots"]:
+            audit = by_slot[slot]
+            required = max(1, audit - BASELINE_WIDTHS[name])
+            latest = min(generation - 1, required + RETAINED_AUDITS - 1)
+            interval = dict(earliest=earliest, latest=latest) if earliest <= latest else None
+            recovery.setdefault(name, []).append(dict(
+                slot=slot, generation=audit, first_required_generation=required,
+                checkpoint_range=interval))
+    return recovery
+
+
 def last_grid_context_generation(generation):
     """Last checkpoint retaining the oldest outcome needed by the widest grid rule."""
     first_needed = max(1, generation - max(WIDTHS))
@@ -2033,13 +2057,17 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
     if request_baseline_deltas or (request_digest is None and (include_direction or paired_costs or failure_pairs)):
         evicted = checkpoint["generation"] - len(rows)
         baseline_orders = {name: baseline_failure_orders(slots, outcomes, start, evicted, name)
-                           for name in ("cold64", "raw64", "legacy4")}
+                           for name in BASELINE_WIDTHS}
+        recovery_by_baseline = baseline_context_recovery(
+            baseline_orders, slots, target_start, checkpoint["generation"])
     if request_digest is not None:
         if request_baseline_deltas:
-            for name, orders in baseline_orders.items():
-                unresolved = orders["unresolved_failed_slots"]
-                if unresolved:
-                    raise ValueError(f"Unresolved {name} order at audit-{unresolved[0]}")
+            if recovery_by_baseline:
+                name, items = next(iter(recovery_by_baseline.items()))
+                interval = items[0]["checkpoint_range"]
+                hint = ("no overlapping checkpoint covers the full history" if interval is None
+                        else f"for full history use checkpoint generations {interval['earliest']} through {interval['latest']}")
+                raise ValueError(f"Unresolved {name} order at audit-{items[0]['slot']}: {hint}")
             # A term cancels everywhere only if all grid and baseline
             # traces choose the same first diagnostic on that failure.
             failure_traces = list(failure_groups)
@@ -2310,6 +2338,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
             return bounded_best_baselines(
                 baseline_orders, scored, outcomes_by_slot, durations, startup_bounds, timeline)
 
+        if recovery_by_baseline:
+            report["baseline_context_recovery"] = recovery_by_baseline
         report["bounded_best_baselines"] = winners_on(compared)
         report["baseline_run_omissions"] = [
             {"first_slot": run[0], "last_slot": run[-1], "remaining_cases": count,
