@@ -781,6 +781,7 @@ function recordMissingOrderTimings(missing, key, evidence) {
 function swapPenalties(receipts, ledgerLimits) {
   const missing = {archive: [], boot: []};
   const clock = workClock();
+  const jointFailures = new Map();
   let v1ExtraMs = 0;
   for (const row of receipts) {
     const {id, evidence: e} = row;
@@ -792,15 +793,35 @@ function swapPenalties(receipts, ledgerLimits) {
     if (!swapBenefit(row, Number(id.slice(6)), second, first, ledgerLimits.get(id)).possible) continue;
     if (e[second].elapsedMs === undefined || (!e[second].ok && e[first].elapsedMs === undefined)) {
       recordMissingOrderTimings(missing, id, e);
-      // Reserve only a known startup floor for an untimed passing boot.
-      // Unresolved joint failures contribute zero to this conservative floor.
-      if (e[second].ok) clock.chargeCheck(e, second);
+      if (e[second].ok) {
+        clock.chargeCheck(e, second);
+      } else if (e[second].elapsedMs !== undefined) {
+        // Both failed. The untimed first check can offset the measured
+        // second delay only up to the remaining time before completion.
+        const budget = ledgerLimits.get(id)?.budget;
+        if (!budget && row.verifiedAt === undefined) continue;
+        const key = budget ?? row;
+        if (!jointFailures.has(key)) {
+          const work = budget ? budget.tieClock() : workClock();
+          if (!budget) work.charge(e);
+          const duration = budget?.duration ?? Date.parse(row.verifiedAt) - Number(id.slice(6)) * 21600000 + 1;
+          jointFailures.set(key, {work, duration});
+        }
+        jointFailures.get(key).work.chargeCheck(e, second);
+      }
       continue;
     }
     // A passing second check adds its whole duration. With two failures
     // only the difference matters. Accumulate before rounding to ms.
     clock.chargeCheck(e, second);
     if (!e[second].ok) clock.chargeCheck(e, first, -1);
+  }
+  // Sum the measured second delays before subtracting shared slack once.
+  // The work clock already includes minimum work outside the window.
+  for (const {work, duration} of jointFailures.values()) {
+    if (work.compare(duration) <= 0) continue;
+    const {whole, digits} = work.parts();
+    clock.gap([decimalKey(whole + "." + digits), decimalKey(String(duration))]);
   }
   const {whole, digits} = clock.parts();
   const lowerMs = Number(whole + "." + digits);
