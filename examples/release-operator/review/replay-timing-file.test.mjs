@@ -1035,8 +1035,9 @@ test("missing durations identify a single source row across overlapping snapshot
 
 test("a returned duration must agree with any source coordinates copied from its request", t => {
   const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const verifiedAt = "1970-01-01T12:00:01.000Z";
   const bytes = JSON.stringify({schema: 1, receipts: [1, 2].map(slot => ({
-    id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    id: "audit-" + slot, ...(slot === 2 ? {verifiedAt} : {}), mode: "audit", actualMoneyMovedCents: 0,
     evidence: {order: ["archive", "boot"], archive: {ok: slot === 1}, boot: {ok: true}}
   }))});
   const checkpointSha256 = hash(bytes);
@@ -1047,8 +1048,11 @@ test("a returned duration must agree with any source coordinates copied from its
     return requests.length === 2;
   });
   const rows = requests.map((request, i) => ({...request, archiveElapsedMs: 10 + i, bootElapsedMs: 4})).reverse();
+  const legacy = timing(rows);
+  rows[0].verifiedAt = verifiedAt;
   const valid = timing(rows);
   const score = replayTimingFile(bytes, valid);
+  assert.equal(replayTimingFile(bytes, legacy).observedDelayMs, score.observedDelayMs);
   assert.equal(score.observedDelayMs, 25);
   assert.equal(score.v1ModeledDelayMs, 53);
   const dir = mkdtempSync(join(tmpdir(), "timing-source-"));
@@ -1061,7 +1065,9 @@ test("a returned duration must agree with any source coordinates copied from its
     ["receiptIndex", "1.00000000000000001", 0], ["receiptIndex", "1e-999", 1],
     ["receiptIndex", "null", 0], ["checkpointSha256", '"private marker"', 0],
     ["order", '["boot","archive"]', 0], ["order", '["private marker","boot"]', 1],
-    ["bootMs", '"private marker"', 0], ["bootMs", "3", 1]
+    ["bootMs", '"private marker"', 0], ["bootMs", "3", 1],
+    // A retry can share an audit slot and order while finishing one millisecond later.
+    ["verifiedAt", '"1970-01-01T12:00:01.001Z"', 0], ["verifiedAt", '"private marker"', 1]
   ]) {
     const invalid = timing(rows.map((row, index) => index === rowIndex
       ? {...row, [field]: "replace"} : row)).replace('"replace"', literal);
