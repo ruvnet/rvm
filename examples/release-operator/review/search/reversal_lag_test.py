@@ -1201,6 +1201,37 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-1"):
             replay_grid_orders(state, failure_pairs=True)
 
+    def test_recovered_history_requires_explicit_zero_even_outside_target(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"],
+                                   archive=dict(ok=i > 5, elapsedMs=3),
+                                   boot=dict(ok=True, elapsedMs=2)))
+                for i in range(1, 66)]
+        target = json.dumps(dict(schema=1, generation=65, lastSlot=65, receipts=rows[1:])).encode()
+        # Only audit 2 overlaps. Audit 1 is untimed and never scored,
+        # but its outcome decides whether cold64 goes archive first at 5.
+        first = rows[0]
+        for check in ("archive", "boot"):
+            del first["evidence"][check]["elapsedMs"]
+
+        def replay(**options):
+            old = json.dumps(dict(schema=1, generation=2, lastSlot=2, receipts=rows[:2])).encode()
+            return replay_timing_files(target, [], earlier_checkpoints=[old],
+                                       recover_warmup=True, **options)
+
+        self.assertEqual(replay(bounds_only=True)["cold64"]["archive_first_failed_slots"], [5])
+        first["evidence"]["archive"]["ok"] = True
+        self.assertIn(5, replay(bounds_only=True)["cold64"]["boot_first_failed_slots"])
+        self.assertEqual(replay()["paired_costs"]["cases"], 64)
+        del first["actualMoneyMovedCents"]
+        for mode in ({}, dict(bounds_only=True), dict(request_pairs=True),
+                     dict(request_baseline_deltas=True), dict(failure_pairs=True)):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "Missing audit amount at audit-1"):
+                replay(**mode)
+
     def test_recovered_warmup_scores_only_target_with_known_context(self):
         import hashlib
         import json
