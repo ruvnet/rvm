@@ -413,6 +413,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         p95RecoveryRequests: error.p95RecoveryRequests,
         missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
+        orderComparisonRecovery: error.orderComparisonRecovery,
         widestSavingsInterval: error.widestSavingsInterval,
         widestRegressionInterval: error.widestRegressionInterval,
         widestReportingDelayInterval: error.widestReportingDelayInterval,
