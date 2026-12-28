@@ -1232,6 +1232,40 @@ class ReversalTests(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "Missing audit amount at audit-1"):
                 replay(**mode)
 
+    def test_timing_requests_preserve_target_attempt_after_warmup_recovery(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [probe_row(i) for i in range(1, 66)]
+        rows[0]["verifiedAt"] = "1970-01-01T06:00:00.010Z"
+        rows[1]["verifiedAt"] = "1970-01-01T12:00:00.010Z"
+        rows[1]["evidence"].update(passed=False, archive={
+            "ok": False, "error": "Archive verification failed", "elapsedMs": 3})
+        del rows[1]["evidence"]["boot"]["elapsedMs"]
+        del rows[2]["evidence"]["archive"]["elapsedMs"]
+        previous = json.dumps(dict(schema=1, generation=2, lastSlot=2, receipts=rows[:2])).encode()
+        target = json.dumps(dict(schema=1, generation=65, lastSlot=65, receipts=rows[1:])).encode()
+
+        def replay(files=(), **options):
+            return replay_timing_files(target, files, earlier_checkpoints=[previous],
+                                       recover_warmup=True, **options)
+
+        # The first target receipt has index 1 in the earlier file.
+        # Its neighbor predates attempt timestamps and must omit the field.
+        first, legacy = replay(request_pairs=True)["timing_request"]["rows"]
+        self.assertEqual(first["receiptIndex"], 0)
+        self.assertEqual(first["verifiedAt"], rows[1]["verifiedAt"])
+        self.assertNotIn("verifiedAt", legacy)
+        request = replay(request_failures=True)["timing_request"]
+        self.assertEqual(request["rows"], [first])
+        reply, = request["rows"]
+        reply["bootElapsedMs"] = 4
+        result = replay([json.dumps(request).encode()], failure_pairs=True)
+        self.assertEqual(result["failed_slots"], [2])
+        reply["verifiedAt"] = "1970-01-01T12:00:00.011Z"
+        with self.assertRaisesRegex(ValueError, "Source mismatch in timing row 0"):
+            replay([json.dumps(request).encode()], failure_pairs=True)
+
     def test_recovered_warmup_scores_only_target_with_known_context(self):
         import hashlib
         import json
