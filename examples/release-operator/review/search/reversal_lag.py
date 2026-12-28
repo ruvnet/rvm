@@ -579,10 +579,22 @@ def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0):
         if index < shift:
             raise ValueError(f"Timing row {row_number} refers to an evicted receipt")
         destination = receipts if target is None else target
-        evidence = destination[index - shift].get("evidence")
+        receipt = destination[index - shift]
+        evidence = receipt.get("evidence")
         if not isinstance(evidence, dict) or not all(
                 isinstance(evidence.get(check), dict) for check in fields.values()):
             raise ValueError(f"Missing diagnostic in timing row {row_number}")
+
+        # Legacy rows omit these bindings. If supplied, match the recorded
+        # attempt before attaching even a partial or redundant measurement.
+        # JSON true compares equal to 1 in Python but is not a startup time.
+        bindings = (("verifiedAt", receipt), ("order", evidence), ("bootMs", evidence["boot"]))
+        for field, recorded in bindings:
+            if field not in row:
+                continue
+            if (field not in recorded or row[field] != recorded[field]
+                    or (field == "bootMs" and type(row[field]) not in (int, Decimal))):
+                raise ValueError(f"Source mismatch in timing row {row_number}")
         for key in supplied:
             check = fields[key]
             result = evidence[check]
