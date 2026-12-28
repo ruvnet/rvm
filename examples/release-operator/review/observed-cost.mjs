@@ -510,7 +510,7 @@ export function trainingCutoff(receipts) {
   };
 }
 
-// Build the exact minimum only when joint failures need it. Each
+// Build the exact minimum only when a comparison needs it. Each
 // hypothetical ordering gets its own copy of the same remaining budget.
 function minimumClock(receipts, begin, end) {
   let clock;
@@ -791,21 +791,33 @@ function fixedOrderCrossover(rows, missing) {
   const target = rows.find(row => row.id === id);
   const lowerMs = target[diagnostic + "Lower"];
   const upperBoundMs = target[diagnostic + "Upper"];
-  const terms = [];
-  for (const row of rows) {
-    if (row[diagnostic + "Failed"]) terms.push(row[other + "Lower"]);
-    if (row !== target && row[other + "Failed"]) terms.push(-row[diagnostic + "Lower"]);
+  // Solve for the missing duration using the recorded decimal values.
+  // The same signed sum must fit both the probe cap and the audit clock.
+  function addTie(clock, sign = 1) {
+    for (const row of rows) {
+      if (row[diagnostic + "Failed"]) clock.chargeCheck(row.evidence, other, sign);
+      if (row !== target && row[other + "Failed"]) clock.chargeCheck(row.evidence, diagnostic, -sign);
+    }
+    return clock;
   }
-  // Compare before rounding the tie. The duration cap is inclusive, but
-  // the completion deadline excludes equality even for shared intervals.
-  const fitsDeadline = !target.availableTerms.length || sumPairedDeltas([
-    ...target.availableTerms, -target[other + "Lower"], ...terms.map(ms => -ms)
-  ]) > 0;
+  const tie = addTie(workClock());
+  const sign = tie.compare(0);
+  const {whole, digits} = (sign < 0 ? addTie(workClock(), -1) : tie).parts();
+  const aboveFloor = tie.copy();
+  aboveFloor.chargeCheck(target.evidence, diagnostic, -1);
+  let tiePossible = aboveFloor.compare(0) >= 0 && tie.compare(maxDurationMs) <= 0;
+  if (tiePossible && target.slotElapsedMs !== undefined) {
+    // Replace the missing check's floor once. A pooled deadline includes
+    // review and probe work from outside the selected scoring window.
+    const total = target.budget?.tieClock() ?? workClock();
+    if (!target.budget) total.charge(target.evidence);
+    total.chargeCheck(target.evidence, diagnostic, -1);
+    const end = target.budget?.duration ?? (target.slotElapsedMs + 1);
+    tiePossible = addTie(total).compare(end) < 0;
+  }
   return {
-    id, diagnostic, tieMs: sumPairedDeltas(terms), lowerMs, upperBoundMs,
-    fasterBelow: diagnostic + "First", fasterAbove: other + "First",
-    tiePossible: fitsDeadline && sumPairedDeltas([...terms, -lowerMs]) >= 0 &&
-      sumPairedDeltas([...terms, -maxDurationMs]) <= 0
+    id, diagnostic, tieMs: sign * Number(whole + "." + digits), lowerMs, upperBoundMs,
+    fasterBelow: diagnostic + "First", fasterAbove: other + "First", tiePossible
   };
 }
 
@@ -1441,7 +1453,7 @@ function replayReceipts(receipts, previousSlot = -1,
       upperDeltas[orderKey].push(-nextLower);
     }
     if (!e.archive.ok || !e.boot.ok) fixedOrderFailures.push({
-      id: receipt.id, availableTerms, budget: limit?.budget, archiveFailed: !e.archive.ok, bootFailed: !e.boot.ok,
+      id: receipt.id, evidence: e, slotElapsedMs, budget: limit?.budget, archiveFailed: !e.archive.ok, bootFailed: !e.boot.ok,
       archiveLower, bootLower, archiveUpper: first === "archive" ? firstUpper : nextUpper,
       bootUpper: first === "boot" ? firstUpper : nextUpper
     });
