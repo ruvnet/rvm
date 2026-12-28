@@ -914,6 +914,44 @@ function sharedReportingUpper(intervals, rank) {
   return pooled.sort((a, b) => b - a)[intervals.length - rank];
 }
 
+// Plan recovery of whole reporting delays at their optimistic floors. A
+// receipt costs one or two missing measurements, excluding work after a
+// first failure. Use independent interval caps, and report only improvements
+// over the existing shared deadline bound. This is never an observed score.
+function recoveryByTimingBudget(intervals, rank, currentUpper) {
+  const events = [];
+  for (const {reportingLower, reportingUpper, missingTimings} of intervals) {
+    if (reportingLower >= currentUpper) continue;
+    events.push({delay: reportingLower, cost: missingTimings});
+    if (reportingUpper < currentUpper) events.push({delay: reportingUpper, cost: 0,
+      previousCost: missingTimings});
+  }
+  events.sort((a, b) => a.delay - b.delay);
+  const counts = [0, 0, 0];
+  const improvements = [];
+  let cheapest = Infinity;
+  for (let i = 0; i < events.length;) {
+    const bound = events[i].delay;
+    // Include all equal endpoints before computing a cost at this rank.
+    while (i < events.length && events[i].delay === bound) {
+      const {cost, previousCost} = events[i++];
+      if (previousCost !== undefined) counts[previousCost]--;
+      counts[cost]++;
+    }
+    // Rows whose caps fit are free. Fill remaining places with the
+    // cheapest eligible rows first. A higher bound must cost less to help.
+    const needed = rank - counts[0];
+    if (needed <= 0) break;
+    if (needed > counts[1] + counts[2]) continue;
+    const timingsNeeded = needed + Math.max(0, needed - counts[1]);
+    if (timingsNeeded < cheapest) {
+      improvements.push({timingsNeeded, bestUpperMs: bound});
+      cheapest = timingsNeeded;
+    }
+  }
+  return improvements.reverse();
+}
+
 // Only break binary64 ties. The source keys strip trailing zeros, so
 // equal decimal orders can be compared lexically, including prefixes.
 export function compareDurations(archive, boot) {
@@ -1329,7 +1367,9 @@ function replayReceipts(receipts, previousSlot = -1,
     }
     const reportingLower = firstLower + (e[first].ok ? nextLower : 0);
     const reportingUpper = Math.min(intervalUpper, firstUpper + (e[first].ok ? nextUpper : 0));
-    const interval = {reportingLower, reportingUpper, modeledDelay, budget: limit?.budget};
+    const missingTimings = Number(e[first].elapsedMs === undefined) +
+      Number(e[first].ok && e[second].elapsedMs === undefined);
+    const interval = {reportingLower, reportingUpper, modeledDelay, missingTimings, budget: limit?.budget};
     reportingIntervals.push(interval);
     if (outcome !== "bothPassed") failureIntervals.push(interval);
     // Distance from the v1 cost to the feasible full boot duration interval.
@@ -1524,6 +1564,7 @@ function replayReceipts(receipts, previousSlot = -1,
     // conditions suffice: fill the remaining places from eligible floors.
     // Report only improvements over the shared bound that the independent
     // endpoints alone certify when recovered times equal their floors.
+    error.p95UpperRecoveryByTimingBudget = recoveryByTimingBudget(reportingIntervals, rank, upperMs);
     error.p95UpperRecoveryByBudget = [];
     let previousBest = upperMs;
     for (let receiptsNeeded = 1; receiptsNeeded <= rank && previousBest > lowerMs; receiptsNeeded++) {
@@ -2112,6 +2153,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedReportingDelayP95: error.retainedReportingDelayP95,
         p95UpperRecovery: error.p95UpperRecovery,
         p95UpperRecoveryByBudget: error.p95UpperRecoveryByBudget,
+        p95UpperRecoveryByTimingBudget: error.p95UpperRecoveryByTimingBudget,
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
