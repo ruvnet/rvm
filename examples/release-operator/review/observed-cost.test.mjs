@@ -4674,3 +4674,43 @@ test("p95 recovery identifies a minimum set of source timings across tied delays
     return true;
   });
 });
+
+test("a measured second failure sets a swap penalty floor before the first duration arrives", () => {
+  const row = receipt("archive", false, false);
+  row.verifiedAt = new Date(21600000 + 19).toISOString();
+  delete row.evidence.archive.elapsedMs;
+  row.evidence.boot.elapsedMs = 15;
+  const check = lowerMs => error => {
+    assert.deepEqual(error.fixedDurationSwapPenalty, {lowerMs, extraMs: null, v1ExtraMs: 0});
+    return true;
+  };
+  // Less than 5 ms remains for the archive. Reversing delays the report by over 10 ms.
+  assert.throws(() => run(row), check(10));
+  const precise = parseReplaySource(JSON.stringify({schema: 1, receipts: [row]})
+    .replace('"elapsedMs":15', '"elapsedMs":10.0000000000000001'));
+  assert.throws(() => replay(precise), check(2e-16));
+  delete row.verifiedAt;
+  assert.throws(() => run(row), check(0));
+});
+
+test("joint failures can spend the time left before a shared deadline only once", () => {
+  const receipts = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const start = 4 * 21600000 + 100;
+  receipts[0].verifiedAt = new Date(start).toISOString();
+  receipts[3].verifiedAt = new Date(start + 92).toISOString();
+  for (const row of receipts.slice(1, 3)) {
+    row.evidence.archive = {ok: false};
+    row.evidence.boot = {ok: false, elapsedMs: 10};
+  }
+  const checkpoint = {schema: 1, generation: 4, lastSlot: 4, receipts};
+  // Under 93 ms minus 59 ms outside the window and two 10 ms boots
+  // leaves under 14 ms for both archives. Either one could take 10 ms.
+  const check = lowerMs => error => {
+    assert.equal(error.fixedDurationSwapPenalty.lowerMs, lowerMs);
+    assert.equal(error.fixedDurationSwapPenalty.extraMs, null);
+    return true;
+  };
+  assert.throws(() => replayWindow([checkpoint], 2, 3), check(6));
+  assert.throws(() => replayWindow([checkpoint], 2, 2), check(0));
+  assert.throws(() => replayHistory([checkpoint, checkpoint]), check(6));
+});
