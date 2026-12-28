@@ -431,6 +431,8 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     Opt in to recover_warmup to use earlier outcomes as policy context.
     All newly scored receipts must have complete pairs and a recorded order.
     In failure_pairs mode, passing outcomes supply context only.
+    Timing requests preserve verifiedAt when present. Match it against
+    the measurement's audit attempt before filling in elapsed times.
     request_failures lists missing measurements on scored failures only.
     request_pairs includes passing receipts needed for full replay totals.
     request_deltas lists only missing terms of the fixed duration delay
@@ -2102,6 +2104,10 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
             if fields:
                 requests[slot] = {"id": rows[i]["id"], "receiptIndex": i - target_start,
                                   "checkpointSha256": request_digest, "fields": fields}
+                # The target index shifts when earlier context is prepended.
+                # Read the attempt from the same row that supplied the ID.
+                if "verifiedAt" in rows[i]:
+                    requests[slot]["verifiedAt"] = rows[i]["verifiedAt"]
         report = {"failed_slots": sorted(failed)}
         # A request can be empty because the failure is in warmup. The
         # earlier checkpoint must overlap the target by at least one row
