@@ -118,7 +118,14 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
     byId.delete(receipt.id);
     // Older timing files bind by digest and ID alone. If a request was
     // copied into the response, its source must agree even on repeated joins.
-    for (const [field, expected] of [["checkpointSha256", source.checkpointSha256], ["receiptIndex", receiptIndex]]) {
+    // Optional guest startup identifies the recorded boot. It cannot
+    // replace a full check duration or supply evidence missing from the audit.
+    const bindings = [
+      ["checkpointSha256", source.checkpointSha256],
+      ["receiptIndex", receiptIndex],
+      ["bootMs", receipt.evidence?.boot?.bootMs]
+    ];
+    for (const [field, expected] of bindings) {
       if (Object.hasOwn(row, field) && (row[field] !== expected ||
           (field === "receiptIndex" && roundedReceiptIndices.has(row)))) {
         const error = Error("Timing row disagrees with its checkpoint source");
