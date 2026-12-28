@@ -952,6 +952,29 @@ function recoveryByTimingBudget(intervals, rank, currentUpper) {
   return improvements.reverse();
 }
 
+// Name one minimum set of missing checks for the first improvement on
+// the timing curve. This assumes optimistic floors, not measured delays.
+function firstRecoveryTimings(intervals, receipts, rank, improvement) {
+  const missing = {archive: [], boot: []};
+  if (!improvement) return missing;
+  const {bestUpperMs} = improvement;
+  const eligible = [];
+  let needed = rank;
+  for (const [index, row] of intervals.entries()) {
+    if (row.reportingUpper <= bestUpperMs) needed--;
+    else if (row.reportingLower <= bestUpperMs) eligible.push(index);
+  }
+  // Each recovered receipt supplies one rank place. Prefer fewer checks,
+  // then more room below the target, then the earlier receipt.
+  eligible.sort((a, b) => intervals[a].missingTimings - intervals[b].missingTimings ||
+    intervals[a].reportingLower - intervals[b].reportingLower || a - b);
+  for (const index of eligible.slice(0, needed)) {
+    const {id, evidence} = receipts[index];
+    recordMissingReportingTimings(missing, id, evidence);
+  }
+  return missing;
+}
+
 // Only break binary64 ties. The source keys strip trailing zeros, so
 // equal decimal orders can be compared lexically, including prefixes.
 export function compareDurations(archive, boot) {
@@ -1565,6 +1588,9 @@ function replayReceipts(receipts, previousSlot = -1,
     // Report only improvements over the shared bound that the independent
     // endpoints alone certify when recovered times equal their floors.
     error.p95UpperRecoveryByTimingBudget = recoveryByTimingBudget(reportingIntervals, rank, upperMs);
+    error.p95RecoveryTimingIds = firstRecoveryTimings(
+      reportingIntervals, receipts, rank, error.p95UpperRecoveryByTimingBudget[0]
+    );
     error.p95UpperRecoveryByBudget = [];
     let previousBest = upperMs;
     for (let receiptsNeeded = 1; receiptsNeeded <= rank && previousBest > lowerMs; receiptsNeeded++) {
@@ -2145,6 +2171,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         failureDelayTimingRequests: missingTimingRequests(error.missingFailureDelayTimingIds, timingSources),
         orderDifferenceTimingRequests: missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources),
         savingsTimingRequests: missingTimingRequests(error.missingSavingsTimingIds, timingSources),
+        p95RecoveryRequests: missingTimingRequests(error.p95RecoveryTimingIds, timingSources),
         outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
         widestSavingsInterval: error.widestSavingsInterval,
