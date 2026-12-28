@@ -466,7 +466,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     bounded_best_baselines lists all proven winners per metric or None
     when the winning set is uncertain. With missing order history, a
     winner must beat alternatives even at its worst placement against
-    their best. An ambiguous joint failure needs both durations for
+    their best. After 64 predecessors, cold64 and raw64 necessarily
+    agree even if their common order is unknown. This cancels only
+    in their mutual comparison, including when a run is omitted.
+    An ambiguous joint failure needs both durations for
     the fixed ranking. v1 uses its own costs. baseline_run_omissions repeats
     the comparison excluding one contiguous run of failed audits from
     scores at a time, retaining history and timing constraints. Neither
@@ -1960,7 +1963,8 @@ def baseline_failure_orders(slots, outcomes, start, evicted, baseline):
             "unresolved_failed_slots": unresolved}
 
 
-def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds, timeline):
+def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds, timeline,
+                           *, shared_64=frozenset()):
     """Identify the complete set of winners only when pairwise bounds prove it.
 
     Compare whole traces directly so common unknown costs cancel. Uncertainty
@@ -1995,8 +1999,11 @@ def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds
         worst = {n: first[n] | (unknown[n] - prefer_archive) for n in orders}
         remaining = set(orders)
         for left, right in combinations(orders, 2):
-            upper = compare(worst[left], best[right])[metric]
-            lower = compare(best[left], worst[right])[metric]
+            # A common unknown decision adds the same delay to both
+            # rules. Keep its uncertainty against every other baseline.
+            common = (shared_64 if {left, right} == {"cold64", "raw64"} else frozenset())
+            upper = compare(worst[left] - common, best[right] - common)[metric]
+            lower = compare(best[left] - common, worst[right] - common)[metric]
             # A possible tie changes the winning set. Only a tie at both
             # extremes establishes that the pair always ties.
             if lower == upper == "tie":
@@ -2374,9 +2381,17 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
     if include_direction:
+        # batch.rs gives these rules the same prior and threshold.
+        # Once raw64 has displaced its fixture, both use exactly the
+        # same predecessors. Count evicted and recovered rows once,
+        # independent of gaps in slot IDs or omissions from scoring.
+        shared_64 = frozenset(slot for i, slot in enumerate(slots)
+                              if evicted + i >= BASELINE_WIDTHS["raw64"])
+
         def winners_on(scored):
             return bounded_best_baselines(
-                baseline_orders, scored, outcomes_by_slot, durations, startup_bounds, timeline)
+                baseline_orders, scored, outcomes_by_slot, durations, startup_bounds, timeline,
+                shared_64=shared_64)
 
         if recovery_by_baseline:
             report["baseline_context_recovery"] = recovery_by_baseline
