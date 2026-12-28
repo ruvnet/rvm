@@ -436,6 +436,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     comparison_scope narrows a failure request to the smallest set of
     missing durations that would cover another order disagreement.
     All request modes join partial inputs and return no scores.
+    When retained failures are excluded from grid comparison, warmup_failures
+    gives the inclusive generation range of earlier checkpoints that can
+    restore each failure via recover_warmup. Overlap must still match.
+    A longer baseline window can require additional context.
     bounds_only uses partial evidence for fixed duration bounds, never
     for paired totals, even when all measurements become available.
     Its delay_direction compares each setting with recorded order before
@@ -1980,6 +1984,12 @@ def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
     return _replay_grid_orders(checkpoint, paired_costs=paired_costs, prefix=[], failure_pairs=failure_pairs)
 
 
+def last_grid_context_generation(generation):
+    """Last checkpoint retaining the oldest outcome needed by the widest grid rule."""
+    first_needed = max(1, generation - max(WIDTHS))
+    return first_needed + RETAINED_AUDITS - 1
+
+
 def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False,
                         request_digest=None, comparison_scope=None, require_amount=False,
                         request_deltas=False, request_baseline_deltas=False, include_direction=False):
@@ -2060,6 +2070,22 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                 requests[slot] = {"id": rows[i]["id"], "receiptIndex": i - target_start,
                                   "checkpointSha256": request_digest, "fields": fields}
         report = {"failed_slots": sorted(failed)}
+        # A request can be empty because the failure is in warmup. The
+        # earlier checkpoint must overlap the target by at least one row
+        # and still contain the oldest required predecessor. Count ledger
+        # generations, since skipped slots do not consume history.
+        first_generation = checkpoint["generation"] - len(rows) + 1
+        warmup_failures = []
+        for i in range(target_start, start):
+            if not all(outcomes[i]):
+                generation = first_generation + i
+                warmup_failures.append({
+                    "slot": slots[i], "generation": generation,
+                    "earliest_checkpoint_generation": first_generation + target_start,
+                    "latest_checkpoint_generation": last_grid_context_generation(generation),
+                })
+        if warmup_failures:
+            report["warmup_failures"] = warmup_failures
         selected = list(requests.values())
         if comparison_scope is not None:
             recorded = {slot for slot in failed if recorded_first[slot] == "archive"}
@@ -2082,13 +2108,10 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
         if all(outcomes[i]):
             continue
         generation = checkpoint["generation"] - len(rows) + i + 1
-        # Before the first eviction the fixture supplies any missing
-        # history. Later, the widest setting needs all its predecessors.
-        first_needed = max(1, generation - max(WIDTHS))
         failure_window.append({
             "slot": slots[i], "generation": generation, "in_comparison": i >= start,
             "missing_checks": [c for c in ("archive", "boot") if (slots[i], c) not in durations],
-            "last_default_comparison_generation": first_needed + RETAINED_AUDITS - 1,
+            "last_default_comparison_generation": last_grid_context_generation(generation),
             "last_retained_generation": generation + RETAINED_AUDITS - 1,
         })
     # For any fixed, nonnegative durations per receipt, choosing the only
