@@ -614,11 +614,11 @@ function recordLedgerLimits(receipts, ledgerLimits) {
     // one pool, including work outside the selected scoring window.
     if (budget?.anchor !== startAnchor) {
       const minimum = [...earlier, ...laterWork];
-      const slack = sumPairedDeltas([deadline + 1 - startAnchor.time, ...minimum.map(ms => -ms)]);
-      budget = {anchor: startAnchor, slack: Math.max(0, slack),
-        // Include work outside a selected window when testing a possible tie.
-        tieClock: minimumClock(receipts, startIndex, endIndex),
-        minimum, duration: deadline + 1 - startAnchor.time};
+      const duration = deadline + 1 - startAnchor.time;
+      // Reserve the same source decimals for aggregate bounds and tie tests,
+      // including measured work outside the selected window.
+      const tieClock = minimumClock(receipts, startIndex, endIndex);
+      budget = {anchor: startAnchor, slack: remainingMs(duration, tieClock()), tieClock, minimum, duration};
     }
     ledgerLimits.set(id, {elapsedMs: deadline - start, reserved, budget});
   }
@@ -774,6 +774,32 @@ function recordMissingReportingTimings(missing, key, evidence) {
 function recordMissingOrderTimings(missing, key, evidence) {
   if (!evidence.boot.ok && !Object.hasOwn(evidence.archive, "elapsedMs")) missing.archive.push(key);
   if (!evidence.archive.ok && !Object.hasOwn(evidence.boot, "elapsedMs")) missing.boot.push(key);
+}
+
+// Subtract before rounding. At an exclusive deadline even a positive
+// remainder smaller than one binary64 step can justify a timing request.
+function remainingMs(end, used) {
+  if (used.compare(end) >= 0) return 0;
+  const {whole, digits} = used.parts();
+  const rest = workClock(end - whole);
+  if (digits) rest.gap([null, decimalKey("0." + digits)]);
+  const value = rest.parts();
+  return Number(value.whole + "." + value.digits) || Number.MIN_VALUE;
+}
+
+// With both checks failing, the missing first check can save at most
+// its cap minus the second duration. A shared deadline may be tighter.
+function missingFirstSavingMs(evidence, first, second, slotElapsedMs, budget) {
+  const secondTime = workClock();
+  secondTime.chargeCheck(evidence, second);
+  const cap = remainingMs(maxDurationMs, secondTime);
+  if (slotElapsedMs === undefined) return cap;
+  // Replace the missing first check's floor with the time needed to tie.
+  const tie = budget?.tieClock() ?? workClock();
+  if (!budget) tie.charge(evidence);
+  tie.chargeCheck(evidence, first, -1);
+  tie.chargeCheck(evidence, second);
+  return Math.min(cap, remainingMs(budget?.duration ?? slotElapsedMs + 1, tie));
 }
 
 // Sum only increases in reporting delay if each recorded order is reversed
@@ -1587,14 +1613,16 @@ function replayReceipts(receipts, previousSlot = -1,
           widestRegressionInterval = {id: receipt.id, widthMs};
       }
       const secondLower = e[first].ok ? 0 : nextLower;
-      if (!e[second].ok && firstUpper > secondLower) {
+      const upperSaving = outcome === "bothFailed" && e[first].elapsedMs === undefined
+        ? missingFirstSavingMs(e, first, second, slotElapsedMs, limit?.budget)
+        : firstUpper - secondLower;
+      if (!e[second].ok && upperSaving > 0) {
         // If the first check passed, the failing second check reports earlier by
         // the full first duration. For joint failures subtract the largest
         // possible second duration to obtain the smallest possible saving.
         const secondUpper = e[first].ok ? 0 : nextUpper;
         const lower = Math.max(0, firstLower - secondUpper);
-        const upper = firstUpper - secondLower;
-        const widthMs = upper - lower;
+        const widthMs = upperSaving - lower;
         // Input is chronological. Keep the earliest receipt on an equal width.
         if (widthMs > (widestSavingsInterval?.widthMs ?? 0))
           widestSavingsInterval = {id: receipt.id, widthMs};
@@ -1607,7 +1635,7 @@ function replayReceipts(receipts, previousSlot = -1,
             [Math.min(firstLower, secondUpper), -secondLower], [], -1);
         } else incompleteLowerSavings.push(lower);
         timingPriorityIds.push(receipt.id);
-        bounds.add(limit?.budget, incompleteUpperSavings, [upper], [Math.max(0, firstLower - secondLower)]);
+        bounds.add(limit?.budget, incompleteUpperSavings, [upperSaving], [Math.max(0, firstLower - secondLower)]);
       }
       continue;
     }
