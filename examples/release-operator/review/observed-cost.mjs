@@ -443,17 +443,33 @@ function workClock(whole = 0, fraction = []) {
 // its duration only if the other check fails. Review time cancels. Keep
 // the two signs separately so even a negative residual rounds only once.
 export function trainingDifference(receipts) {
+  return orderDifferenceTotals(receipts)();
+}
+
+// Sum once. For each omission subtract its contribution from a copy
+// before rounding, including when a missing check is at its timing floor.
+function orderDifferenceTotals(receipts) {
   const forward = workClock(), reverse = workClock();
-  for (const {evidence: e} of receipts) {
+  function apply(e, a, b, sign) {
     if (!e.boot.ok) {
-      forward.chargeCheck(e, "archive");
-      reverse.chargeCheck(e, "archive", -1);
+      a.chargeCheck(e, "archive", sign);
+      b.chargeCheck(e, "archive", -sign);
     }
     if (!e.archive.ok) {
-      forward.chargeCheck(e, "boot", -1);
-      reverse.chargeCheck(e, "boot");
+      a.chargeCheck(e, "boot", -sign);
+      b.chargeCheck(e, "boot", sign);
     }
   }
+  for (const row of receipts) apply(row.evidence, forward, reverse, 1);
+  return omitted => {
+    if (!omitted) return readDifference(forward, reverse);
+    const a = forward.copy(), b = reverse.copy();
+    apply(omitted.evidence, a, b, -1);
+    return readDifference(a, b);
+  };
+}
+
+function readDifference(forward, reverse) {
   const sign = forward.compare(0);
   const {whole, digits} = forward.parts();
   return {
@@ -762,7 +778,27 @@ function recordMissingOrderTimings(missing, key, evidence) {
 
 // Boot first minus archive first. A duration cancels unless the other
 // check fails. Pool both recorded orders before charging shared slack.
-function fixedOrderInterval(rows, omitted) {
+function fixedOrderIntervals(rows) {
+  const difference = orderDifferenceTotals(rows);
+  const unknownArchive = new Set(rows.filter(row => row.bootFailed && row.evidence.archive.elapsedMs === undefined));
+  const unknownBoot = new Set(rows.filter(row => row.archiveFailed && row.evidence.boot.elapsedMs === undefined));
+  return omitted => {
+    // The report uses the opposite sign from training. A missing archive
+    // can only lower this difference, a missing boot can only raise it.
+    const delta = difference(omitted);
+    const atFloors = delta.sign === 0 ? 0 : -delta.milliseconds();
+    const varyLower = unknownArchive.size > Number(unknownArchive.has(omitted));
+    const varyUpper = unknownBoot.size > Number(unknownBoot.has(omitted));
+    const bounds = varyLower || varyUpper ? sharedOrderInterval(rows, omitted) : null;
+    const lower = varyLower ? Math.min(bounds.lower, atFloors) : atFloors;
+    const upper = varyUpper ? Math.max(bounds.upper, atFloors) : atFloors;
+    const sign = (varyLower ? lower : -delta.sign) > 0 ? 1 :
+      (varyUpper ? upper : -delta.sign) < 0 ? -1 : 0;
+    return {lower, upper, sign};
+  };
+}
+
+function sharedOrderInterval(rows, omitted) {
   const lower = [], upper = [];
   const bounds = sharedTimeBounds();
   for (const row of rows) {
@@ -825,18 +861,17 @@ function fixedOrderCrossover(rows, missing) {
 // measured durations and timing floors still constrain the shared budget.
 // Null means there was no strict preference. An empty list means it held
 // after every omission. A tie counts as losing a strict preference.
-function fixedOrderLeaveOneOut(rows, count, full) {
+function fixedOrderLeaveOneOut(rows, count, full, interval) {
   if (count < 2) return null;
-  const lost = full.lower > 0 || full.upper < 0 ? [] : null;
+  const lost = full.sign ? [] : null;
   // Omitting any double pass leaves the original interval unchanged.
   let minimumLowerMs = rows.length < count ? full.lower : Infinity;
   let maximumUpperMs = rows.length < count ? full.upper : -Infinity;
   for (const row of rows) {
-    const {lower, upper} = fixedOrderInterval(rows, row);
+    const {lower, upper, sign} = interval(row);
     minimumLowerMs = Math.min(minimumLowerMs, lower);
     maximumUpperMs = Math.max(maximumUpperMs, upper);
-    if ((full.lower > 0 && lower <= 0) || (full.upper < 0 && upper >= 0))
-      lost.push(row.id);
+    if (lost && sign !== full.sign) lost.push(row.id);
   }
   return {remainingCases: count - 1, minimumLowerMs, maximumUpperMs, lostStrictPreferenceByOmitting: lost};
 }
@@ -1581,9 +1616,11 @@ function replayReceipts(receipts, previousSlot = -1,
   } : null;
   // Completing the last pair narrows the interval to a point. Keep the
   // same omission analysis and avoid subtracting rounded order totals.
-  const fixedDurationBootFirstMinusArchiveFirstMs = fixedOrderInterval(fixedOrderFailures);
+  const interval = fixedOrderIntervals(fixedOrderFailures);
+  const full = interval();
+  const fixedDurationBootFirstMinusArchiveFirstMs = {lower: full.lower, upper: full.upper};
   const fixedDurationOrderLeaveOneOut = fixedOrderLeaveOneOut(
-    fixedOrderFailures, receipts.length, fixedDurationBootFirstMinusArchiveFirstMs
+    fixedOrderFailures, receipts.length, full, interval
   );
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
