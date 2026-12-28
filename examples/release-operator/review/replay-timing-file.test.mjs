@@ -1437,3 +1437,55 @@ test("guest startup on a returned timing row must match its audit, even across p
     assert.throws(() => replayTimingHistory([[bytes, legacy], [bytes, invalid]]), mismatch(invalid));
   }
 });
+
+test("timing recovery needs both recorded orders within the same outcome", t => {
+  const rows = ["archive", "archive", "boot", "archive", "boot", "archive"].map((first, i) => ({
+    id: "audit-" + (i + 1), mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: first === "archive" ? ["archive", "boot"] : ["boot", "archive"],
+      archive: {ok: i !== 5}, boot: {ok: i !== 4, ...(i < 4 ? {bootMs: 10} : {})}}
+  }));
+  const bytes = JSON.stringify({schema: 1, receipts: rows});
+  const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+  const timing = entries => JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows: entries});
+  const partial = timing([
+    {id: "audit-4", archiveElapsedMs: 0}, {id: "audit-2", bootElapsedMs: 12},
+    {id: "audit-3", archiveElapsedMs: 4}
+  ]);
+  const absent = first => ({missingFirstChecks: [first], minimumAdditionalTimings: null, timingRequestIds: []});
+  const expected = {
+    bothPassed: {missingFirstChecks: [], minimumAdditionalTimings: 2, timingRequestIds: ["audit-2", "audit-3"]},
+    bootFailedOnly: absent("archive"), archiveFailedOnly: absent("boot")
+  };
+  // Do not pair different failure outcomes. Among equally cheap receipts
+  // prefer the earlier audit, independent of timing file row order.
+  assert.throws(() => replayTimingHistory([[bytes, partial], [bytes, partial]]), error => {
+    assert.deepEqual(error.orderComparisonRecovery, expected);
+    const chosen = error.orderComparisonRecovery.bothPassed.timingRequestIds;
+    assert.deepEqual(error.missingTimingRequests.filter(row => chosen.includes(row.id)), [
+      {id: "audit-2", checkpointSha256, receiptIndex: 1, fields: ["archiveElapsedMs"]},
+      {id: "audit-3", checkpointSha256, receiptIndex: 2, fields: ["bootElapsedMs"]}
+    ]);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+  const recovered = timing([{id: "audit-2", archiveElapsedMs: 7}, {id: "audit-3", bootElapsedMs: 15}]);
+  assert.throws(() => replayTimingHistory([[bytes, recovered], [bytes, partial]]), error => {
+    assert.deepEqual(error.orderComparisonRecovery.bothPassed,
+      {missingFirstChecks: [], minimumAdditionalTimings: 0, timingRequestIds: []});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
+
+  const dir = mkdtempSync(join(tmpdir(), "order-coverage-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  writeFileSync(join(dir, "audit.json"), bytes);
+  writeFileSync(join(dir, "timing.json"), partial);
+  for (const [command, args] of [["observed-cost.mjs", []], ["replay-timing-file.mjs", ["timing.json"]]]) {
+    const cli = fileURLToPath(new URL(command, import.meta.url));
+    const run = spawnSync(process.execPath, [cli, "--score-window", "4", "6", "audit.json", ...args],
+      {cwd: dir, encoding: "utf8"});
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, "");
+    assert.deepEqual(JSON.parse(run.stderr).orderComparisonRecovery, {...expected, bothPassed: absent("boot")});
+  }
+});
