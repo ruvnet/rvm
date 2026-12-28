@@ -1147,6 +1147,47 @@ class ReversalTests(unittest.TestCase):
                     self.assertEqual(recovered["failed_slots"], [117] if g <= 102 else [])
                     self.assertEqual(recovered["failure_replay_window"], [entry] if g <= 102 else [])
 
+    def test_empty_timing_request_identifies_recoverable_warmup_failure(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [probe_row(i * 3) for i in range(1, 104)]
+        failure = rows[38]["evidence"]
+        failure.update(passed=False, archive={"ok": False, "error": "Archive verification failed"})
+        del failure["boot"]["elapsedMs"]
+
+        def snapshot(g):
+            return json.dumps(dict(schema=1, generation=g, lastSlot=3 * g,
+                                   receipts=rows[max(0, g - 64):g])).encode()
+
+        def request(g, earlier=None, **options):
+            return replay_timing_files(snapshot(g), [], recover_warmup=earlier is not None,
+                earlier_checkpoints=[] if earlier is None else [snapshot(earlier)], **options)
+
+        # Generation 39 needs generation 7. At 71 it is still retained,
+        # but no longer scored. A one-row overlap is enough to join history.
+        for g in (71, 85, 102):
+            expected = [dict(slot=117, generation=39, earliest_checkpoint_generation=g - 63,
+                             latest_checkpoint_generation=70)]
+            for scope in (dict(request_failures=True), dict(request_pairs=True),
+                          dict(request_deltas=True), dict(comparison_scope="within_grid")):
+                result = request(g, **scope)
+                self.assertEqual(result["failed_slots"], [])
+                self.assertEqual(result["timing_request"]["rows"], [])
+                self.assertEqual(result["warmup_failures"], expected)
+            for earlier in (g - 63, 59, 70):
+                restored = request(g, earlier, request_failures=True)
+                self.assertNotIn("warmup_failures", restored)
+                self.assertEqual(restored["failed_slots"], [117])
+                only, = restored["timing_request"]["rows"]
+                self.assertEqual(only["receiptIndex"], 102 - g)
+                self.assertEqual(only["fields"], ["archiveElapsedMs", "bootElapsedMs"])
+            if g > 71:
+                partial = request(g, 71, request_failures=True)
+                self.assertEqual(partial["warmup_failures"], expected)
+        self.assertNotIn("warmup_failures", request(70, request_failures=True))
+        self.assertNotIn("warmup_failures", request(103, request_failures=True))
+
     def test_first_failure_needs_no_warmup_and_does_not_infer_durations(self):
         from reversal_lag import replay_grid_orders
         rows = [probe_row(i) for i in range(1, 65)]
