@@ -776,6 +776,38 @@ function recordMissingOrderTimings(missing, key, evidence) {
   if (!evidence.archive.ok && !Object.hasOwn(evidence.boot, "elapsedMs")) missing.boot.push(key);
 }
 
+// Sum only increases in reporting delay if each recorded order is reversed
+// at fixed durations. Improvements elsewhere cannot offset these penalties.
+function swapPenalties(receipts, ledgerLimits) {
+  const missing = {archive: [], boot: []};
+  const clock = workClock();
+  let v1ExtraMs = 0;
+  for (const row of receipts) {
+    const {id, evidence: e} = row;
+    const [first, second] = e.order;
+    if (e[first].ok) continue;
+    v1ExtraMs += Math.max(0, v1ReportingDelayMs(e, second) - v1ReportingDelayMs(e, first));
+    // Reuse the window analysis, including shared deadlines. A penalty
+    // is possible exactly when going back to the recorded order can help.
+    if (!swapBenefit(row, Number(id.slice(6)), second, first, ledgerLimits.get(id)).possible) continue;
+    if (e[second].elapsedMs === undefined || (!e[second].ok && e[first].elapsedMs === undefined)) {
+      recordMissingOrderTimings(missing, id, e);
+      // Reserve only a known startup floor for an untimed passing boot.
+      // Unresolved joint failures contribute zero to this conservative floor.
+      if (e[second].ok) clock.chargeCheck(e, second);
+      continue;
+    }
+    // A passing second check adds its whole duration. With two failures
+    // only the difference matters. Accumulate before rounding to ms.
+    clock.chargeCheck(e, second);
+    if (!e[second].ok) clock.chargeCheck(e, first, -1);
+  }
+  const {whole, digits} = clock.parts();
+  const lowerMs = Number(whole + "." + digits);
+  const extraMs = missing.archive.length || missing.boot.length ? null : lowerMs;
+  return {missing, penalty: {lowerMs, extraMs, v1ExtraMs}};
+}
+
 // Boot first minus archive first. A duration cancels unless the other
 // check fails. Pool both recorded orders before charging shared slack.
 function fixedOrderIntervals(rows) {
@@ -1622,6 +1654,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const fixedDurationOrderLeaveOneOut = fixedOrderLeaveOneOut(
     fixedOrderFailures, receipts.length, full, interval
   );
+  const {missing: missingRegressionTimingIds, penalty: fixedDurationSwapPenalty} = swapPenalties(receipts, ledgerLimits);
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
@@ -1732,6 +1765,8 @@ function replayReceipts(receipts, previousSlot = -1,
     error.widestReportingDelayInterval = widestReportingDelayInterval;
     error.widestSavingsInterval = widestSavingsInterval;
     error.widestRegressionInterval = widestRegressionInterval;
+    error.missingRegressionTimingIds = missingRegressionTimingIds;
+    error.fixedDurationSwapPenalty = fixedDurationSwapPenalty;
     error.retainedReportingDelayLowerMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingLowerTerms]);
     error.retainedReportingDelayUpperMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingUpperTerms]);
     error.incompleteFixedDurationSavingsUpperMs = sumPairedDeltas(incompleteUpperSavings);
@@ -1766,7 +1801,7 @@ function replayReceipts(receipts, previousSlot = -1,
     reportingDelayP95: {rank, observedMs: lowerMs, v1ModeledMs},
     v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,
     failureReportingDelayP95, v1FailureDelayAbsoluteErrorP95, elapsedAfterFirstFailure,
-    fixedDurationBootFirstMinusArchiveFirstMs, fixedDurationOrderLeaveOneOut,
+    fixedDurationBootFirstMinusArchiveFirstMs, fixedDurationOrderLeaveOneOut, fixedDurationSwapPenalty,
     observedDelayMs, v1ModeledDelayMs, totalDiagnosticElapsed,
     ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
@@ -2220,6 +2255,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         failureDelayTimingRequests: missingTimingRequests(error.missingFailureDelayTimingIds, timingSources),
         orderDifferenceTimingRequests: missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources),
         savingsTimingRequests: missingTimingRequests(error.missingSavingsTimingIds, timingSources),
+        regressionTimingRequests: missingTimingRequests(error.missingRegressionTimingIds, timingSources),
+        fixedDurationSwapPenalty: error.fixedDurationSwapPenalty,
         p95RecoveryRequests: missingTimingRequests(error.p95RecoveryTimingIds, timingSources),
         outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
