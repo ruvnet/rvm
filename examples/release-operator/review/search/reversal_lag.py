@@ -399,7 +399,10 @@ def timing_windows(checkpoint, earlier):
         generation = state["generation"]
         if not start < generation < current:
             raise ValueError("Expected an overlapping earlier generation")
-        rows, *_ = validate_grid_history(state)
+        # Earlier receipts constrain decisions and elapsed time even when
+        # unscored. Require the same explicit zero amount as the target.
+        # Duration completeness is checked separately for scored rows.
+        rows, *_ = validate_grid_history(state, paired_costs=True)
         first = generation - len(rows)
         for position, row in enumerate(rows, first):
             if not same_receipt(known.setdefault(position, row), row):
@@ -422,6 +425,8 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
     Earlier files require their original checkpoint and unchanged overlap.
+    Every source receipt must record zero actualMoneyMovedCents, including
+    untimed history used only to reconstruct an earlier decision.
     Only receipts retained by the target can contribute timing claims.
     Opt in to recover_warmup to use earlier outcomes as policy context.
     All newly scored receipts must have complete pairs and a recorded order.
