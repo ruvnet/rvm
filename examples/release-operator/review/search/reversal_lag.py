@@ -464,7 +464,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     baseline. An unresolved comparison reports None. Runs describe
     outcomes, not independent incidents or proven shared causes.
     bounded_best_baselines lists all proven winners per metric or None
-    when the winning set is uncertain. baseline_run_omissions repeats
+    when the winning set is uncertain. An unknown order on a single
+    failure can still prove a winner if even its worst placement beats
+    the alternatives at their best. baseline_run_omissions repeats
     the comparison excluding one contiguous run of failed audits from
     scores at a time, retaining history and timing constraints. Neither
     supplies elapsed totals.
@@ -1965,26 +1967,43 @@ def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds
     """
     # Restrict both uncertainty and cost differences to the scored slots.
     # Orders still come from the complete original observation history.
-    if not compared or any(compared.intersection(row["unresolved_failed_slots"])
-                           for row in orders.values()):
+    if not compared:
         return None
-    first = {name: compared.intersection(row["archive_first_failed_slots"])
-             for name, row in orders.items()}
-    remaining = {metric: set(first) for metric in ("fixed_duration", "v1")}
-    for left, right in combinations(first, 2):
-        changed = first[left] ^ first[right]
-        reference = recorded_delay_floor(compared, first[right], outcomes, durations, startup_bounds)
-        _, _, _, _, direction = _duration_bounds_and_gap(
-            changed, first[left], outcomes, durations, startup_bounds, timeline, reference)
+    best, worst = {}, {}
+    for name, row in orders.items():
+        first = compared.intersection(row["archive_first_failed_slots"])
+        unknown = compared.intersection(row["unresolved_failed_slots"])
+        # On exclusive failures, testing the failing check first minimizes
+        # delay for every nonnegative duration. Independent extremes may
+        # be infeasible together, so use them only to certify a ranking.
+        # Joint failures need the relative durations to choose an extreme.
+        if any(not any(outcomes[slot]) for slot in unknown):
+            return None
+        best[name] = first | {slot for slot in unknown if not outcomes[slot][0]}
+        worst[name] = first | {slot for slot in unknown if not outcomes[slot][1]}
+
+    def compare(left, right):
+        reference = recorded_delay_floor(compared, right, outcomes, durations, startup_bounds)
+        return _duration_bounds_and_gap(
+            left ^ right, left, outcomes, durations, startup_bounds, timeline, reference)[-1]
+
+    remaining = {metric: set(orders) for metric in ("fixed_duration", "v1")}
+    for left, right in combinations(orders, 2):
+        upper = compare(worst[left], best[right])
+        lower = (upper if best[left] == worst[left] and best[right] == worst[right]
+                 else compare(best[left], worst[right]))
         for metric, winners in remaining.items():
-            # An unresolved sign could change the winning set, even if
-            # one side can only tie. Neither side proves its rank here.
-            if direction[metric] in ("slower", "unresolved"):
+            # A possible tie changes the winning set. Only a tie at both
+            # extremes establishes that the pair always ties.
+            if lower[metric] == upper[metric] == "tie":
+                continue
+            if upper[metric] != "faster":
                 winners.discard(left)
-            if direction[metric] in ("faster", "unresolved"):
+            if lower[metric] != "slower":
                 winners.discard(right)
-    return {metric: [name for name in first if name in winners] or None
-            for metric, winners in remaining.items()}
+    result = {metric: [name for name in orders if name in winners] or None
+              for metric, winners in remaining.items()}
+    return result if any(result.values()) else None
 
 
 def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
