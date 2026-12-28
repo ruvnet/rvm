@@ -123,6 +123,9 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
     const bindings = [
       ["checkpointSha256", source.checkpointSha256],
       ["receiptIndex", receiptIndex],
+      // Attempts in the same slot share an ID. A supplied completion time
+      // must identify the attempt that produced the committed receipt.
+      ["verifiedAt", receipt.verifiedAt],
       ["bootMs", receipt.evidence?.boot?.bootMs]
     ];
     for (const [field, expected] of bindings) {
