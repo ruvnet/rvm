@@ -3906,6 +3906,59 @@ test("completing the final pair preserves a fixed order preference driven by one
   }
 });
 
+test("decimal cancellation cannot create a strict fixed order preference or hide a pivotal audit", () => {
+  const rows = [0.1, 0.2, -0.3, 1].map((value, index) => {
+    const row = receipt(index % 2 ? "boot" : "archive", value < 0, value > 0);
+    row.id = "audit-" + (index + 1);
+    row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = Math.abs(value);
+    return row;
+  });
+  const read = () => parseReplaySource(JSON.stringify({schema: 1, receipts: rows}));
+  const full = read();
+  for (const score of [replay(full), replayHistory([full, full]), orderHeadroomHistory([full])]) {
+    assert.deepEqual(score.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 1, upper: 1});
+    assert.deepEqual(score.fixedDurationOrderLeaveOneOut, {
+      remainingCases: 3, minimumLowerMs: 0, maximumUpperMs: 1.3,
+      lostStrictPreferenceByOmitting: ["audit-4"]
+    });
+  }
+  // The last boot is unknown. Its zero floor allows an exact tie.
+  delete rows[3].evidence.boot.elapsedMs;
+  assert.throws(() => replay(read()), error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 0, upper: 86400000});
+    assert.deepEqual(error.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, null);
+    return true;
+  });
+  rows.pop();
+  const tie = replay(read());
+  assert.deepEqual(tie.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 0, upper: 0});
+  assert.equal(tie.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, null);
+  // This duration cancels. Withhold the complete score but preserve the tie.
+  delete rows[0].evidence.archive.elapsedMs;
+  assert.throws(() => replay(read()), error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 0, upper: 0});
+    return true;
+  });
+});
+
+test("a source decimal advantage survives omitting a pass even when both times round to 10", () => {
+  for (const check of ["archive", "boot"]) {
+    const both = receipt("archive", false, false);
+    both.evidence.boot.elapsedMs = both.evidence.archive.elapsedMs = 10;
+    const pass = {...receipt("boot", true, true), id: "audit-2"};
+    const raw = JSON.stringify({schema: 1, receipts: [both, pass]});
+    const key = '"' + check + '":{"ok":false,"elapsedMs":';
+    const snapshot = parseReplaySource(raw.replace(key + "10", key + "9.9999999999999999"));
+    const margin = check === "archive" ? 1e-16 : -1e-16;
+    const score = replayWindow([snapshot], 1, 2);
+    assert.deepEqual(score.fixedDurationBootFirstMinusArchiveFirstMs, {lower: margin, upper: margin});
+    assert.deepEqual(score.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, [both.id]);
+    assert.equal(score.v1ModeledDelayMs, 53);
+  }
+});
+
 test("a rounded tie in total delays does not erase a small fixed order advantage", () => {
   const pass = receipt("archive", true, true);
   pass.evidence.archive.elapsedMs = 2 ** 24;
