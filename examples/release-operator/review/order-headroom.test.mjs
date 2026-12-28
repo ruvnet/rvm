@@ -1583,3 +1583,42 @@ test("single and joint omissions rank exact margins and refreeze on remaining ev
     }
   }
 });
+
+test("holdout streaks and omissions preserve losses hidden by rounded check times", () => {
+  const training = [jointSample(1, "1", "2")]; // Measured archive first, v1 boot first.
+  const later = [
+    jointSample(2, "10.0000000000000001", "10"),
+    jointSample(3, "10.0000000000000002", "10"),
+    jointSample(4, "10", "10"),
+    jointSample(6, "10", "10.0000000000000004"),
+    jointSample(7, "10", "10.0000000000000001")
+  ];
+  for (const snapshot of later) snapshot.receipts[0].evidence.order = ["boot", "archive"];
+  for (const run of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    const report = run(training, later, freezeFixedOrder(training));
+    const comparison = report.v1TrainingComparator;
+    assert.deepEqual(comparison.measuredOrderCases, {faster: 2, slower: 2, tied: 1});
+    assert.deepEqual(comparison.worstJointLossStreak,
+      {first: "audit-2", last: "audit-3", cases: 2, extraMs: 3e-16});
+    assert.equal(comparison.savedByMeasuredOrderMs, 2e-16);
+    assert.equal(comparison.worstJointRunOmission.first, "audit-6");
+    assert.equal(comparison.worstJointRunOmission.remainingSavedMs, -3e-16);
+    assert.deepEqual(report.worstLeaveOneOut, {omittedReceipt: "audit-6", remainingSavedMs: -2e-16});
+    assert.deepEqual(report.regressions,
+      {cases: 2, totalExtraMs: 3e-16, worstExtraMs: 2e-16, worstReceipt: "audit-3"});
+    assert.deepEqual(report.bothFailed.regressedReceiptIds, ["audit-2", "audit-3"]);
+    assert.deepEqual(report.oppositeTimingPredictions, ["audit-6", "audit-7"]);
+    assert.equal(report.bothFailed.netExtraMs, -2e-16);
+    assert.equal(report.v1ModeledDelayMs, 25);
+  }
+});
+
+test("pooled holdout savings cancel exactly across decimal measurements", () => {
+  const training = [jointSample(1, "2", "1")];
+  const later = [jointSample(2, "0.1", "0.3"), jointSample(3, "0.2", "0")];
+  const report = fixedOrderHoldout(training, later);
+  assert.equal(report.breakEvenDeltaMsPerReorderedCase, 0);
+  assert.equal(report.bothFailed.netExtraMs, 0);
+  assert.equal(report.v1TrainingComparator.savedByMeasuredOrderMs, 0);
+  assert.equal(report.worstLeaveOneOut.remainingSavedMs, -0.2);
+});
