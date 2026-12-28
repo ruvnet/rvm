@@ -1048,8 +1048,17 @@ test("a returned duration must agree with any source coordinates copied from its
     return requests.length === 2;
   });
   const rows = requests.map((request, i) => ({...request, archiveElapsedMs: 10 + i, bootElapsedMs: 4})).reverse();
-  const legacy = timing(rows);
-  rows[0].verifiedAt = verifiedAt;
+  // A copied request should identify the committed attempt without
+  // asking the timing provider to reconstruct its timestamp from the ID.
+  assert.equal(rows[0].verifiedAt, verifiedAt);
+  assert.equal(Object.hasOwn(rows[1], "verifiedAt"), false);
+  const legacy = timing(rows.map(({verifiedAt, ...row}) => row));
+  const partial = timing([{...requests[1], archiveElapsedMs: 11}]);
+  assert.throws(() => replayTimingHistory([[bytes, partial], [bytes, partial]]), error => {
+    assert.deepEqual(error.missingTimingRequests[1], {...requests[1], fields: ["bootElapsedMs"]});
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  });
   const valid = timing(rows);
   const score = replayTimingFile(bytes, valid);
   assert.equal(replayTimingFile(bytes, legacy).observedDelayMs, score.observedDelayMs);
@@ -1058,6 +1067,10 @@ test("a returned duration must agree with any source coordinates copied from its
   const dir = mkdtempSync(join(tmpdir(), "timing-source-"));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   writeFileSync(join(dir, "checkpoint.json"), bytes);
+  const raw = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  const pending = spawnSync(process.execPath, [raw, "checkpoint.json"], {cwd: dir, encoding: "utf8"});
+  assert.equal(pending.status, 1);
+  assert.deepEqual(JSON.parse(pending.stderr).missingTimingRequests, requests);
   const cli = fileURLToPath(new URL("./replay-timing-file.mjs", import.meta.url));
   const stale = hash(bytes + "\n");
   for (const [field, literal, rowIndex] of [
