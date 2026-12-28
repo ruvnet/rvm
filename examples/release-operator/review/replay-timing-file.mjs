@@ -407,6 +407,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedReportingDelayP95: error.retainedReportingDelayP95,
         p95UpperRecovery: error.p95UpperRecovery,
         p95UpperRecoveryByBudget: error.p95UpperRecoveryByBudget,
+        p95UpperRecoveryByTimingBudget: error.p95UpperRecoveryByTimingBudget,
         retainedReportingDelayLowerMs: error.retainedReportingDelayLowerMs,
         retainedReportingDelayUpperMs: error.retainedReportingDelayUpperMs,
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
