@@ -4119,6 +4119,78 @@ test("one missing order duration has a crossover even with unrelated timings mis
   }
 });
 
+test("a fixed order tie must fit the exclusive deadline before source rounding", () => {
+  for (const check of ["archive", "boot"]) {
+    const row = receipt("archive", false, false);
+    delete row.evidence[check].elapsedMs;
+    row.evidence[check === "archive" ? "boot" : "archive"].elapsedMs = 10;
+    row.verifiedAt = new Date(21600000 + 19).toISOString();
+    const raw = JSON.stringify({schema: 1, receipts: [row]});
+    for (const [token, fits] of [["9.9999999999999999", true], ["1e1", false], ["10.0000000000000001", false]]) {
+      const snapshot = parseReplaySource(raw.replace('"elapsedMs":10', '"elapsedMs":' + token));
+      assert.throws(() => replay(snapshot), error => {
+        assert.equal(error.fixedOrderCrossover.tiePossible, fits, check + " " + token);
+        assert.equal(error.observedDelayMs, undefined);
+        return true;
+      });
+    }
+  }
+});
+
+test("crossover includes exact zero and the duration cap but rejects rounded overshoots", () => {
+  const target = receipt("archive", false, true);
+  delete target.evidence.boot.elapsedMs;
+  const a = {...receipt("archive", true, false), id: "audit-2"};
+  const b = {...receipt("archive", false, true), id: "audit-3"};
+  const c = {...receipt("archive", false, true), id: "audit-4"};
+  a.evidence.archive.elapsedMs = 0.3;
+  b.evidence.boot.elapsedMs = 0.2;
+  c.evidence.boot.elapsedMs = 0.1;
+  const snapshot = {schema: 1, receipts: [target, a, b, c]};
+  function check(raw, tieMs, fits) {
+    assert.throws(() => replayHistory([parseReplaySource(raw)]), error => {
+      assert.equal(error.fixedOrderCrossover.tieMs, tieMs);
+      assert.equal(error.fixedOrderCrossover.tiePossible, fits);
+      return true;
+    });
+  }
+  check(JSON.stringify(snapshot), 0, true);
+  check(JSON.stringify(snapshot).replace("0.3", "0.29999999999999999"), -1e-17, false);
+  a.evidence.archive.elapsedMs = 86400000;
+  b.evidence.boot.elapsedMs = 0.1;
+  c.evidence.boot.ok = false;
+  c.evidence.archive.elapsedMs = 0.2;
+  check(JSON.stringify(snapshot), 86400000, true);
+  check(JSON.stringify(snapshot).replace("0.2", "0.20000000000000001"), 86400000, false);
+});
+
+test("pooled crossover counts exact work outside the window and respects the guest floor", () => {
+  const anchor = receipt("archive", true, true);
+  const target = {...receipt("archive", false, true), id: "audit-2"};
+  const offset = {...receipt("archive", true, false), id: "audit-3"};
+  const last = {...receipt("boot", true, true), id: "audit-4"};
+  anchor.verifiedAt = new Date(4 * 21600000).toISOString();
+  target.evidence.archive.elapsedMs = 2;
+  target.evidence.boot = {ok: true, bootMs: 8};
+  offset.evidence.archive.elapsedMs = 8.5;
+  offset.evidence.boot.elapsedMs = 1;
+  last.evidence.archive.elapsedMs = 3;
+  last.evidence.boot.elapsedMs = 4;
+  last.verifiedAt = new Date(4 * 21600000 + 26).toISOString();
+  const raw = JSON.stringify({schema: 1, generation: 4, lastSlot: 4, receipts: [anchor, target, offset, last]});
+  // A tie at 8.5 ms exactly fills the exclusive 27 ms interval.
+  const shorter = raw.replace('"elapsedMs":4}', '"elapsedMs":3.9999999999999999}');
+  const atFloor = shorter.replace('"bootMs":8', '"bootMs":9');
+  for (const [input, fits] of [[raw, false], [shorter, true], [atFloor, true],
+      [atFloor.replace("8.5", "8.4999999999999999"), false]]) {
+    assert.throws(() => replayWindow([parseReplaySource(input)], 2, 3), error => {
+      assert.equal(error.message, "Full paired check durations required");
+      assert.equal(error.fixedOrderCrossover.tiePossible, fits);
+      return true;
+    });
+  }
+});
+
 test("a pooled crossover respects guest startup and work outside the scoring window", () => {
   const rows = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
   const [anchor, archiveFailure, bootFailure, last] = rows;
