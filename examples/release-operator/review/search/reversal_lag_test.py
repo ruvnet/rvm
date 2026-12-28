@@ -2294,6 +2294,41 @@ class ReversalTests(unittest.TestCase):
             self.assertIn(b"Nonfinite JSON number", result.stderr)
             self.assertEqual(result.stdout, b"")
 
+    def test_returned_timings_match_the_recorded_attempt_before_scoring(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        row = probe_row(1)
+        row["verifiedAt"] = "1970-01-01T06:00:01.000Z"
+        for check in ("archive", "boot"):
+            del row["evidence"][check]["elapsedMs"]
+        raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+
+        def timing(**fields):
+            return json.dumps(dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
+                                   rows=[dict(id="audit-1", **fields)])).encode()
+
+        pair = dict(archiveElapsedMs=7, bootElapsedMs=11)
+        claim = dict(verifiedAt=row["verifiedAt"], order=["archive", "boot"], bootMs=1)
+        legacy = replay_timing_files(raw, [timing(**pair)])
+        partial = timing(archiveElapsedMs=7, **claim)
+        joined = replay_timing_files(raw, [partial, timing(bootElapsedMs=11, **claim)])
+        self.assertEqual(joined["paired_costs"], legacy["paired_costs"])
+        self.assertEqual(joined["paired_costs"]["recorded"], {"elapsed_ms": 18, "v1_ms": 29})
+
+        # A matching ID and digest do not resolve a contradictory attempt.
+        # Check even a redundant file arriving after a complete pair.
+        for change in (dict(verifiedAt="1970-01-01T06:00:01.001Z"), dict(verifiedAt=None),
+                       dict(order=["boot", "archive"]), dict(bootMs=2), dict(bootMs=True)):
+            bad = {**claim, **change}
+            with self.subTest(change=change):
+                for inputs in ([timing(**pair, **bad)], [partial, timing(bootElapsedMs=11, **bad)],
+                               [timing(**pair), timing(archiveElapsedMs=7, **bad)]):
+                    with self.assertRaisesRegex(ValueError, "Source mismatch in timing row 0"):
+                        replay_timing_files(raw, inputs)
+
     def test_timing_file_rejects_ambiguous_or_incomplete_pairs(self):
         import hashlib
         import json
