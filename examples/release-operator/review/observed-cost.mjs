@@ -2266,14 +2266,19 @@ export function indexTimingSources(sources, checkpointSha256, checkpoint) {
     const id = row?.id;
     if (typeof id !== "string") continue;
     const previous = sources.get(id);
-    if (!previous || checkpointSha256 < previous.checkpointSha256)
-      sources.set(id, {checkpointSha256, receiptIndex});
+    if (!previous || checkpointSha256 < previous.checkpointSha256) {
+      const source = {checkpointSha256, receiptIndex};
+      // A slot ID can cover multiple attempts. Preserve the committed
+      // timestamp so a copied request uses the existing verifiedAt check.
+      if (Object.hasOwn(row, "verifiedAt")) source.verifiedAt = row.verifiedAt;
+      sources.set(id, source);
+    }
   }
 }
 
 // Each missing duration needs one exact checkpoint binding. Identical
 // overlapping receipts can use either source. Choose the lowest digest so
-// changing input order never changes a request. Never emit timing values.
+// changing input order never changes a request. Never emit durations.
 export function missingTimingRequests(missing, sources) {
   const requests = new Map();
   for (const check of ["archive", "boot"]) {
