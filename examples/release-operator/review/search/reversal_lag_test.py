@@ -1641,7 +1641,10 @@ class ReversalTests(unittest.TestCase):
         current = snapshot(5, 68, {37, 68})
         report = replay_timing_files(current, [], bounds_only=True)
         self.assertEqual(report["cold64"]["unresolved_failed_slots"], [74])
-        self.assertIsNone(report["bounded_best_baselines"])
+        # At slot 74 cold64 can only tie or lose to legacy4. At 136
+        # both 64-event rules add a boot, whose duration could be zero.
+        self.assertEqual(report["bounded_best_baselines"],
+                         dict(v1=["legacy4"], fixed_duration=None))
         omitted, retained = report["baseline_run_omissions"]
         self.assertEqual(omitted["winners"]["v1"], ["legacy4"])
         self.assertIsNone(omitted["winners"]["fixed_duration"])
@@ -1654,6 +1657,43 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(recovered["cold64"]["boot_first_failed_slots"], [74, 136])
         self.assertEqual(recovered["cold64"]["unresolved_failed_slots"], [])
         self.assertTrue(all(g["versus_cold64"] is not None for g in recovered["failure_order_groups"]))
+
+    def test_winner_proof_with_missing_history_matches_every_hidden_prefix(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        # Four missing observations can flip cold64 at the first archive
+        # failure. At the second, neither 64-event rule tries archive first.
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(archive=dict(ok=i not in (37, 68)), boot=dict(ok=True)))
+                for i in range(1, 69)]
+
+        def replay(start):
+            raw = json.dumps(dict(schema=1, generation=68, lastSlot=68, receipts=rows[4:])).encode()
+            if not start:
+                return replay_timing_files(raw, [], bounds_only=True)
+            old = json.dumps(dict(schema=1, generation=5, lastSlot=5, receipts=rows[:5])).encode()
+            return replay_timing_files(raw, [], earlier_checkpoints=[old],
+                                       recover_warmup=True, bounds_only=True)
+
+        rows[36]["evidence"]["boot"]["elapsedMs"] = 9
+        last = rows[-1]["evidence"]["boot"]
+        last["elapsedMs"] = 0.0001
+        report = replay(False)
+        winner = dict(fixed_duration=["legacy4"], v1=["legacy4"])
+        self.assertEqual(report["bounded_best_baselines"], winner)
+        self.assertEqual(report["cold64"]["unresolved_failed_slots"], [37])
+        self.assertIsNone(report["baseline_run_omissions"][1]["winners"])
+        # Check the proof against all 4**4 possible paired histories.
+        for prefix in product(product((False, True), repeat=2), repeat=4):
+            for row, (a, b) in zip(rows, prefix):
+                row["evidence"] = dict(archive=dict(ok=a), boot=dict(ok=b))
+            self.assertEqual(replay(True)["bounded_best_baselines"], winner)
+        last["elapsedMs"] = 0
+        self.assertIsNone(replay(False)["bounded_best_baselines"]["fixed_duration"])
+        del last["elapsedMs"]
+        last["bootMs"] = 1
+        self.assertEqual(replay(False)["bounded_best_baselines"], winner)
 
     def test_delay_direction_requires_strict_opposing_preferences(self):
         from fractions import Fraction
