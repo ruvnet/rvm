@@ -297,18 +297,35 @@ function savingTerms(evidence, selectedFirst, comparatorFirst) {
   return [selected.ok ? 0 : comparator.elapsedMs, comparator.ok ? 0 : -selected.elapsedMs];
 }
 
+// A matching order contributes zero but still occupies its slot in the
+// holdout. Keep the original rows so decimal evidence survives regrouping.
+// Both comparators use the same frozen first check throughout a report.
+function measuredSavings(rows, first) {
+  const difference = trainingDifference(rows.filter(Boolean));
+  const direction = first === "boot" ? 1 : -1;
+  return {
+    difference,
+    sign: direction * difference.sign,
+    compare: other => direction * difference.compare(other.difference),
+    milliseconds: () => direction * difference.milliseconds() || 0
+  };
+}
+
 // Omitting the largest saving minimizes what remains. On ties use the first receipt.
-function leaveOneOutSavings(receipts, savings) {
+function leaveOneOutSavings(receipts, savings, first) {
   if (savings.length < 2) return null;
   let omitted = 0;
+  let best = measuredSavings([savings[0]], first);
   for (let i = 1; i < savings.length; i++) {
-    const [gain, loss] = savings[i];
-    const [bestGain, bestLoss] = savings[omitted];
-    if (sumPairedDeltas([gain, loss, -bestGain, -bestLoss]) > 0) omitted = i;
+    const current = measuredSavings([savings[i]], first);
+    if (current.compare(best) > 0) {
+      best = current;
+      omitted = i;
+    }
   }
   return {
     omittedReceipt: receipts[omitted].id,
-    remainingSavedMs: sumPairedDeltas(savings.filter((_, i) => i !== omitted).flat())
+    remainingSavedMs: measuredSavings(savings.filter((_, i) => i !== omitted), first).milliseconds()
   };
 }
 
@@ -333,32 +350,33 @@ function* jointRuns(receipts, include = () => true) {
   }
 }
 
-function largestJointRun(receipts, savings, lossesOnly) {
+function largestJointRun(receipts, savings, first, lossesOnly) {
   let largest;
-  for (const {start, end} of jointRuns(receipts, i => !lossesOnly || sumPairedDeltas(savings[i]) < 0)) {
-    const terms = savings.slice(start, end).flat();
-    const difference = largest ? sumPairedDeltas([...terms, ...largest.terms.map(ms => -ms)]) : 0;
+  const include = i => !lossesOnly || measuredSavings([savings[i]], first).sign < 0;
+  for (const {start, end} of jointRuns(receipts, include)) {
+    const margin = measuredSavings(savings.slice(start, end), first);
+    const difference = largest ? margin.compare(largest.margin) : 0;
     if (!largest || (lossesOnly ? difference < 0 : difference > 0))
-      largest = {start, end, terms};
+      largest = {start, end, margin};
   }
   return largest;
 }
 
-function worstJointLossStreak(receipts, savings) {
-  const run = largestJointRun(receipts, savings, true);
+function worstJointLossStreak(receipts, savings, first) {
+  const run = largestJointRun(receipts, savings, first, true);
   if (!run) return undefined;
   return {first: receipts[run.start].id, last: receipts[run.end - 1].id,
-    cases: run.end - run.start, extraMs: -sumPairedDeltas(run.terms)};
+    cases: run.end - run.start, extraMs: -run.margin.milliseconds()};
 }
 
 // Sensitivity to omitting one maximal sequence of joint failures in adjacent slots.
-function worstJointRunOmission(receipts, savings) {
-  const worst = largestJointRun(receipts, savings, false);
+function worstJointRunOmission(receipts, savings, first) {
+  const worst = largestJointRun(receipts, savings, first, false);
   if (!worst || worst.end - worst.start === receipts.length) return undefined;
   const omittedCases = worst.end - worst.start;
   return {first: receipts[worst.start].id, last: receipts[worst.end - 1].id,
     omittedCases, remainingCases: receipts.length - omittedCases,
-    remainingSavedMs: sumPairedDeltas([...savings.slice(0, worst.start), ...savings.slice(worst.end)].flat())};
+    remainingSavedMs: measuredSavings([...savings.slice(0, worst.start), ...savings.slice(worst.end)], first).milliseconds()};
 }
 
 // Dropping the largest contribution to the selected order gives its
@@ -441,7 +459,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   }
   // When both checks fail, the first completed check determines reporting delay.
   const jointFailureSelectedDurations = [], jointFailureRecordedDurations = [];
-  const jointFailureDeltas = [];
+  const jointFailureRows = [];
   const jointFailureV1Savings = [];
   const bothFailed = { cases: 0, selectedDelayMs: 0, recordedDelayMs: 0, regressedReceiptIds: [], regressionsVsV1Order: [] };
   let reorderedCases = 0;
@@ -451,68 +469,68 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   const v1Savings = [];
   const measuredOrderCases = {faster: 0, slower: 0, tied: 0};
   const oppositeTimingPredictions = [];
-  const regressionDeltas = [];
-  let worstRegressionTerms = [0, 0];
+  const regressionRows = [];
+  let worstRegression;
   const regressions = {cases: 0, totalExtraMs: 0, worstExtraMs: 0, worstReceipt: null};
   const startedBeforeTrainingCompletion = [];
-  for (const { id, evidence, verifiedAt } of holdout.receipts) {
+  for (const row of holdout.receipts) {
+    const {id, evidence, verifiedAt} = row;
     if (verifiedAt && cutoff.start(Date.parse(verifiedAt), evidence))
       startedBeforeTrainingCompletion.push(id);
     const selectedV1 = v1ReportingDelayMs(evidence, first);
     selectedV1ModeledDelayMs += selectedV1;
     const [recordedFirst] = evidence.order;
-    const paired = savingTerms(evidence, first, recordedFirst);
+    const paired = recordedFirst === first ? null : row;
+    const vsV1 = v1First === first ? null : row;
     savings.push(paired);
-    const terms = savingTerms(evidence, first, v1First);
-    v1Savings.push(terms);
-    const savedMs = terms[0] + terms[1];
-    if (savedMs > 0) measuredOrderCases.faster++;
-    else if (savedMs < 0) measuredOrderCases.slower++;
+    v1Savings.push(vsV1);
+    const margin = measuredSavings([row], first);
+    const savedSign = vsV1 ? margin.sign : 0;
+    if (savedSign > 0) measuredOrderCases.faster++;
+    else if (savedSign < 0) measuredOrderCases.slower++;
     else measuredOrderCases.tied++;
-    const extra = -(paired[0] + paired[1]);
-    if (recordedFirst !== first) {
+    if (paired) {
       reorderedCases++;
       const modeledExtra = selectedV1 - v1ReportingDelayMs(evidence, recordedFirst);
-      if (Math.sign(extra) * Math.sign(modeledExtra) < 0) oppositeTimingPredictions.push(id);
-      if (extra > 0) {
+      if (margin.sign * Math.sign(modeledExtra) > 0) oppositeTimingPredictions.push(id);
+      if (margin.sign < 0) {
         regressions.cases++;
-        regressionDeltas.push(-paired[0], -paired[1]);
-        // Compare the original paired durations before rounding each penalty.
-        if (sumPairedDeltas([...worstRegressionTerms, -paired[0], -paired[1]]) > 0) {
-          worstRegressionTerms = paired;
-          regressions.worstExtraMs = extra;
+        regressionRows.push(row);
+        if (!worstRegression || margin.compare(worstRegression) < 0) {
+          worstRegression = margin;
+          regressions.worstExtraMs = -margin.milliseconds();
           regressions.worstReceipt = id;
         }
       }
     }
     if (evidence.archive.ok || evidence.boot.ok) continue;
-    jointFailureV1Savings.push(...terms);
-    if (savedMs < 0) bothFailed.regressionsVsV1Order.push({id, extraMs: -savedMs});
-    jointFailureDeltas.push(-paired[0], -paired[1]);
-    if (extra > 0) bothFailed.regressedReceiptIds.push(id);
+    jointFailureV1Savings.push(vsV1);
+    if (savedSign < 0) bothFailed.regressionsVsV1Order.push({id, extraMs: -margin.milliseconds()});
+    jointFailureRows.push(paired);
+    if (paired && margin.sign < 0) bothFailed.regressedReceiptIds.push(id);
     bothFailed.cases++;
     jointFailureSelectedDurations.push(evidence[first].elapsedMs);
     jointFailureRecordedDurations.push(evidence[recordedFirst].elapsedMs);
   }
   bothFailed.selectedDelayMs = sumPairedDeltas(jointFailureSelectedDurations);
   bothFailed.recordedDelayMs = sumPairedDeltas(jointFailureRecordedDurations);
-  bothFailed.savedVsV1OrderMs = bothFailed.cases ? sumPairedDeltas(jointFailureV1Savings) : null;
-  regressions.totalExtraMs = sumPairedDeltas(regressionDeltas);
-  bothFailed.netExtraMs = sumPairedDeltas(jointFailureDeltas);
+  bothFailed.savedVsV1OrderMs = bothFailed.cases ? measuredSavings(jointFailureV1Savings, first).milliseconds() : null;
+  regressions.totalExtraMs = -measuredSavings(regressionRows, first).milliseconds() || 0;
+  bothFailed.netExtraMs = -measuredSavings(jointFailureRows, first).milliseconds() || 0;
   const selectedDelayMs = comparison.fixedOrderDelayMs[selected];
-  const jointOmission = worstJointRunOmission(holdout.receipts, v1Savings);
-  const lossStreak = worstJointLossStreak(holdout.receipts, v1Savings);
+  const jointOmission = worstJointRunOmission(holdout.receipts, v1Savings, first);
+  const lossStreak = worstJointLossStreak(holdout.receipts, v1Savings, first);
   const v1TrainingComparator = {
     ...(lossStreak && {worstJointLossStreak: lossStreak}),
     ...(jointOmission && {worstJointRunOmission: jointOmission}),
     selected: v1Selection,
     measuredOrderCases,
     holdoutDelayMs: comparison.fixedOrderDelayMs[v1Selection],
-    savedByMeasuredOrderMs: sumPairedDeltas(v1Savings.flat()),
-    worstLeaveOneOut: leaveOneOutSavings(holdout.receipts, v1Savings)
+    savedByMeasuredOrderMs: measuredSavings(v1Savings, first).milliseconds(),
+    worstLeaveOneOut: leaveOneOutSavings(holdout.receipts, v1Savings, first)
   };
   function savingsFor(indices) {
-    const total = terms => indices.length ? sumPairedDeltas(indices.flatMap(i => terms[i])) : null;
+    const total = rows => indices.length ? measuredSavings(indices.map(i => rows[i]), first).milliseconds() : null;
     return {cases: indices.length, savedVsRecordedMs: total(savings), savedVsV1OrderMs: total(v1Savings)};
   }
   const indices = Array.from(holdout.receipts.keys());
@@ -544,11 +562,11 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     const excluded = new Set(startedBeforeTrainingCompletion);
     excludingProvenOverlap = savingsFor(indices.filter(i => !excluded.has(holdout.receipts[i].id)));
   }
-  const worstLeaveOneOut = leaveOneOutSavings(holdout.receipts, savings);
+  const worstLeaveOneOut = leaveOneOutSavings(holdout.receipts, savings, first);
   // Signed uniform change to reporting delay per reordered case that makes the
   // pooled replay tie the recorded order. An unchanged case has no such penalty.
   const breakEvenDeltaMsPerReorderedCase = reorderedCases
-    ? sumPairedDeltas(savings.flat()) / reorderedCases : null;
+    ? measuredSavings(savings, first).milliseconds() / reorderedCases : null;
   const holdoutInputsSha256 = inputsSha256(holdout.receipts, true);
   const generations = holdout.receipts.map(row => holdout.generationById.get(row.id) ?? null);
   // Keep the timing digest comparable across exports with different ledger metadata.
