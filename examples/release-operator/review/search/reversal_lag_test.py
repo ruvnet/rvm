@@ -1232,6 +1232,38 @@ class ReversalTests(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "Missing audit amount at audit-1"):
                 replay(**mode)
 
+    def test_delta_request_preserves_order_and_startup_without_imputing_boot(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        row = probe_row(1)
+        row["verifiedAt"] = "1970-01-01T06:00:05.000Z"
+        row["evidence"].update(passed=False, archive=dict(
+            ok=False, error="Archive verification failed"))
+        boot = row["evidence"]["boot"]
+        del boot["elapsedMs"]
+        boot["bootMs"] = 2316
+        raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        request = replay_timing_files(raw, [], request_deltas=True)["timing_request"]
+        entry, = request["rows"]
+        self.assertEqual(entry["order"], ["archive", "boot"])
+        self.assertEqual(entry["bootMs"], 2316)
+        self.assertEqual(entry["fields"], ["bootElapsedMs"])
+        self.assertNotIn("bootElapsedMs", entry)
+
+        # A returned delta is still not a full pair. With the ID, index,
+        # digest and timestamp intact, reject contradictory attempt data.
+        entry["bootElapsedMs"] = 2400
+        reply = json.dumps(request).encode()
+        with self.assertRaisesRegex(ValueError, "archive elapsedMs"):
+            replay_timing_files(raw, [reply])
+        remaining = replay_timing_files(raw, [reply], request_pairs=True)["timing_request"]
+        self.assertEqual(remaining["rows"][0]["fields"], ["archiveElapsedMs"])
+        for change in (dict(order=["boot", "archive"]), dict(bootMs=2317)):
+            wrong = dict(request, rows=[dict(entry, **change)])
+            with self.assertRaisesRegex(ValueError, "Source mismatch"):
+                replay_timing_files(raw, [json.dumps(wrong).encode()], bounds_only=True)
+
     def test_timing_requests_preserve_target_attempt_after_warmup_recovery(self):
         import json
         from reversal_lag import replay_timing_files
@@ -1387,9 +1419,9 @@ class ReversalTests(unittest.TestCase):
             request = result["timing_request"]
             self.assertEqual(request["rows"], [
                 dict(id="audit-33", receiptIndex=0, checkpointSha256=digest,
-                     fields=["bootElapsedMs"]),
+                     fields=["bootElapsedMs"], order=["archive", "boot"], bootMs=1),
                 dict(id="audit-96", receiptIndex=63, checkpointSha256=digest,
-                     fields=["archiveElapsedMs"])])
+                     fields=["archiveElapsedMs"], order=["archive", "boot"], bootMs=1)])
             # Completing only the failure still leaves a pass in the denominator.
             request["rows"][1]["archiveElapsedMs"] = 4
             reply.write_text(json.dumps(dict(request, rows=request["rows"][1:])))
@@ -2072,7 +2104,8 @@ class ReversalTests(unittest.TestCase):
         # On an exclusive failure the failing check cancels. On a joint
         # failure the two orders stop on different checks.
         self.assertEqual(request["rows"], [
-            dict(id=f"audit-{i}", receiptIndex=i - 1, checkpointSha256=digest, fields=fields)
+            dict(id=f"audit-{i}", receiptIndex=i - 1, checkpointSha256=digest, fields=fields,
+                 order=["archive", "boot"], **({"bootMs": 1} if i == 2 else {}))
             for i, fields in enumerate((["bootElapsedMs"], ["archiveElapsedMs"],
                                          ["archiveElapsedMs", "bootElapsedMs"]), 2)])
         for row in request["rows"]:
@@ -2080,7 +2113,7 @@ class ReversalTests(unittest.TestCase):
         del request["rows"][-1]["bootElapsedMs"]
         partial = json.dumps(request).encode()
         left = replay_timing_files(raw, [partial], request_deltas=True)["timing_request"]
-        self.assertEqual(left["rows"], [dict(id="audit-4", receiptIndex=3,
+        self.assertEqual(left["rows"], [dict(id="audit-4", receiptIndex=3, order=["archive", "boot"],
                          checkpointSha256=digest, fields=["bootElapsedMs"])])
         left["rows"][0]["bootElapsedMs"] = 7
         files = [partial, json.dumps(left).encode()]
@@ -2325,7 +2358,8 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual([r["id"] for r in request("within_grid")["rows"]], ["audit-1"])
             first = request()
             self.assertEqual(first["rows"], [dict(id="audit-2", receiptIndex=1,
-                checkpointSha256=digest, fields=["archiveElapsedMs", "bootElapsedMs"])])
+                checkpointSha256=digest, fields=["archiveElapsedMs", "bootElapsedMs"],
+                order=["archive", "boot"], bootMs=1)])
             for index, (field, value) in enumerate((("archiveElapsedMs", 3), ("bootElapsedMs", 8))):
                 reply = request()
                 entry, = reply["rows"]
@@ -2411,9 +2445,9 @@ class ReversalTests(unittest.TestCase):
             request = result["timing_request"]
             self.assertEqual(request, dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
                 rows=[dict(id="audit-99", receiptIndex=0, checkpointSha256=digest,
-                           fields=["bootElapsedMs"]),
+                           fields=["bootElapsedMs"], order=["archive", "boot"], bootMs=1),
                       dict(id="audit-288", receiptIndex=63, checkpointSha256=digest,
-                           fields=["archiveElapsedMs", "bootElapsedMs"])]))
+                           fields=["archiveElapsedMs", "bootElapsedMs"], order=["archive", "boot"], bootMs=1)]))
             # Empty requests are not measurements. Complete the synthetic
             # reply, then compare the same targets with the original v1.
             score = command + ["--timings", str(reply)]
