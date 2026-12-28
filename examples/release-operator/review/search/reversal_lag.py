@@ -431,8 +431,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     Opt in to recover_warmup to use earlier outcomes as policy context.
     All newly scored receipts must have complete pairs and a recorded order.
     In failure_pairs mode, passing outcomes supply context only.
-    Timing requests preserve verifiedAt when present. Match it against
-    the measurement's audit attempt before filling in elapsed times.
+    Timing requests preserve verifiedAt, order and bootMs when present.
+    Match them against the measurement's audit attempt before filling
+    in elapsed times. Guest startup is never a full boot duration.
     request_failures lists missing measurements on scored failures only.
     request_pairs includes passing receipts needed for full replay totals.
     request_deltas lists only missing terms of the fixed duration delay
@@ -565,6 +566,12 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     return report
 
 
+def timing_bindings(receipt):
+    """Use the same optional attempt identifiers on requests and replies."""
+    evidence = receipt["evidence"]
+    return (("verifiedAt", receipt), ("order", evidence), ("bootMs", evidence["boot"]))
+
+
 def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0):
     """IDs must be unique within a file. Across files, shared values must agree."""
     if not isinstance(timing, dict) or timing.get("model") != "full-check-elapsed-ms-v1":
@@ -611,8 +618,7 @@ def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0):
         # Legacy rows omit these bindings. If supplied, match the recorded
         # attempt before attaching even a partial or redundant measurement.
         # JSON true compares equal to 1 in Python but is not a startup time.
-        bindings = (("verifiedAt", receipt), ("order", evidence), ("bootMs", evidence["boot"]))
-        for field, recorded in bindings:
+        for field, recorded in timing_bindings(receipt):
             if field not in row:
                 continue
             if (field not in recorded or row[field] != recorded[field]
@@ -2142,8 +2148,9 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                                   "checkpointSha256": request_digest, "fields": fields}
                 # The target index shifts when earlier context is prepended.
                 # Read the attempt from the same row that supplied the ID.
-                if "verifiedAt" in rows[i]:
-                    requests[slot]["verifiedAt"] = rows[i]["verifiedAt"]
+                for field, source in timing_bindings(rows[i]):
+                    if field in source:
+                        requests[slot][field] = source[field]
         report = {"failed_slots": sorted(failed)}
         # A request can be empty because the failure is in warmup. The
         # earlier checkpoint must overlap the target by at least one row
