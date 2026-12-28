@@ -111,6 +111,7 @@ test("a rolling history can span the full 90 day trial", () => {
   assert.throws(() => replay(snapshot(rows.slice(0, 65))), /64/);
   assert.deepEqual(replayHistory(history), {
     model: "observed-cost-replay-v1", cases: 360,
+    fixedDurationSwapPenalty: {lowerMs: 16470, extraMs: 16470, v1ExtraMs: 1800},
     totalDiagnosticElapsed: {lowerMs: 21240, upperMs: 21240, observedMs: 21240, v1ModeledMs: 10440},
     reportingDelayP95: {rank: 342, observedMs: 13.25, v1ModeledMs: 24},
     elapsedAfterFirstFailure: {cases: 360, measuredCases: 360, lowerMs: 16470, upperMs: 16470,
@@ -207,8 +208,13 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     const observed = first==="archive" && !a ? 13.25 : first==="boot" && !b ? 45.75 : 59;
     const difference = (a ? 0 : 45.75) - (b ? 0 : 13.25);
     const model = first==="archive" && !a ? 24 : first==="boot" && !b ? 5 : 29;
+    const extraMs = Math.max(0, first === "archive" ? difference : -difference);
     assert.deepEqual(run(row), {
       model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
+      fixedDurationSwapPenalty: {
+        lowerMs: extraMs, extraMs,
+        v1ExtraMs: Math.max(0, (first === "archive" ? (!b ? 5 : 29) : (!a ? 24 : 29)) - model)
+      },
       totalDiagnosticElapsed: {lowerMs: 59, upperMs: 59, observedMs: 59, v1ModeledMs: 29},
       elapsedAfterFirstFailure: row.evidence[first].ok ? null : {
         cases: 1, measuredCases: 1, lowerMs: 59 - observed, upperMs: 59 - observed,
@@ -242,6 +248,7 @@ test("work after a first failure is separate from the time to report it", () => 
   row.evidence.boot = {ok: true, bootMs: 2316};
   row.verifiedAt = new Date(21600000 + 3013).toISOString();
   assert.throws(() => run(row), error => {
+    assert.deepEqual(error.fixedDurationSwapPenalty, {lowerMs: 2315.5, extraMs: null, v1ExtraMs: 5});
     assert.deepEqual(error.elapsedAfterFirstFailure, {
       cases: 1, measuredCases: 0, lowerMs: 2315.5, upperMs: 3000.75, observedMs: null, v1ModeledMs: 5
     });
