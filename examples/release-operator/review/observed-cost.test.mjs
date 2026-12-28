@@ -4474,7 +4474,7 @@ test("a freeze cannot mix decimal checkpoint times with different binary duratio
   assert.equal(replayHistory([direct, equal]).cases, 1);
 });
 
-test("p95 recovery counts individual timings needed to resolve reporting delays", () => {
+test("p95 recovery identifies a minimum set of source timings across tied delays", t => {
   const rows = Array.from({length: 20}, (_, i) => {
     const row = receipt("archive", true, true);
     row.id = "audit-" + (i + 1);
@@ -4495,6 +4495,8 @@ test("p95 recovery counts individual timings needed to resolve reporting delays"
   const snapshot = {schema: 1, receipts: rows};
   assert.throws(() => replayHistory([snapshot, snapshot]), error => {
     assert.equal(error.observedDelayMs, undefined);
+    assert.deepEqual(error.p95UpperRecovery, []);
+    assert.deepEqual(error.p95RecoveryTimingIds, {archive: [failed.id], boot: [partial.id]});
     assert.deepEqual(error.p95UpperRecoveryByBudget, [{receiptsNeeded: 2, bestUpperMs: 10}]);
     assert.deepEqual(error.p95UpperRecoveryByTimingBudget, [
       {timingsNeeded: 2, bestUpperMs: 40},
@@ -4502,13 +4504,41 @@ test("p95 recovery counts individual timings needed to resolve reporting delays"
     ]);
     return true;
   });
+  const dir = mkdtempSync(join(tmpdir(), "p95-recovery-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const path = join(dir, "checkpoint.json");
+  const bytes = JSON.stringify(snapshot) + "\n";
+  const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+  writeFileSync(path, bytes);
+  const cli = fileURLToPath(new URL("./observed-cost.mjs", import.meta.url));
+  const run = spawnSync(process.execPath, [cli, path, path], {encoding: "utf8"});
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout, "");
+  assert.deepEqual(JSON.parse(run.stderr).p95RecoveryRequests, [
+    {id: failed.id, checkpointSha256, receiptIndex: 0, fields: ["archiveElapsedMs"]},
+    {id: partial.id, checkpointSha256, receiptIndex: 2, fields: ["bootElapsedMs"]}
+  ]);
   // A measured first failure makes the missing second check irrelevant to p95.
   failed.evidence.archive.elapsedMs = 10;
   assert.throws(() => replay(snapshot), error => {
+    assert.deepEqual(error.p95RecoveryTimingIds, {archive: [], boot: [partial.id]});
     assert.deepEqual(error.p95UpperRecoveryByTimingBudget, [
       {timingsNeeded: 1, bestUpperMs: 40},
       {timingsNeeded: 2, bestUpperMs: 10}
     ]);
+    return true;
+  });
+  partial.evidence.boot.elapsedMs = 0;
+  assert.throws(() => replay(snapshot), error => {
+    assert.equal(error.retainedReportingDelayP95.upperMs, 40);
+    assert.deepEqual(error.p95RecoveryTimingIds, {archive: [untimed.id], boot: [untimed.id]});
+    return true;
+  });
+  untimed.evidence.archive.elapsedMs = 50;
+  assert.throws(() => replay(snapshot), error => {
+    assert.equal(error.retainedReportingDelayP95.upperMs, 40);
+    assert.deepEqual(error.p95UpperRecoveryByTimingBudget, []);
+    assert.deepEqual(error.p95RecoveryTimingIds, {archive: [], boot: []});
     return true;
   });
 });
