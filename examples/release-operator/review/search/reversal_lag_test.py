@@ -1695,6 +1695,44 @@ class ReversalTests(unittest.TestCase):
         last["bootMs"] = 1
         self.assertEqual(replay(False)["bounded_best_baselines"], winner)
 
+    def test_unknown_joint_order_bounds_each_metric_independently(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        # The evicted prefix can flip cold64 at 37. At 68 both 64-event
+        # rules test boot first, paying for it before archive fails.
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(archive=dict(ok=i not in (37, 68)), boot=dict(ok=i != 37)))
+                for i in range(5, 69)]
+
+        def replay():
+            raw = json.dumps(dict(schema=1, generation=68, lastSlot=68, receipts=rows)).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            self.assertEqual(report["cold64"]["unresolved_failed_slots"], [37])
+            return report["bounded_best_baselines"]
+
+        joint = rows[37 - 5]["evidence"]
+        last = rows[-1]["evidence"]["boot"]
+        last["elapsedMs"] = 1.0001
+        joint["archive"]["elapsedMs"] = 1
+        self.assertIsNone(replay())  # Unpaired joint failure.
+        joint["boot"]["elapsedMs"] = 1
+        measured = dict(fixed_duration=["legacy4"], v1=None)
+        self.assertEqual(replay(), measured)
+        joint["archive"]["elapsedMs"] = 0.5
+        self.assertEqual(replay(), measured)
+        joint["archive"]["elapsedMs"] = 2.0001
+        self.assertIsNone(replay())  # A tie is possible.
+        last["elapsedMs"] = 1.0002
+        self.assertEqual(replay(), measured)
+
+        # Four later boot delays exceed the 19 ms v1 joint advantage.
+        # Missing elapsed evidence must still block the fixed ranking.
+        del joint["boot"]["elapsedMs"]
+        for row in rows[-4:-1]:
+            row["evidence"]["archive"]["ok"] = False
+        self.assertEqual(replay(), dict(fixed_duration=None, v1=["legacy4"]))
+
     def test_delay_direction_requires_strict_opposing_preferences(self):
         from fractions import Fraction
         from reversal_lag import delay_direction
