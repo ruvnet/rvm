@@ -4714,3 +4714,53 @@ test("joint failures can spend the time left before a shared deadline only once"
   assert.throws(() => replayWindow([checkpoint], 2, 2), check(0));
   assert.throws(() => replayHistory([checkpoint, checkpoint]), check(6));
 });
+
+test("request the first failed check when a decimal margin permits a faster reversal", () => {
+  for (const first of ["archive", "boot"]) {
+    const row = receipt(first, false, false);
+    const second = row.evidence.order[1];
+    delete row.evidence[first].elapsedMs;
+    row.evidence[second].elapsedMs = "known";
+    row.verifiedAt = new Date(21600000 + 19).toISOString();
+    const raw = JSON.stringify({schema: 1, receipts: [row]});
+    for (const [token, upper] of [["9.9999999999999999", 2e-16], ["10", 0], ["10.0000000000000001", 0]]) {
+      const sample = parseReplaySource(raw.replace('"known"', token));
+      const possible = receiptWindowCoverage([sample], 1, 1).committedBeneficialSwapCountBounds.upper;
+      assert.equal(possible, Number(upper > 0));
+      for (const evaluate of [() => replay(sample), () => replayHistory([sample, sample])]) {
+        assert.throws(evaluate, error => {
+          assert.deepEqual(error.missingSavingsTimingIds[first], possible ? [row.id] : []);
+          assert.deepEqual(error.missingSavingsTimingIds[second], []);
+          assert.equal(error.retainedFixedDurationSavingsUpperMs, upper);
+          assert.deepEqual(error.widestSavingsInterval, possible ? {id: row.id, widthMs: upper} : null);
+          assert.equal(error.observedDelayMs, undefined);
+          return true;
+        });
+      }
+    }
+  }
+});
+
+test("savings requests reserve decimal work outside the replay window", () => {
+  const rows = [1, 2, 3].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const start = 3 * 21600000;
+  rows[0].verifiedAt = new Date(start).toISOString();
+  rows[1].evidence.archive = {ok: false};
+  // A tie needs twice the known duration plus the last audit's work.
+  // With a zero duration the aggregate slack itself rounds to zero if
+  // the outside archive is rounded before subtraction.
+  for (const [known, token, upper] of [
+    [10, "13.2499999999999999", 1e-16], [10, "13.25", 0], [0, "13.2499999999999999", 1e-16]
+  ]) {
+    rows[1].evidence.boot = {ok: false, elapsedMs: known};
+    rows[2].verifiedAt = new Date(start + 58 + 2 * known).toISOString();
+    rows[2].evidence.archive.elapsedMs = "outside";
+    const raw = JSON.stringify({schema: 1, generation: 3, lastSlot: 3, receipts: rows});
+    const sample = parseReplaySource(raw.replace('"outside"', token));
+    assert.throws(() => replayWindow([sample], 2, 2), error => {
+      assert.equal(error.retainedFixedDurationSavingsUpperMs, upper);
+      assert.deepEqual(error.missingSavingsTimingIds.archive, upper ? ["audit-2"] : []);
+      return true;
+    });
+  }
+});
