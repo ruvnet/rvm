@@ -209,6 +209,7 @@ function scoreWithSources(score, input, sources, byDigest, ...args) {
       error.failureDelayTimingRequests = missingTimingRequests(error.missingFailureDelayTimingIds, timingSources);
       error.orderDifferenceTimingRequests = missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources);
       error.savingsTimingRequests = missingTimingRequests(error.missingSavingsTimingIds, timingSources);
+      error.regressionTimingRequests = missingTimingRequests(error.missingRegressionTimingIds, timingSources);
       error.p95RecoveryRequests = missingTimingRequests(error.p95RecoveryTimingIds, timingSources);
     }
     throw error;
@@ -400,6 +401,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         failureDelayTimingRequests: error.failureDelayTimingRequests,
         orderDifferenceTimingRequests: error.orderDifferenceTimingRequests,
         savingsTimingRequests: error.savingsTimingRequests,
+        regressionTimingRequests: error.regressionTimingRequests,
+        fixedDurationSwapPenalty: error.fixedDurationSwapPenalty,
         p95RecoveryRequests: error.p95RecoveryRequests,
         missingTimingIds: error.missingTimingIds, outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
