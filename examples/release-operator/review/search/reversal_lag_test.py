@@ -1695,6 +1695,43 @@ class ReversalTests(unittest.TestCase):
         last["bootMs"] = 1
         self.assertEqual(replay(False)["bounded_best_baselines"], winner)
 
+    def test_shared_baseline_history_after_fixture_expires(self):
+        import json
+        from reversal_lag import baseline_failure_orders, replay_timing_files
+
+        # Four evicted receipts can change both 64-event orders. From
+        # generation 65 on, neither rule has any fixture left. Use spaced
+        # slots so the history boundary cannot be inferred from audit IDs.
+        slots = [3 * i for i in range(1, 69)]
+        names = ["cold64", "raw64", "legacy4"]
+        for first in (64, 65):
+            rows = [dict(id=f"audit-{3*i}", mode="audit", actualMoneyMovedCents=0,
+                         evidence=dict(archive=dict(ok=True, elapsedMs=1),
+                                       boot=dict(ok=i not in (first, 68), elapsedMs=1)))
+                    for i in range(5, 69)]
+            raw = json.dumps(dict(schema=1, generation=68, lastSlot=204, receipts=rows)).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            for name in names[:2]:
+                self.assertEqual(report[name]["unresolved_failed_slots"], [3 * first])
+
+            # Only boot fails. Each archive first costs one extra ms
+            # (24 under v1). Enumerate every completion of the prefix.
+            possible = set()
+            suffix = [(True, i not in (first, 68)) for i in range(5, 69)]
+            for prefix in product(product((False, True), repeat=2), repeat=4):
+                costs = {n: len(baseline_failure_orders(slots, list(prefix) + suffix, 36, 0, n)
+                                ["archive_first_failed_slots"]) for n in names}
+                possible.add(tuple(n for n in names if costs[n] == min(costs.values())))
+            tied = ("cold64", "raw64")
+            if first == 64:
+                self.assertEqual(possible, {tied, ("cold64",)})
+                self.assertIsNone(report["bounded_best_baselines"])
+            else:
+                self.assertEqual(possible, {tied})
+                winners = dict(fixed_duration=list(tied), v1=list(tied))
+                self.assertEqual(report["bounded_best_baselines"], winners)
+                self.assertIsNone(report["baseline_run_omissions"][1]["winners"])
+
     def test_unknown_joint_order_bounds_each_metric_independently(self):
         import json
         from reversal_lag import replay_timing_files
