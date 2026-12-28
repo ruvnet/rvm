@@ -464,9 +464,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     baseline. An unresolved comparison reports None. Runs describe
     outcomes, not independent incidents or proven shared causes.
     bounded_best_baselines lists all proven winners per metric or None
-    when the winning set is uncertain. An unknown order on a single
-    failure can still prove a winner if even its worst placement beats
-    the alternatives at their best. baseline_run_omissions repeats
+    when the winning set is uncertain. With missing order history, a
+    winner must beat alternatives even at its worst placement against
+    their best. An ambiguous joint failure needs both durations for
+    the fixed ranking. v1 uses its own costs. baseline_run_omissions repeats
     the comparison excluding one contiguous run of failed audits from
     scores at a time, retaining history and timing constraints. Neither
     supplies elapsed totals.
@@ -1969,40 +1970,49 @@ def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds
     # Orders still come from the complete original observation history.
     if not compared:
         return None
-    best, worst = {}, {}
+    first, unknown = {}, {}
     for name, row in orders.items():
-        first = compared.intersection(row["archive_first_failed_slots"])
-        unknown = compared.intersection(row["unresolved_failed_slots"])
-        # On exclusive failures, testing the failing check first minimizes
-        # delay for every nonnegative duration. Independent extremes may
-        # be infeasible together, so use them only to certify a ranking.
-        # Joint failures need the relative durations to choose an extreme.
-        if any(not any(outcomes[slot]) for slot in unknown):
-            return None
-        best[name] = first | {slot for slot in unknown if not outcomes[slot][0]}
-        worst[name] = first | {slot for slot in unknown if not outcomes[slot][1]}
+        first[name] = frozenset(compared.intersection(row["archive_first_failed_slots"]))
+        unknown[name] = compared.intersection(row["unresolved_failed_slots"])
 
+    # On an exclusive failure, reporting the failing check first is
+    # always at least as fast. On joint failures the shorter check wins,
+    # and the two metrics can disagree about which check that is.
+    ambiguous = set().union(*unknown.values())
+    joint = {s for s in ambiguous if not any(outcomes[s])}
+    archive_only = {s for s in ambiguous - joint if not outcomes[s][0]}
+
+    @lru_cache(maxsize=None)  # Local to this ranking, shared across metrics.
     def compare(left, right):
         reference = recorded_delay_floor(compared, right, outcomes, durations, startup_bounds)
         return _duration_bounds_and_gap(
             left ^ right, left, outcomes, durations, startup_bounds, timeline, reference)[-1]
 
-    remaining = {metric: set(orders) for metric in ("fixed_duration", "v1")}
-    for left, right in combinations(orders, 2):
-        upper = compare(worst[left], best[right])
-        lower = (upper if best[left] == worst[left] and best[right] == worst[right]
-                 else compare(best[left], worst[right]))
-        for metric, winners in remaining.items():
+    def winners(metric, prefer_archive):
+        # Independent extremes may be infeasible together. Use them
+        # only to prove a ranking, never to reconstruct an order.
+        best = {n: first[n] | (unknown[n] & prefer_archive) for n in orders}
+        worst = {n: first[n] | (unknown[n] - prefer_archive) for n in orders}
+        remaining = set(orders)
+        for left, right in combinations(orders, 2):
+            upper = compare(worst[left], best[right])[metric]
+            lower = compare(best[left], worst[right])[metric]
             # A possible tie changes the winning set. Only a tie at both
             # extremes establishes that the pair always ties.
-            if lower[metric] == upper[metric] == "tie":
+            if lower == upper == "tie":
                 continue
-            if upper[metric] != "faster":
-                winners.discard(left)
-            if lower[metric] != "slower":
-                winners.discard(right)
-    result = {metric: [name for name in orders if name in winners] or None
-              for metric, winners in remaining.items()}
+            if upper != "faster":
+                remaining.discard(left)
+            if lower != "slower":
+                remaining.discard(right)
+        return [name for name in orders if name in remaining] or None
+
+    fixed = None
+    if all((s, "archive") in durations and (s, "boot") in durations for s in joint):
+        shorter = {s for s in joint if durations[s, "archive"] <= durations[s, "boot"]}
+        fixed = winners("fixed_duration", archive_only | shorter)
+    modeled = joint if V1_MS["archive"] <= V1_MS["boot"] else set()
+    result = {"fixed_duration": fixed, "v1": winners("v1", archive_only | modeled)}
     return result if any(result.values()) else None
 
 
