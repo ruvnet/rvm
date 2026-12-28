@@ -1060,7 +1060,8 @@ test("a returned duration must agree with any source coordinates copied from its
     ["receiptIndex", "0", 0], ["checkpointSha256", JSON.stringify(stale), 0],
     ["receiptIndex", "1.00000000000000001", 0], ["receiptIndex", "1e-999", 1],
     ["receiptIndex", "null", 0], ["checkpointSha256", '"private marker"', 0],
-    ["order", '["boot","archive"]', 0], ["order", '["private marker","boot"]', 1]
+    ["order", '["boot","archive"]', 0], ["order", '["private marker","boot"]', 1],
+    ["bootMs", '"private marker"', 0], ["bootMs", "3", 1]
   ]) {
     const invalid = timing(rows.map((row, index) => index === rowIndex
       ? {...row, [field]: "replace"} : row)).replace('"replace"', literal);
@@ -1400,4 +1401,39 @@ test("joined source decimals respect the exclusive slot endpoint", () => {
   assert.throws(() => replayTimingFile(bytes, timing), /audit slot interval/);
   const below = timing.replace('"bootElapsedMs":0.7', '"bootElapsedMs":0.69999999999999999');
   assert.equal(replayTimingHistory([[bytes, below]]).v1ModeledDelayMs, 29);
+});
+
+test("guest startup on a returned timing row must match its audit, even across partial joins", () => {
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const bytes = JSON.stringify({schema: 1, receipts: [{
+    id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true, bootMs: 2316}}
+  }]});
+  const checkpointSha256 = hash(bytes);
+  const timing = fields => JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256,
+    rows: [{id: "audit-1", ...fields}]});
+  const pair = {archiveElapsedMs: 12, bootElapsedMs: 2400};
+  const legacy = timing(pair);
+  const archive = timing({archiveElapsedMs: 12});
+  const boot = timing({bootElapsedMs: 2400, bootMs: 2316});
+  const joined = replayTimingHistory([[bytes, archive], [bytes, boot]]);
+  assert.equal(joined.observedDelayMs, 12);
+  assert.equal(joined.v1ModeledDelayMs, 24);
+  assert.equal(joined.fixedDurationSwapPenalty.extraMs, 2400);
+  assert.equal(replayTimingFile(bytes, legacy).observedDelayMs, joined.observedDelayMs);
+  // 1587 fits inside the full check but belongs to a different startup.
+  // 3000 cannot even fit inside the reported 2400 ms check.
+  for (const bootMs of [1587, 3000, "2316", null]) {
+    const invalid = timing({...pair, bootMs});
+    const partial = timing({bootElapsedMs: 2400, bootMs});
+    const mismatch = input => error => {
+      assert.deepEqual(error.timingSourceMismatch, {
+        field: "bootMs", checkpointSha256, timingsSha256: hash(input), rowIndex: 0, receiptIndex: 0
+      });
+      return true;
+    };
+    assert.throws(() => replayTimingFile(bytes, invalid), mismatch(invalid));
+    assert.throws(() => replayTimingHistory([[bytes, archive], [bytes, partial]]), mismatch(partial));
+    assert.throws(() => replayTimingHistory([[bytes, legacy], [bytes, invalid]]), mismatch(invalid));
+  }
 });
