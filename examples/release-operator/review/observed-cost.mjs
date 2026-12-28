@@ -245,11 +245,45 @@ function emptyOutcomeCoverage() {
   };
 }
 
-function recordOutcomeCoverage(coverage, evidence, first, timed) {
-  const outcome = evidence.archive.ok
+function diagnosticOutcome(evidence) {
+  return evidence.archive.ok
     ? (evidence.boot.ok ? "bothPassed" : "bootFailedOnly")
     : (evidence.boot.ok ? "archiveFailedOnly" : "bothFailed");
-  const cell = coverage[outcome][first];
+}
+
+// Minimum evidence for one descriptive comparison per observed outcome.
+// Each receipt covers only its recorded order. A missing order cannot be
+// recovered by timing the other one. Full scoring still needs every pair.
+function orderComparisonRecovery(receipts) {
+  const cheapest = {};
+  const checks = ["archive", "boot"];
+  for (const {id, evidence} of receipts) {
+    const outcome = diagnosticOutcome(evidence);
+    const first = evidence.order[0];
+    const count = checks.filter(check => evidence[check].elapsedMs === undefined).length;
+    const group = cheapest[outcome] ??= {};
+    // Validated receipts are chronological. Keep the earliest on ties.
+    if (!group[first] || count < group[first].count) group[first] = {id, count};
+  }
+
+  const plans = {};
+  for (const [outcome, group] of Object.entries(cheapest)) {
+    const missingFirstChecks = checks.filter(check => !group[check]);
+    const plan = {missingFirstChecks, minimumAdditionalTimings: null, timingRequestIds: []};
+    if (!missingFirstChecks.length) {
+      plan.minimumAdditionalTimings = group.archive.count + group.boot.count;
+      // Resolve IDs through missingTimingRequests for source digests and fields.
+      for (const check of checks) {
+        if (group[check].count) plan.timingRequestIds.push(group[check].id);
+      }
+    }
+    plans[outcome] = plan;
+  }
+  return plans;
+}
+
+function recordOutcomeCoverage(coverage, evidence, first, timed) {
+  const cell = coverage[diagnosticOutcome(evidence)][first];
   cell.recorded++;
   if (timed) cell.timed++;
 }
@@ -1795,6 +1829,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.outcomes = outcomes;
     error.timedOutcomes = timedOutcomes;
     error.timingCoverageByOutcome = timingCoverageByOutcome;
+    error.orderComparisonRecovery = orderComparisonRecovery(receipts);
     error.timedV1ModeledDelayMs = timedV1ModeledDelayMs;
     error.timedObservedDelayMs = coverage.complete ? observedDelayMs : null;
     error.unpairedFirstFailureDelay = {
@@ -2309,6 +2344,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         p95RecoveryRequests: missingTimingRequests(error.p95RecoveryTimingIds, timingSources),
         outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
+        orderComparisonRecovery: error.orderComparisonRecovery,
         widestSavingsInterval: error.widestSavingsInterval,
         widestRegressionInterval: error.widestRegressionInterval,
         widestReportingDelayInterval: error.widestReportingDelayInterval,
