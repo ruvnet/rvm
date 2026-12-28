@@ -4647,8 +4647,8 @@ test("p95 recovery identifies a minimum set of source timings across tied delays
   assert.equal(run.status, 1);
   assert.equal(run.stdout, "");
   assert.deepEqual(JSON.parse(run.stderr).p95RecoveryRequests, [
-    {id: failed.id, checkpointSha256, receiptIndex: 0, fields: ["archiveElapsedMs"]},
-    {id: partial.id, checkpointSha256, receiptIndex: 2, fields: ["bootElapsedMs"]}
+    {id: failed.id, checkpointSha256, receiptIndex: 0, verifiedAt: failed.verifiedAt, fields: ["archiveElapsedMs"]},
+    {id: partial.id, checkpointSha256, receiptIndex: 2, verifiedAt: partial.verifiedAt, fields: ["bootElapsedMs"]}
   ]);
   // A measured first failure makes the missing second check irrelevant to p95.
   failed.evidence.archive.elapsedMs = 10;
