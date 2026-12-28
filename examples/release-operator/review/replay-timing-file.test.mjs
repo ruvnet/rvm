@@ -522,6 +522,7 @@ test("window command counts complementary timing files without scoring untimed a
   assert.equal(scored.status, 0, scored.stderr);
   assert.deepEqual(JSON.parse(scored.stdout), {
     firstSlot: 2, lastSlot: 2, model: "observed-cost-replay-v1",
+    fixedDurationSwapPenalty: {lowerMs: 7, extraMs: 7, v1ExtraMs: 5},
     reportingDelayP95: {rank: 1, observedMs: 5, v1ModeledMs: 24},
     v1ReportingDelayAbsoluteErrorP95Ms: 19,
     failureReportingDelayP95: {cases: 1, rank: 1, lowerMs: 5, upperMs: 5, observedMs: 5, v1ModeledMs: 24},
@@ -1269,6 +1270,48 @@ test("failure delay requests stop at the first failure and preserve checkpoint c
     // Only the joint failure can benefit from a swap in this window.
     assert.deepEqual(report.savingsTimingRequests,
       [{...requests[1], fields: ["archiveElapsedMs", "bootElapsedMs"]}]);
+    assert.deepEqual(report.regressionTimingRequests, [
+      {...requests[0], fields: ["bootElapsedMs"]},
+      {...requests[1], fields: ["archiveElapsedMs", "bootElapsedMs"]}
+    ]);
+    assert.deepEqual(report.fixedDurationSwapPenalty, {lowerMs: 0, extraMs: null, v1ExtraMs: 24});
+  }
+});
+
+test("resolve gross swap penalties without offsetting them against savings", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const receipts = [[false, true], [false, false], [true, false], [false, false]].map(([a, b], i) => ({
+      id: "audit-" + (i + 1), mode: "audit", actualMoneyMovedCents: 0,
+      evidence: {order: [first, second], [first]: {ok: a}, [second]: {ok: b}}
+    }));
+    receipts[2].evidence[first].elapsedMs = 50;
+    // The last two failures must finish in under 20 ms combined. A
+    // 10 ms first check means putting the second one first cannot hurt.
+    receipts[3].evidence[first].elapsedMs = 10;
+    receipts[3].verifiedAt = new Date(4 * 21600000 + 19).toISOString();
+    const bytes = JSON.stringify({schema: 1, receipts});
+    const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+    const pair = rows => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})];
+    const field = first + "ElapsedMs", other = second + "ElapsedMs";
+    const requests = [
+      {id: "audit-1", receiptIndex: 0, checkpointSha256, fields: [other]},
+      {id: "audit-2", receiptIndex: 1, checkpointSha256, fields: ["archiveElapsedMs", "bootElapsedMs"]}
+    ];
+    const v1ExtraMs = first === "archive" ? 5 : 62;
+    assert.throws(() => replayTimingFile(...pair([])), error => {
+      assert.deepEqual(error.regressionTimingRequests, requests);
+      assert.deepEqual(error.fixedDurationSwapPenalty, {lowerMs: 0, extraMs: null, v1ExtraMs});
+      return true;
+    });
+    const recovered = pair([{...requests[0], [other]: 3}, {...requests[1], [field]: 2, [other]: 7}]);
+    assert.throws(() => replayTimingHistory([pair([]), recovered, recovered]), error => {
+      assert.deepEqual(error.regressionTimingRequests, []);
+      assert.deepEqual(error.fixedDurationSwapPenalty, {lowerMs: 8, extraMs: 8, v1ExtraMs});
+      assert.equal(error.missingTimingRequests.length, 3);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
   }
 });
 
