@@ -1961,6 +1961,48 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay_timing_files(raw, sources)
 
+    def test_grid_recovery_can_leave_baseline_history_unresolved(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        def snapshot(g, failures):
+            rows = [dict(id=f"audit-{3*i}", mode="audit", actualMoneyMovedCents=0,
+                         evidence=dict(order=["archive", "boot"], archive=dict(ok=i not in failures),
+                                       boot=dict(ok=True)))
+                    for i in range(max(1, g - 63), g + 1)]
+            return json.dumps(dict(schema=1, generation=g, lastSlot=3*g, receipts=rows)).encode()
+
+        def replay(target, earlier, failures, request=False):
+            return replay_timing_files(snapshot(target, failures), [],
+                earlier_checkpoints=[snapshot(earlier, failures)], recover_warmup=True,
+                bounds_only=not request, request_baseline_deltas=request)
+
+        # Generation 70 recovers the grid's 32 predecessors of generation
+        # 39. The older six outcomes can still change the cold64 decision.
+        partial = replay(71, 70, {39})
+        self.assertEqual(partial["failed_slots"], [117])
+        self.assertIsNone(partial["bounded_best_baselines"])
+        self.assertEqual(partial["baseline_context_recovery"]["cold64"], [
+            dict(slot=117, generation=39, first_required_generation=1,
+                 checkpoint_range=dict(earliest=8, latest=64))])
+        with self.assertRaisesRegex(ValueError, "checkpoint generations 8 through 64"):
+            replay(71, 70, {39}, request=True)
+        for earlier in (8, 59, 64):
+            resolved = replay(71, earlier, {39})
+            self.assertNotIn("baseline_context_recovery", resolved)
+            self.assertEqual(resolved["cold64"]["boot_first_failed_slots"], [117])
+            row, = replay(71, earlier, {39}, request=True)["timing_request"]["rows"]
+            self.assertEqual(row["fields"], ["bootElapsedMs"])
+
+        # Even the oldest overlapping snapshot lacks generation one.
+        # Three known archive failures put the decision one count from a flip.
+        stuck = replay(128, 65, {2, 3, 4, 65})
+        self.assertEqual(stuck["baseline_context_recovery"]["cold64"], [
+            dict(slot=195, generation=65, first_required_generation=1, checkpoint_range=None)])
+        self.assertIsNone(stuck["bounded_best_baselines"])
+        with self.assertRaisesRegex(ValueError, "no overlapping checkpoint"):
+            replay(128, 65, {2, 3, 4, 65}, request=True)
+
     def test_baseline_delta_request_rejects_missing_context_and_mixed_scopes(self):
         import json
         from reversal_lag import replay_timing_files
