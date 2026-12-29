@@ -999,10 +999,11 @@ function fixedOrderSumScreens(rows, missing) {
 function fixedOrder25PctRequirements(receipts, failures, exclusions) {
   const requirements = [];
   const sums = [];
+  const omissions = [];
   for (const fixed of ["archive", "boot"]) {
     const diagnostic = fixed === "archive" ? "boot" : "archive";
-    const targets = failures.filter(row => row.evidence.order[0] === diagnostic &&
-      row[fixed + "Failed"] && row.evidence[diagnostic].elapsedMs === undefined);
+    const opportunities = failures.filter(row => row.evidence.order[0] === diagnostic && row[fixed + "Failed"]);
+    const targets = opportunities.filter(row => row.evidence[diagnostic].elapsedMs === undefined);
     const required = workClock();
     for (const {evidence: e} of receipts) {
       const [first, second] = e.order;
@@ -1010,6 +1011,30 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
       if (e[fixed].ok) required.chargeCheck(e, diagnostic, 4);
       required.chargeCheck(e, first, -3);
       if (e[first].ok) required.chargeCheck(e, second, -3);
+    }
+    // A pooled result may depend on one unusually slow check. While
+    // timings are missing, test each potential saving separately, even
+    // when a measured duration already clears the pooled cutoff.
+    if (targets.length && opportunities.length > 1) {
+      const pooled = required.copy();
+      for (const row of targets) pooled.chargeCheck(row.evidence, diagnostic, 3);
+      for (const {id, evidence: e} of opportunities) {
+        const remaining = targets.filter(row => row.id !== id);
+        const deficit = pooled.copy();
+        // A swapped failure contributes y - 3x, or 4y - 3x if both
+        // checks failed. Missing x terms were already removed above.
+        deficit.chargeCheck(e, fixed, e[diagnostic].ok ? -1 : -4);
+        if (e[diagnostic].elapsedMs !== undefined) deficit.chargeCheck(e, diagnostic, 3);
+        const positive = deficit.compare(0) > 0;
+        // Drop the score contribution only. The original deadline still
+        // reserves work for the omitted check and any surrounding receipts.
+        omissions.push({
+          fixedOrder: fixed + "First", omittedId: id, remainingTimingCount: remaining.length,
+          ...(remaining.length === 1 ? {soleRemainingId: remaining[0].id} : {}),
+          minimumRemainingTotalMs: positive && remaining.length ? thirds(deficit) : null,
+          ruledOut: positive && (!remaining.length || exceedsTimingBudget(remaining, deficit))
+        });
+      }
     }
     // No additional duration is necessary if the floors already suffice.
     if (required.compare(0) <= 0) continue;
@@ -1027,6 +1052,7 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
     else sums.push({fixedOrder, ...bound});
   }
   return {
+    fixedOrder25PctOmissions: omissions.length ? omissions : undefined,
     fixedOrder25PctRequirements: requirements.length ? requirements : undefined,
     fixedOrder25PctSumRequirements: sums.length ? sums : undefined
   };
@@ -2648,6 +2674,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedOrderSumScreens: error.fixedOrderSumScreens,
         fixedDuration25PctExclusions: error.fixedDuration25PctExclusions,
         fixedOrder25PctRequirements: error.fixedOrder25PctRequirements,
+        fixedOrder25PctOmissions: error.fixedOrder25PctOmissions,
         fixedOrder25PctSumRequirements: error.fixedOrder25PctSumRequirements,
         anyOrder25PctRequirement: error.anyOrder25PctRequirement,
         anyOrder25PctSumRequirement: error.anyOrder25PctSumRequirement,
