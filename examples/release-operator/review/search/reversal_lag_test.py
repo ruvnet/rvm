@@ -1117,6 +1117,47 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "completion interval at audit-2"):
             replay_timing_files(current, [late, boot], earlier_checkpoints=[old])
 
+    def test_evicted_work_constrains_ties_without_scoring_warmup(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{slot}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=True),
+                                   boot=dict(ok=True))) for slot in range(1, 66)]
+        # One millisecond carries over from audit 1. Each warmup audit
+        # consumes exactly a slot, so none can absorb the carry.
+        rows[0]["verifiedAt"] = "1970-01-01T12:00:00.001Z"
+        for row in rows[2:33]:
+            row["evidence"]["archive"]["elapsedMs"] = 21_600_000
+        rows[33]["verifiedAt"] = "1970-01-09T12:00:00.002Z"
+        rows[33]["evidence"].update(archive=dict(ok=False), boot=dict(ok=False, elapsedMs=1))
+
+        def replay(duration):
+            old = json.dumps(dict(schema=1, generation=64, lastSlot=64, receipts=rows[:-1])).encode()
+            current = json.dumps(dict(schema=1, generation=65, lastSlot=65, receipts=rows[1:])).encode()
+            timing = json.dumps(dict(model="full-check-elapsed-ms-v1",
+                                     checkpointSha256=hashlib.sha256(old).hexdigest(),
+                                     rows=[dict(id="audit-2", archiveElapsedMs=duration)])).encode()
+            report = replay_timing_files(current, [timing], earlier_checkpoints=[old], bounds_only=True)
+            self.assertEqual(report["compared_slots"], list(range(34, 66)))
+            self.assertEqual(report["warmup_receipts"], 32)
+            self.assertNotIn("paired_costs", report)
+            return next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+
+        # Both checks must finish strictly before slot opening + 3 ms.
+        # After carry and boot, archive must be shorter than 1 ms.
+        tight = replay(21_600_000)
+        self.assertFalse(tight["single_timing_tie"]["fits_timing_bounds"])
+        self.assertEqual(tight["delay_direction"]["fixed_duration"], "slower")
+        self.assertEqual(tight["failure_delta_bounds"]["lower_us"], 0)
+        # Making room in audit 2 eliminates the carry at audit 3.
+        loose = replay(21_599_999)
+        self.assertTrue(loose["single_timing_tie"]["fits_timing_bounds"])
+        self.assertEqual(loose["delay_direction"]["fixed_duration"], "unresolved")
+        self.assertEqual(loose["failure_delta_bounds"]["v1_delta_ms"],
+                         tight["failure_delta_bounds"]["v1_delta_ms"])
+
     def test_failure_replay_window_tracks_context_separately_from_retention(self):
         import json
         from reversal_lag import replay_grid_orders, replay_timing_files
