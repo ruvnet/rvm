@@ -4167,6 +4167,85 @@ test("joint failure swap counts agree with paired rankings across rounded ties",
   }
 });
 
+test("two opposite missing timings can rule out a strict win with one measurement", () => {
+  const a = receipt("archive", false, true);
+  const b = {...receipt("archive", true, false), id: "audit-2"};
+  a.evidence.boot = {ok: true, bootMs: 2316};
+  b.evidence.archive = {ok: true};
+  const read = () => {
+    let report;
+    assert.throws(() => run(a, b), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      report = error;
+      return error.message === "Full paired check durations required";
+    });
+    return report;
+  };
+  const expected = {id: b.id, diagnostic: "archive", atOrBelowMsExact: "2315.5",
+    rulesOutStrictWinFor: "bootFirst", otherId: a.id, otherFloorMs: 2315.5};
+  assert.equal(read().fixedOrderCrossover, null);
+  assert.deepEqual(read().fixedOrderScreens, [expected]);
+  for (const ms of [2315, 2315.5, 2316]) {
+    b.evidence.archive.elapsedMs = ms;
+    const report = read();
+    assert.equal(report.fixedOrderScreens, undefined);
+    assert.equal(report.fixedOrderCrossover.tiePossible, ms >= 2315.5);
+    assert.equal(report.fixedDurationBootFirstMinusArchiveFirstMs.lower < 0, ms > 2315.5);
+  }
+  delete b.evidence.archive.elapsedMs;
+  delete a.evidence.boot.bootMs;
+  assert.deepEqual(read().fixedOrderScreens, [
+    {...expected, atOrBelowMsExact: "0", otherFloorMs: 0},
+    {id: a.id, diagnostic: "boot", atOrBelowMsExact: "0",
+     rulesOutStrictWinFor: "archiveFirst", otherId: b.id, otherFloorMs: 0}
+  ]);
+});
+
+test("two opposite missing timings retain exact offsets and exclude unreachable cutoffs", () => {
+  const joint = receipt("boot", false, false);
+  delete joint.evidence.archive.elapsedMs;
+  delete joint.evidence.boot.elapsedMs;
+  joint.verifiedAt = new Date(21600000 + 9).toISOString();
+  for (const check of ["boot", "archive"]) {
+    const offset = {...receipt("archive", check === "archive", check === "boot"), id: "audit-2"};
+    offset.evidence[check].elapsedMs = "token";
+    const source = JSON.stringify({schema: 1, receipts: [joint, offset]});
+    for (const token of ["9.99999999999999999", "10", "10.00000000000000001"]) {
+      const state = parseReplaySource(source.replace('"token"', token));
+      assert.throws(() => replayHistory([state, state]), error => {
+        assert.deepEqual(error.fixedOrderScreens, token.startsWith("9") ? [{
+          id: joint.id, diagnostic: check === "boot" ? "archive" : "boot",
+          atOrBelowMsExact: token, rulesOutStrictWinFor: check + "First",
+          otherId: joint.id, otherFloorMs: 0
+        }] : []);
+        return true;
+      });
+    }
+  }
+});
+
+test("two missing timing cutoffs reserve work outside the selected window", () => {
+  const rows = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [anchor, a, b, last] = rows;
+  const start = 4 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  a.evidence.archive = {ok: false, elapsedMs: 2};
+  a.evidence.boot = {ok: true, bootMs: 6};
+  b.evidence.archive = {ok: true};
+  b.evidence.boot = {ok: false, elapsedMs: 1};
+  last.evidence.archive.elapsedMs = 3;
+  last.evidence.boot.elapsedMs = 4;
+  const snapshot = {schema: 1, generation: 4, lastSlot: 4, receipts: rows};
+  // The tie needs 2 + 5.5 + 5.5 + 1 + 3 + 4 = 21 ms in the shared interval.
+  for (const end of [20, 21]) {
+    last.verifiedAt = new Date(start + end).toISOString();
+    assert.throws(() => replayWindow([snapshot], 2, 3), error => {
+      assert.deepEqual(error.fixedOrderScreens.map(s => s.atOrBelowMsExact), end === 20 ? [] : ["5.5"]);
+      return true;
+    });
+  }
+});
+
 test("one missing order duration has a crossover even with unrelated timings missing", () => {
   for (const check of ["archive", "boot"]) {
     const other = check === "archive" ? "boot" : "archive";
