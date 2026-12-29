@@ -1016,13 +1016,30 @@ function anyOrder25PctRequirements(receipts, failures, exclusions) {
   const targets = failures.filter(({evidence: e}) =>
     !e[e.order[1]].ok && e[e.order[0]].elapsedMs === undefined);
   const joints = targets.filter(({evidence: e}) => !e[e.order[0]].ok);
-  // Keep the analysis linear. Do not enumerate subsets of joint failures.
-  if (joints.length > 1) return {};
-  const [joint] = joints;
+  const independentCaps = joints.length > 1;
+  const joint = joints.length === 1 ? joints[0] : undefined;
+  const capPenalty = decimalKey(String(3 * maxDurationMs));
   const required = workClock();
   for (const {evidence: e} of receipts) {
     if (e === joint?.evidence) continue;
     const [first, second] = e.order;
+    if (independentCaps && !e[second].ok && e[first].elapsedMs === undefined) {
+      // Relax shared deadlines to independent caps. For two failures the
+      // best possible deficit is min(first floor, 4 * second floor - 3 * cap).
+      // A successful first check leaves only second floor - 3 * cap.
+      if (!e[first].ok) {
+        const swapMinusKeep = workClock(-3 * maxDurationMs);
+        swapMinusKeep.chargeCheck(e, second, 4);
+        swapMinusKeep.chargeCheck(e, first, -1);
+        if (swapMinusKeep.compare(0) >= 0) {
+          required.chargeCheck(e, first);
+          continue;
+        }
+      }
+      required.chargeCheck(e, second, e[first].ok ? 1 : 4);
+      required.gap([null, capPenalty]);
+      continue;
+    }
     if (e[second].ok) {
       required.chargeCheck(e, first);
       if (e[first].ok) required.chargeCheck(e, second);
@@ -1038,7 +1055,7 @@ function anyOrder25PctRequirements(receipts, failures, exclusions) {
     }
   }
   if (required.compare(0) <= 0) return {};
-  if (!targets.length) {
+  if (independentCaps || !targets.length) {
     exclusions.push("anyOrder");
     return {};
   }
