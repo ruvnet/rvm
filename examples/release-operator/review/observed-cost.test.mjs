@@ -3767,8 +3767,8 @@ test("raw replay locates missing full durations without an empty timing file", t
     assert.equal(error.observedDelayMs, undefined);
     return error.missingTimingRequests;
   };
-  const first = {id: pass.id, fields: ["bootElapsedMs"], checkpointSha256: a.digest, receiptIndex: 0};
-  const second = {id: failure.id, fields: ["archiveElapsedMs", "bootElapsedMs"],
+  const first = {id: pass.id, order: pass.evidence.order, fields: ["bootElapsedMs"], checkpointSha256: a.digest, receiptIndex: 0};
+  const second = {id: failure.id, order: failure.evidence.order, bootMs: 2316, fields: ["archiveElapsedMs", "bootElapsedMs"],
     checkpointSha256: a.digest, receiptIndex: 1};
   assert.deepEqual(requests(a.path), [first, second]);
   const chosen = a.digest < b.digest ? second : {...second, checkpointSha256: b.digest, receiptIndex: 0};
@@ -4672,8 +4672,8 @@ test("p95 recovery identifies a minimum set of source timings across tied delays
   assert.equal(run.status, 1);
   assert.equal(run.stdout, "");
   assert.deepEqual(JSON.parse(run.stderr).p95RecoveryRequests, [
-    {id: failed.id, checkpointSha256, receiptIndex: 0, verifiedAt: failed.verifiedAt, fields: ["archiveElapsedMs"]},
-    {id: partial.id, checkpointSha256, receiptIndex: 2, verifiedAt: partial.verifiedAt, fields: ["bootElapsedMs"]}
+    {id: failed.id, checkpointSha256, receiptIndex: 0, verifiedAt: failed.verifiedAt, order: failed.evidence.order, fields: ["archiveElapsedMs"]},
+    {id: partial.id, checkpointSha256, receiptIndex: 2, verifiedAt: partial.verifiedAt, order: partial.evidence.order, fields: ["bootElapsedMs"]}
   ]);
   // A measured first failure makes the missing second check irrelevant to p95.
   failed.evidence.archive.elapsedMs = 10;
