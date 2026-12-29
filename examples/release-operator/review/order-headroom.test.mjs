@@ -75,6 +75,7 @@ test("order learned from earlier receipts stays fixed across a reversal", () => 
   const compare = () => fixedOrderHoldout([early, early], [late]);
   assert.deepEqual(compare(), {
     model: "fixed-order-holdout-v1", selected: "archiveFirst",
+    fixedDurationSaves25PctVsRecorded: {selected: false, v1TrainingOrder: false},
     afterTrainingSavings: {recordedDelayMs: null, cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
     afterTrainingJointFailureSavings: {recordedDelayMs: null, cases: 0, savedVsRecordedMs: null, savedVsV1OrderMs: null},
     slotsOpenedAfterTraining: [], reorderedCases: 1, breakEvenDeltaMsPerReorderedCase: -12,
@@ -1542,9 +1543,36 @@ function jointSample(slot, archive, boot) {
   const snapshot = fixture("archive", false, false);
   snapshot.receipts[0].id = "audit-" + slot;
   return parseReplaySource(JSON.stringify(snapshot)
-    .replace('"elapsedMs":12', '"elapsedMs":' + archive)
-    .replace('"elapsedMs":3', '"elapsedMs":' + boot));
+    .replace(/"elapsedMs":(12|3)\b/g, (_, value) => '"elapsedMs":' + (value === "12" ? archive : boot)));
 }
+
+test("frozen orders use exact pooled holdout delays at the 25 percent boundary", () => {
+  // Measured training selects archive, while v1 selects boot. All three
+  // holdouts display 12 ms versus 16 ms, even when the saving falls short.
+  const training = [jointSample(1, "1", "3")];
+  const frozen = freezeFixedOrder(training);
+  assert.equal(frozen.selected, "archiveFirst");
+  for (const run of [fixedOrderHoldout, rollingFixedOrderHoldout]) {
+    for (const [duration, expected] of [["3.99999999999999999", true], ["4", true], ["4.00000000000000001", false]]) {
+      const later = [jointSample(2, duration, "8"), jointSample(3, "8", "8")];
+      for (const sample of later) sample.receipts[0].evidence.order = ["boot", "archive"];
+      const report = run(training, [...later, later[0]], frozen);
+      assert.equal(report.holdoutCases, 2);
+      assert.equal(report.selectedDelayMs, 12);
+      assert.equal(report.recordedDelayMs, 16);
+      assert.equal(report.v1ModeledDelayMs, 10);
+      assert.equal(report.v1TrainingComparator.selected, "bootFirst");
+      assert.deepEqual(report.fixedDurationSaves25PctVsRecorded, {selected: expected, v1TrainingOrder: false});
+    }
+    const reversed = run(training, [jointSample(2, "8", "6")], frozen);
+    assert.deepEqual(reversed.fixedDurationSaves25PctVsRecorded, {selected: false, v1TrainingOrder: true});
+    const zero = run(training, [jointSample(2, "0", "0")], frozen);
+    assert.equal(zero.fixedDurationSaves25PctVsRecorded, null);
+    const incomplete = jointSample(2, "8", "6");
+    delete incomplete.receipts[0].evidence.boot.elapsedMs;
+    assert.throws(() => run(training, [incomplete], frozen), /paired/);
+  }
+});
 
 test("an exact measured tie freezes archive first even when binary addition favors boot", () => {
   const training = [jointSample(1, "0.1", "0.3"), jointSample(2, "0.2", "0")];
