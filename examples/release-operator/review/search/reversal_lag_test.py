@@ -2703,6 +2703,47 @@ class ReversalTests(unittest.TestCase):
             self.assertIn(b"Nonfinite JSON number", result.stderr)
             self.assertEqual(result.stdout, b"")
 
+    def test_guest_startup_requires_a_successful_boot_even_without_envelope(self):
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_files
+
+        row = dict(id="audit-1", mode="audit", actualMoneyMovedCents=0,
+                   verifiedAt="1970-01-01T06:00:00.010Z",
+                   evidence=dict(order=["archive", "boot"], archive=dict(ok=False, elapsedMs=5),
+                                 boot=dict(ok=False)))
+        state = dict(schema=1, generation=1, lastSlot=1, receipts=[row])
+
+        def replay(**options):
+            return replay_timing_files(json.dumps(state).encode(), [], **options)
+
+        # With 5 ms spent on archive and an exclusive 11 ms deadline,
+        # boot can take 5 ms too. A spurious startup floor used to consume
+        # 4.5 ms of slack and turn this into a false boot first win.
+        group = next(g for g in replay(bounds_only=True)["failure_order_groups"]
+                     if "cost2p1" in g["settings"])
+        self.assertTrue(group["single_timing_tie"]["fits_timing_bounds"])
+        self.assertEqual(group["delay_direction"]["fixed_duration"], "unresolved")
+        self.assertEqual(group["failure_delta_bounds"]["v1_delta_ms"], -19)
+
+        boot = row["evidence"]["boot"]
+        for name in ("boot", "archive"):
+            diagnostic = row["evidence"][name]
+            diagnostic["bootMs"] = 5
+            for options in (dict(bounds_only=True), dict(request_pairs=True)):
+                with self.subTest(name=name, options=options), self.assertRaisesRegex(
+                        ValueError, "startup.*audit-1"):
+                    replay(**options)
+            boot["elapsedMs"] = 5
+            with self.assertRaisesRegex(ValueError, "startup.*audit-1"):
+                replay_grid_orders(state, paired_costs=True)
+            del boot["elapsedMs"], diagnostic["bootMs"]
+
+        # A measured full duration remains valid on a failed attempt.
+        boot["elapsedMs"] = 5
+        self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 1)
+        boot.update(ok=True, bootMs=5)
+        self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 1)
+
     def test_returned_timings_match_the_recorded_attempt_before_scoring(self):
         import hashlib
         import json
@@ -4476,7 +4517,7 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(exposures()["cost16p1"], [
             {"slot": 32, "passing_boot": "avoided", "guest_startup_lower_ms": 2315.5,
              "v1_boot_ms": 5}])
-        last["boot"]["ok"] = False
+        last["boot"] = {"ok": False}
         self.assertFalse(any(exposures().values()))
 
     def test_reordered_pass_savings_needed_to_offset_failure_delay(self):
@@ -4507,7 +4548,7 @@ class ReversalTests(unittest.TestCase):
         del first["order"]
         self.assertIsNone(bounds()["cost2p8"])
         first["order"] = ["archive", "boot"]
-        first["boot"]["ok"] = False
+        first["boot"] = {"ok": False}
         self.assertIsNone(bounds()["cost2p8"])
         first["archive"]["ok"] = False
         self.assertIsNone(bounds()["cost2p8"])
