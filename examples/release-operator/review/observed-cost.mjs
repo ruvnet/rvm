@@ -2507,7 +2507,9 @@ export function indexTimingSources(sources, checkpointSha256, checkpoint) {
       if (Object.hasOwn(row, "verifiedAt")) source.verifiedAt = row.verifiedAt;
       // Echo the optional identifiers checked by attachTimings. Startup
       // identifies a successful guest attempt, never a full check duration.
-      const {order, boot} = row.evidence ?? {};
+      const {order, archive, boot} = row.evidence ?? {};
+      if (typeof archive?.ok === "boolean") source.archiveOk = archive.ok;
+      if (typeof boot?.ok === "boolean") source.bootOk = boot.ok;
       if (Array.isArray(order) && order.length === 2 &&
           ((order[0] === "archive" && order[1] === "boot") ||
            (order[0] === "boot" && order[1] === "archive"))) source.order = [...order];
