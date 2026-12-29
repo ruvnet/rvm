@@ -4330,6 +4330,84 @@ test("pooled timing cutoff permits equality at independent caps and skips ambigu
     e.anyOrder25PctSumRequirement === undefined && e.anyOrder25PctRequirement === undefined);
 });
 
+test("two joint failures share one deadline and only the cheaper swap fits", () => {
+  const rows = [1, 2, 3, 4, 5].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [anchor, pass, a, b, tail] = rows;
+  const start = 5 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  pass.evidence.archive.elapsedMs = 3;
+  pass.evidence.boot.elapsedMs = 0;
+  a.evidence.archive = {ok: false};
+  b.evidence.order.reverse();
+  b.evidence.boot = {ok: false};
+  tail.evidence.archive.elapsedMs = 0;
+  tail.evidence.boot.elapsedMs = "token";
+  tail.verifiedAt = new Date(start + 19).toISOString();
+  for (const cheaperFirst of [true, false]) {
+    a.evidence.boot = {ok: false, elapsedMs: cheaperFirst ? 3 : 6};
+    b.evidence.archive = {ok: false, elapsedMs: cheaperFirst ? 6 : 3};
+    // Swapping just the cheaper row needs 5 ms of missing work to cover
+    // (3 + 4 * 3) / 3. Known checks use 12 ms before the unscored tail.
+    const bytes = JSON.stringify({schema: 1, generation: 5, lastSlot: 5, receipts: rows});
+    for (const token of ["2.99999999999999999", "3", "3.00000000000000001"]) {
+      const state = parseReplaySource(bytes.replace('"token"', token));
+      const excluded = token !== "2.99999999999999999";
+      assert.throws(() => replayWindow([state], 2, 4), error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.anyOrder25PctSumRequirement, undefined);
+        assert.equal(error.fixedDuration25PctExclusions?.includes("anyOrder") ?? false, excluded);
+        return true;
+      });
+      if (!excluded) {
+        state.receipts[2].evidence.archive.elapsedMs = cheaperFirst ? 5 : 0;
+        state.receipts[3].evidence.boot.elapsedMs = cheaperFirst ? 0 : 5;
+        assert.equal(replayWindow([state], 2, 4).fixedDuration25PctExclusions.includes("anyOrder"), false);
+      }
+    }
+  }
+});
+
+test("shared timing exclusions match exhaustive choices across partial and full probe caps", () => {
+  const cap = 86400000;
+  const start = 6 * 21600000;
+  for (const single of [false, true]) {
+    const rows = Array.from({length: 6}, (_, i) => ({...receipt("archive", true, true), id: "audit-" + (i + 1)}));
+    rows[0].verifiedAt = new Date(start).toISOString();
+    rows[1].evidence.archive.elapsedMs = rows[1].evidence.boot.elapsedMs = cap;
+    const costs = [cap / 2, cap / 3, cap / 3];
+    for (const [i, cost] of costs.entries()) {
+      rows[i + 2].evidence.archive = {ok: single && i === 0};
+      rows[i + 2].evidence.boot = {ok: false, elapsedMs: cost};
+    }
+    rows[5].evidence.archive.elapsedMs = rows[5].evidence.boot.elapsedMs = 0;
+    const known = 2 * cap + costs.reduce((sum, cost) => sum + cost, 0);
+    for (const room of [cap / 2, 5 * cap / 6, 5 * cap / 6 + 1, cap, 14 * cap / 9, 14 * cap / 9 + 1, 3 * cap]) {
+      rows[5].verifiedAt = new Date(start + known + room - 1).toISOString();
+      const state = {schema: 1, generation: 6, lastSlot: 6, receipts: rows};
+      // For each assignment maximize the swapped durations, keeping the
+      // other unknowns at zero. The shared endpoint excludes equality.
+      let possible = false;
+      for (let mask = 0; mask < 8; mask++) {
+        let recorded = 2 * cap + (single ? costs[0] : 0);
+        let chosen = recorded;
+        let capacity = 0;
+        for (const [i, cost] of costs.entries()) {
+          if (!(mask & (1 << i))) continue;
+          capacity += cap;
+          if (!single || i !== 0) chosen += cost;
+        }
+        recorded += Math.min(capacity, room);
+        if (4 * chosen < 3 * recorded || (capacity < room && 4 * chosen === 3 * recorded)) possible = true;
+      }
+      assert.throws(() => replayWindow([state], 2, 5), error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.fixedDuration25PctExclusions?.includes("anyOrder") ?? false, !possible);
+        return true;
+      });
+    }
+  }
+});
+
 test("multiple untimed joint failures respect the 25 percent boundary at independent caps", () => {
   const cap = 86400000;
   const pass = receipt("boot", true, true);
