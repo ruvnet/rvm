@@ -964,6 +964,33 @@ function fixedOrderScreens(rows, missing) {
   return screens;
 }
 
+// At a fixed-order tie the sum of archive times on boot failures
+// equals the sum of boot times on archive failures. Put unknown opposing
+// terms at their floors. Increasing them can only raise this cutoff.
+function fixedOrderSumScreens(rows, missing) {
+  const screens = [];
+  for (const diagnostic of ["archive", "boot"]) {
+    const ids = missing[diagnostic];
+    if (ids.length < 2) continue;
+    const other = diagnostic === "archive" ? "boot" : "archive";
+    const targets = [];
+    const tie = workClock();
+    for (const row of rows) {
+      if (row[diagnostic + "Failed"]) tie.chargeCheck(row.evidence, other);
+      if (!row[other + "Failed"]) continue;
+      if (row.evidence[diagnostic].elapsedMs === undefined) targets.push(row);
+      else tie.chargeCheck(row.evidence, diagnostic, -1);
+    }
+    const aboveFloor = tie.copy();
+    for (const row of targets) aboveFloor.chargeCheck(row.evidence, diagnostic, -1);
+    if (aboveFloor.compare(0) < 0 || exceedsTimingBudget(targets, tie, {diagnostic, scale: 1})) continue;
+    const {whole, digits} = tie.parts();
+    screens.push({ids, diagnostic, atOrBelowTotalMsExact: whole + (digits ? "." + digits : ""),
+      rulesOutStrictWinFor: other + "First"});
+  }
+  return screens.length ? screens : undefined;
+}
+
 // Necessary timing evidence only. With fixed check durations, a 25%
 // reduction requires 4 * fixed delay <= 3 * recorded delay. A check
 // counted only in the recorded delay has coefficient -3. Pool those
@@ -1078,7 +1105,7 @@ function thirds(required) {
   return {numerator: whole + (digits ? "." + digits : ""), denominator: 3};
 }
 
-// Each missing duration is the first check of its receipt. A probe cap
+// By default each target is the recorded first check. A probe cap
 // admits equality, but a shared completion deadline is exclusive. Reserve
 // other work once per pool, including receipts outside the score window.
 function timingGroups(targets) {
@@ -1091,13 +1118,13 @@ function timingGroups(targets) {
   return groups.values();
 }
 
-function timingRoom(group) {
+function timingRoom(group, diagnostic) {
   const [target] = group;
   if (target.slotElapsedMs === undefined) return {end: Infinity, reserved: workClock()};
   const end = target.budget?.duration ?? (target.slotElapsedMs + 1);
   const reserved = target.budget?.tieClock() ?? workClock();
   if (!target.budget) reserved.charge(target.evidence);
-  for (const {evidence: e} of group) reserved.chargeCheck(e, e.order[0], -1);
+  for (const {evidence: e} of group) reserved.chargeCheck(e, diagnostic ?? e.order[0], -1);
   return {end, reserved};
 }
 
@@ -1137,13 +1164,14 @@ function chooseJointSwaps(targets, required) {
   return chosen;
 }
 
-function exceedsTimingBudget(targets, required) {
+// The 25% comparisons charge three units per ms. A tie uses one.
+function exceedsTimingBudget(targets, required, {diagnostic, scale = 3} = {}) {
   const total = required.copy();
   let capacity = 0;
   let exclusive = false;
   for (const group of timingGroups(targets)) {
     const cap = group.length * maxDurationMs;
-    const {end, reserved} = timingRoom(group);
+    const {end, reserved} = timingRoom(group, diagnostic);
     if (reserved.compare(end - cap) < 0) {
       capacity += cap;
       continue;
@@ -1151,9 +1179,9 @@ function exceedsTimingBudget(targets, required) {
     exclusive = true;
     capacity += end;
     const {whole, digits} = reserved.parts();
-    if (whole || digits) total.gap([decimalKey(whole + "." + digits), null], 3);
+    if (whole || digits) total.gap([decimalKey(whole + "." + digits), null], scale);
   }
-  const comparison = total.compare(3 * capacity);
+  const comparison = total.compare(scale * capacity);
   return comparison > 0 || (exclusive && comparison === 0);
 }
 
@@ -2049,6 +2077,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.fixedDurationOrderLeaveOneOut = fixedDurationOrderLeaveOneOut;
     error.fixedOrderCrossover = fixedOrderCrossover(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderScreens = fixedOrderScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
+    error.fixedOrderSumScreens = fixedOrderSumScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
     Object.assign(error, fixedRequirements, anyRequirements);
     if (exclusions.length) error.fixedDuration25PctExclusions = exclusions;
     error.fixedOrderSavingsLowerMs = {
@@ -2616,6 +2645,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
+        fixedOrderSumScreens: error.fixedOrderSumScreens,
         fixedDuration25PctExclusions: error.fixedDuration25PctExclusions,
         fixedOrder25PctRequirements: error.fixedOrder25PctRequirements,
         fixedOrder25PctSumRequirements: error.fixedOrder25PctSumRequirements,
