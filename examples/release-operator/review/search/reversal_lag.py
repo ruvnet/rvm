@@ -1757,19 +1757,42 @@ def next_reversal_sensitivity(slots, outcomes):
     observations before a match, never elapsed time. None means unreachable.
     These scenarios do not relabel receipts or contribute to replay totals.
     """
-    if not outcomes:
+    return _reversal_sensitivity_at(slots, outcomes, len(outcomes) - 1) if outcomes else []
+
+
+def recovery_reversal_sensitivity(slots, outcomes):
+    """Measure the last failure's remaining effect after paired passes.
+
+    Keep the observed suffix in both histories. Count receipts, not UTC
+    slots. Once the failure leaves the widest window no rule can see it.
+    """
+    if not outcomes or not all(outcomes[-1]):
         return []
+    oldest = max(0, len(outcomes) - max(WIDTHS))
+    for index in reversed(range(oldest, len(outcomes) - 1)):
+        if not all(outcomes[index]):
+            cases = _reversal_sensitivity_at(slots, outcomes, index)
+            for case in cases:
+                case["subsequent_passes"] = len(outcomes) - index - 1
+                case["changed_settings"] = [name for name, lag in case["as_recorded"].items()
+                                            if lag != case["if_check_passed"][name]]
+            return cases
+    return []
+
+
+def _reversal_sensitivity_at(slots, outcomes, index):
     cases = []
     for i, check in enumerate(("archive", "boot")):
-        if outcomes[-1][i]:
+        if outcomes[index][i]:
             continue
-        control = list(outcomes[-1])
+        control = list(outcomes[index])
         control[i] = True
+        alternate = outcomes[:index] + [tuple(control)] + outcomes[index + 1:]
         future = (i == 0, i == 1)
-        cases.append({"source_slot": slots[-1], "failed_check": check,
+        cases.append({"source_slot": slots[index], "failed_check": check,
                       "persistent_failure": "boot" if i == 0 else "archive",
                       "as_recorded": _persistent_lags(outcomes, future),
-                      "if_check_passed": _persistent_lags(outcomes[:-1] + [tuple(control)], future)})
+                      "if_check_passed": _persistent_lags(alternate, future)})
     return cases
 
 
@@ -2482,6 +2505,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         "disagreement_failed_audits": failed_audits,
         "persistence_scenarios": persistence_scenarios(slots, outcomes, start),
         "next_reversal_sensitivity": next_reversal_sensitivity(slots, outcomes),
+        "recovery_reversal_sensitivity": recovery_reversal_sensitivity(slots, outcomes),
         "recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
         "recorded_after_joint_failure": recorded_runs(after_joint=True),
         "recorded_after_both_passed": recorded_runs(after_both_passed=True),
