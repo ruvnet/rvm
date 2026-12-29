@@ -4330,6 +4330,65 @@ test("pooled timing cutoff permits equality at independent caps and skips ambigu
     e.anyOrder25PctSumRequirement === undefined && e.anyOrder25PctRequirement === undefined);
 });
 
+test("mixed missing timings exclude 25 percent only if keeping and swapping the joint failure both fail", () => {
+  const cap = 86400000;
+  const pass = receipt("archive", true, true);
+  pass.evidence.archive.elapsedMs = pass.evidence.boot.elapsedMs = cap;
+  const single = {...receipt("archive", true, false), id: "audit-2"};
+  single.evidence.boot.elapsedMs = cap;
+  delete single.evidence.archive.elapsedMs;
+  const joint = {...receipt("boot", false, false), id: "audit-3"};
+  delete joint.evidence.boot.elapsedMs;
+  const extra = {...receipt("boot", true, true), id: "audit-4"};
+  extra.evidence.archive.elapsedMs = 3;
+  extra.evidence.boot.elapsedMs = 0;
+  // Two passing checks plus the failed boot cost three caps. Keeping a
+  // zero duration joint failure permits equality. With 3 ms extra, only
+  // swapping both rows can suffice, at 4 * joint archive <= 3 * cap - 3.
+  for (const [tail, archive, first, excluded] of [
+    [[], cap, 0, false], [[extra], (3 * cap - 3) / 4, cap, false], [[extra], (3 * cap - 3) / 4 + 1, cap, true]
+  ]) {
+    joint.evidence.archive.elapsedMs = archive;
+    const rows = [pass, single, joint, ...tail];
+    assert.throws(() => run(...rows), e => {
+      assert.equal(e.message, "Full paired check durations required");
+      assert.equal(e.anyOrder25PctSumRequirement, undefined);
+      assert.equal(e.fixedDuration25PctExclusions?.includes("anyOrder") ?? false, excluded);
+      return true;
+    });
+    const complete = structuredClone(rows);
+    complete[1].evidence.archive.elapsedMs = cap;
+    complete[2].evidence.boot.elapsedMs = first;
+    assert.equal(run(...complete).fixedDuration25PctExclusions.includes("anyOrder"), excluded);
+  }
+});
+
+test("keeping an untimed joint failure still reserves its work on the shared deadline", () => {
+  const rows = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [anchor, joint, single, tail] = rows;
+  const start = 4 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  joint.evidence.archive = {ok: false};
+  joint.evidence.boot = {ok: false, elapsedMs: 6};
+  single.evidence.order.reverse();
+  single.evidence.boot = {ok: true, bootMs: 2};
+  single.evidence.archive = {ok: false, elapsedMs: 6};
+  tail.evidence.archive.elapsedMs = 0;
+  tail.evidence.boot.elapsedMs = "token";
+  tail.verifiedAt = new Date(start + 17).toISOString();
+  // Keeping the joint order needs at least 2 ms of boot, swapping needs
+  // 10 ms across both missing checks. The shared deadline excludes 18 ms.
+  const bytes = JSON.stringify({schema: 1, generation: 4, lastSlot: 4, receipts: rows});
+  for (const token of ["3.99999999999999999", "4", "4.00000000000000001"]) {
+    const state = parseReplaySource(bytes.replace('"token"', token));
+    assert.throws(() => replayWindow([state], 2, 3), e => {
+      assert.equal(e.message, "Full paired check durations required");
+      assert.equal(e.fixedDuration25PctExclusions?.includes("anyOrder") ?? false, token !== "3.99999999999999999");
+      return true;
+    });
+  }
+});
+
 test("pooled timing cutoff counts each shared deadline once at source precision", () => {
   const rows = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
   const [anchor, a, b, tail] = rows;
