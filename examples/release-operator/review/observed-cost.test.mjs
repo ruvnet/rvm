@@ -111,6 +111,7 @@ test("a rolling history can span the full 90 day trial", () => {
   assert.throws(() => replay(snapshot(rows.slice(0, 65))), /64/);
   assert.deepEqual(replayHistory(history), {
     model: "observed-cost-replay-v1", cases: 360,
+    fixedDuration25PctExclusions: ["archiveFirst", "bootFirst", "anyOrder"],
     fixedDurationSwapPenalty: {lowerMs: 16470, extraMs: 16470, v1ExtraMs: 1800},
     totalDiagnosticElapsed: {lowerMs: 21240, upperMs: 21240, observedMs: 21240, v1ModeledMs: 10440},
     reportingDelayP95: {rank: 342, observedMs: 13.25, v1ModeledMs: 24},
@@ -202,6 +203,19 @@ test("only canonical string receipt IDs contribute to replay", () => {
   }
   assert.equal(run({...row, id: "audit-0"}, row).cases, 2);
 });
+test("complete replay distinguishes fixed orders, per audit choices and zero delay", () => {
+  const a = receipt("archive", true, false);
+  const b = {...receipt("archive", false, true), id: "audit-2"};
+  for (const {evidence} of [a, b]) evidence.archive.elapsedMs = evidence.boot.elapsedMs = 3;
+  // Both fixed orders cost 9 ms. Choosing per audit costs 6 ms.
+  assert.deepEqual(run(a, b).fixedDuration25PctExclusions, ["archiveFirst", "bootFirst"]);
+  // Recorded delay rises to 12 ms, so each fixed order saves exactly 25%.
+  b.evidence.order.reverse();
+  assert.deepEqual(run(a, b).fixedDuration25PctExclusions, []);
+  for (const {evidence} of [a, b]) evidence.archive.elapsedMs = evidence.boot.elapsedMs = 0;
+  assert.equal(run(a, b).fixedDuration25PctExclusions, null);
+});
+
 test("all eight recorded outcomes reproduce the v1 score alongside measured delay",()=>{
   for (const first of ["archive","boot"]) for (const a of [false,true]) for(const b of [false,true]) {
     const row=receipt(first,a,b);
@@ -211,6 +225,8 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     const extraMs = Math.max(0, first === "archive" ? difference : -difference);
     assert.deepEqual(run(row), {
       model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
+      fixedDuration25PctExclusions: first === "boot" && !a
+        ? ["bootFirst"] : ["archiveFirst", "bootFirst", "anyOrder"],
       fixedDurationSwapPenalty: {
         lowerMs: extraMs, extraMs,
         v1ExtraMs: Math.max(0, (first === "archive" ? (!b ? 5 : 29) : (!a ? 24 : 29)) - model)
