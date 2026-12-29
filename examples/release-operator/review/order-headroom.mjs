@@ -202,6 +202,7 @@ function summarize({ receipts, score }) {
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs: sumPairedDeltas(minimumDurations),
     fixedDurationBootFirstMinusArchiveFirstMs: score.fixedDurationBootFirstMinusArchiveFirstMs,
     fixedDurationOrderLeaveOneOut: score.fixedDurationOrderLeaveOneOut,
+    fixedDuration25PctExclusions: score.fixedDuration25PctExclusions,
     fixedOrderDelayMs: {archiveFirst: sumPairedDeltas(archiveDurations),
                        bootFirst: sumPairedDeltas(bootDurations)},
     bestFixedExcessOverHindsightMs: Math.min(sumPairedDeltas(hindsightPenalties.archive),
