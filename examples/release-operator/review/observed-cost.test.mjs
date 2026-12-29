@@ -722,19 +722,18 @@ test("a first failure with a measured duration can be compared to v1 in the reco
   }
 });
 
-test("rounded guest startup bounds which missing boot timings could change failure order", () => {
-  const rows = [9, 9.5, 9.75, 1].map((archiveMs, i) => {
+test("missing failed boot durations can be zero even for short archive checks", () => {
+  const rows = [0, 9.5, 9.75, 1].map((archiveMs, i) => {
     const row = receipt("archive", i === 3, false);
     row.id = "audit-" + i;
     row.evidence.archive.elapsedMs = archiveMs;
-    row.evidence.boot.bootMs = 10;
     delete row.evidence.boot.elapsedMs;
     return row;
   });
   assert.throws(() => run(...rows), error => {
-    assert.deepEqual(error.timingPriorityIds, ["audit-2", "audit-3"]);
+    assert.deepEqual(error.timingPriorityIds, ["audit-1", "audit-2", "audit-3"]);
     assert.equal(error.coverage.missingBoot, 4);
-    assert.equal(error.incompleteFixedDurationSavingsUpperMs, 1.25);
+    assert.equal(error.incompleteFixedDurationSavingsUpperMs, 20.25);
     assert.equal(error.observedDelayMs, undefined);
     return true;
   });
@@ -807,8 +806,7 @@ test("mixed timing coverage bounds savings across every retained receipt", () =>
   const timed = receipt("boot", false, false); // Swapping saves 45.75 - 13.25.
   const missing = receipt("archive", false, false);
   missing.id = "audit-2";
-  missing.evidence.archive.elapsedMs = 10;
-  missing.evidence.boot.bootMs = 9;
+  missing.evidence.archive.elapsedMs = 1.5;
   delete missing.evidence.boot.elapsedMs;
   const snapshot = {schema: 1, receipts: [timed, missing]};
   assert.throws(() => replayHistory([snapshot, snapshot]), error => {
@@ -833,11 +831,11 @@ test("incomplete replay bounds reporting delay using only checks reached before 
   for (const first of ["archive", "boot"]) for (const firstOK of [true, false]) {
     const row = receipt(first, true, true);
     row.evidence[first].ok = firstOK;
-    row.evidence.boot.bootMs = 10;
+    if (row.evidence.boot.ok) row.evidence.boot.bootMs = 10;
     delete row.evidence.boot.elapsedMs;
     const timed = {...receipt("boot", false, false), id: "audit-2"};
     const checkpoint = {schema: 1, receipts: [row, timed]};
-    const firstLower = first === "archive" ? 13.25 : 9.5;
+    const firstLower = first === "archive" ? 13.25 : (firstOK ? 9.5 : 0);
     const secondLower = first === "archive" ? 9.5 : 13.25;
     assert.throws(() => replayHistory([checkpoint, checkpoint]), error => {
       assert.equal(error.retainedReportingDelayLowerMs, 45.75 + firstLower + (firstOK ? secondLower : 0));
@@ -855,10 +853,10 @@ test("partial timing bounds enclose both endpoint completions for every outcome 
   for (const first of ["archive", "boot"]) for (const missing of ["archive", "boot"]) {
     for (const archiveOK of [true, false]) for (const bootOK of [true, false]) {
       const row = receipt(first, archiveOK, bootOK);
-      row.evidence.boot.bootMs = 10;
+      if (bootOK) row.evidence.boot.bootMs = 10;
       delete row.evidence[missing].elapsedMs;
       const second = row.evidence.order[1];
-      const savings = [missing === "boot" ? 9.5 : 0, 86400000].map(duration => {
+      const savings = [missing === "boot" && bootOK ? 9.5 : 0, 86400000].map(duration => {
         const e = structuredClone(row.evidence);
         e[missing].elapsedMs = duration;
         const delay = (a, b) => e[a].elapsedMs + (e[a].ok ? e[b].elapsedMs : 0);
@@ -880,9 +878,8 @@ test("recovering the widest timing interval removes the most savings uncertainty
   delete fixed.evidence.boot.elapsedMs; // The saving is exactly 100 ms.
   const uncertain = receipt("archive", false, false);
   uncertain.id = "audit-2";
-  uncertain.evidence.archive.elapsedMs = 12;
-  delete uncertain.evidence.boot.elapsedMs;
-  uncertain.evidence.boot.bootMs = 5; // The saving is between 0 and 7.5 ms.
+  uncertain.evidence.archive.elapsedMs = 7.5;
+  delete uncertain.evidence.boot.elapsedMs; // The saving is between 0 and 7.5 ms.
   const tied = {...structuredClone(uncertain), id: "audit-3"};
   const snapshot = {schema: 1, receipts: [fixed, uncertain, tied]};
   assert.throws(() => replayHistory([snapshot, snapshot]), error => {
@@ -998,14 +995,13 @@ test("incomplete pairs bound relative savings without publishing a timing score"
   }
   checkBound(0);
   row.evidence.boot.ok = false;
-  row.evidence.boot.bootMs = 40;
-  checkBound(13.25 / (13.25 + 39.5));
+  checkBound(1); // No positive lower bound on a failed boot without a duration.
   delete row.evidence.archive.elapsedMs;
+  row.evidence.boot.elapsedMs = 39.5;
   checkBound(86400000 / (86400000 + 39.5));
   row.evidence.boot.elapsedMs = 86400000;
   checkBound(0.5);
   delete row.evidence.boot.elapsedMs;
-  delete row.evidence.boot.bootMs;
   checkBound(null);
 });
 
@@ -1132,6 +1128,35 @@ test("positive possible savings can coexist with a fixed order regression", () =
     assert.equal(error.observedDelayMs, undefined);
     return true;
   });
+});
+
+test("a failed boot cannot use startup metadata to erase a recoverable timing", () => {
+  const row = receipt("archive", false, false);
+  row.evidence.archive.elapsedMs = 9;
+  delete row.evidence.boot.elapsedMs;
+  const snapshot = {schema: 1, receipts: [row]};
+  assert.throws(() => run(row), error => {
+    assert.deepEqual(error.timingPriorityIds, ["audit-1"]);
+    assert.equal(error.incompleteFixedDurationSavingsUpperMs, 9);
+    return true;
+  });
+  for (const check of ["boot", "archive"]) {
+    row.evidence[check].bootMs = 10;
+    assert.throws(() => run(row), /guest startup/);
+    assert.throws(() => replayHistory([snapshot]), /guest startup/);
+    assert.throws(() => receiptWindowCoverage([snapshot], 1, 1), /guest startup/);
+    delete row.evidence[check].bootMs;
+  }
+  row.evidence.boot.elapsedMs = 1;
+  const archiveFirst = run(row);
+  assert.equal(archiveFirst.observedDelayMs, 9);
+  assert.equal(archiveFirst.v1ModeledDelayMs, 24);
+  row.evidence.order.reverse();
+  const bootFirst = run(row);
+  assert.equal(bootFirst.observedDelayMs, 1);
+  assert.equal(bootFirst.v1ModeledDelayMs, 5);
+  row.evidence.boot.bootMs = 0;
+  assert.throws(() => run(row), /guest startup/);
 });
 
 test("internal v1 probe failures cannot carry a successful probe payload into replay", () => {
