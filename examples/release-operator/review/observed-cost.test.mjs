@@ -4185,6 +4185,115 @@ test("joint failure swap counts agree with paired rankings across rounded ties",
   }
 });
 
+test("one long archive can carry a pooled 25% result while the other cannot", () => {
+  const pass = receipt("archive", true, true);
+  pass.evidence.archive.elapsedMs = 12;
+  pass.evidence.boot.elapsedMs = 6;
+  const [a, b] = [1, 2].map(ms => ({...receipt("archive", true, false), id: "audit-" + (ms + 1)}));
+  for (const [row, ms] of [[a, 1], [b, 2]]) {
+    delete row.evidence.archive.elapsedMs;
+    row.evidence.boot.elapsedMs = ms;
+  }
+  const read = () => {
+    let report;
+    assert.throws(() => run(pass, a, b), error => {
+      report = error;
+      return error.observedDelayMs === undefined && error.message === "Full paired check durations required";
+    });
+    return report;
+  };
+  // Pooled x+y need only reach 7. With either boot failure omitted
+  // the archive on the remaining failure must reach 19/3 or 20/3 ms.
+  assert.deepEqual(read().fixedOrder25PctOmissions, [
+    {fixedOrder: "bootFirst", omittedId: a.id, remainingTimingCount: 1, soleRemainingId: b.id,
+     minimumRemainingTotalMs: {numerator: "20", denominator: 3}, ruledOut: false},
+    {fixedOrder: "bootFirst", omittedId: b.id, remainingTimingCount: 1, soleRemainingId: a.id,
+     minimumRemainingTotalMs: {numerator: "19", denominator: 3}, ruledOut: false}
+  ]);
+  a.evidence.archive.elapsedMs = 7;
+  const partial = read();
+  assert.equal(partial.fixedOrder25PctRequirements, undefined);
+  assert.equal(partial.fixedOrder25PctOmissions[0].minimumRemainingTotalMs.numerator, "20");
+  assert.equal(partial.fixedOrder25PctOmissions[1].remainingTimingCount, 0);
+  assert.equal(partial.fixedOrder25PctOmissions[1].ruledOut, false);
+  b.evidence.archive.elapsedMs = 0;
+  assert.ok(!run(pass, a, b).fixedDuration25PctExclusions.includes("bootFirst"));
+  assert.ok(run(pass, b).fixedDuration25PctExclusions.includes("bootFirst"));
+  assert.ok(!run(pass, a).fixedDuration25PctExclusions.includes("bootFirst"));
+});
+
+test("omission cutoffs match direct replays for mixed failures in either order", () => {
+  const incomplete = rows => {
+    let report;
+    assert.throws(() => run(...rows), error => {
+      report = error;
+      return error.message === "Full paired check durations required";
+    });
+    return report;
+  };
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const rows = [receipt(first, true, true)];
+    for (let i = 0; i < 3; i++) {
+      const row = {...receipt(first, false, false), id: "audit-" + (i + 2)};
+      row.evidence[first] = {ok: i === 1};
+      row.evidence[second].elapsedMs = i + 1;
+      rows.push(row);
+    }
+    // With no shared deadlines, dropping a contribution must agree with
+    // physically removing the row. Fill a joint and then a single failure.
+    for (const timed of [1, 2]) {
+      rows[timed].evidence[first].elapsedMs = 2;
+      const omissions = incomplete(rows).fixedOrder25PctOmissions;
+      assert.equal(omissions.length, 3);
+      for (const entry of omissions) {
+        const rest = rows.filter(row => row.id !== entry.omittedId);
+        assert.equal(entry.fixedOrder, second + "First");
+        if (!entry.remainingTimingCount) {
+          assert.ok(run(...rest).fixedDuration25PctExclusions.includes(entry.fixedOrder));
+          assert.equal(entry.ruledOut, true);
+          assert.equal(entry.minimumRemainingTotalMs, null);
+        } else {
+          const direct = incomplete(rest);
+          const cutoff = entry.remainingTimingCount === 1
+            ? direct.fixedOrder25PctRequirements[0].minimumElapsedMs
+            : direct.fixedOrder25PctSumRequirements[0].minimumTotalElapsedMs;
+          assert.deepEqual(entry.minimumRemainingTotalMs, cutoff);
+          assert.equal(entry.ruledOut, false);
+        }
+      }
+    }
+  }
+});
+
+test("omitting a joint failure keeps its work in the shared timing budget", () => {
+  const rows = [1, 2, 3, 4].map(i => ({...receipt("boot", true, true), id: "audit-" + i}));
+  const [anchor, joint, single, tail] = rows;
+  const start = 4 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  joint.evidence.boot = {ok: false};
+  joint.evidence.archive = {ok: false, elapsedMs: 3};
+  single.evidence.boot = {ok: true, bootMs: 2};
+  single.evidence.archive = {ok: false, elapsedMs: 6};
+  tail.evidence.boot.elapsedMs = "token";
+  tail.evidence.archive.elapsedMs = 0;
+  tail.verifiedAt = new Date(start + 15).toISOString();
+  // For the joint failure alone, 4 * 3 <= 3 * boot. The omitted
+  // single still reserves 6 + 1.5 ms. 3 + 4 + 7.5 + tail must be < 16.
+  const raw = JSON.stringify({schema: 1, generation: 4, lastSlot: 4, receipts: rows});
+  for (const token of ["1.49999999999999999", "1.5", "1.50000000000000001"]) {
+    const snapshot = parseReplaySource(raw.replace('"token"', token));
+    assert.throws(() => replayWindow([snapshot], 2, 3), error => {
+      const [withoutJoint, withoutSingle] = error.fixedOrder25PctOmissions;
+      assert.equal(withoutJoint.minimumRemainingTotalMs.numerator, "6");
+      assert.equal(withoutJoint.ruledOut, false);
+      assert.equal(withoutSingle.minimumRemainingTotalMs.numerator, "12");
+      assert.equal(withoutSingle.ruledOut, token !== "1.49999999999999999");
+      return true;
+    });
+  }
+});
+
 test("fixed order must recover its opposing failure penalty across both missing timings", () => {
   const opposing = receipt("archive", false, true);
   opposing.evidence.archive.elapsedMs = 2;
