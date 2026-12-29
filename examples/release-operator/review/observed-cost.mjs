@@ -966,17 +966,17 @@ function fixedOrderScreens(rows, missing) {
 
 // Necessary timing evidence only. With fixed check durations, a 25%
 // reduction requires 4 * fixed delay <= 3 * recorded delay. A check
-// counted only in the recorded delay has coefficient -3. If just one
-// such duration is missing, put all other unknowns at their floors.
+// counted only in the recorded delay has coefficient -3. Pool those
+// missing durations per fixed order and put all other unknowns at their floors.
 // Keep the cutoff as an exact fraction, including repeating thirds.
 function fixedOrder25PctRequirements(receipts, failures) {
   const requirements = [];
+  const sums = [];
   for (const fixed of ["archive", "boot"]) {
     const diagnostic = fixed === "archive" ? "boot" : "archive";
     const targets = failures.filter(row => row.evidence.order[0] === diagnostic &&
       row[fixed + "Failed"] && row.evidence[diagnostic].elapsedMs === undefined);
-    if (targets.length !== 1) continue;
-    const [target] = targets;
+    if (!targets.length) continue;
     const required = workClock();
     for (const {evidence: e} of receipts) {
       const [first, second] = e.order;
@@ -987,11 +987,19 @@ function fixedOrder25PctRequirements(receipts, failures) {
     }
     // No additional duration is necessary if the floors already suffice.
     if (required.compare(0) <= 0) continue;
-    required.chargeCheck(target.evidence, diagnostic, 3);
-    requirements.push({id: target.id, diagnostic, fixedOrder: fixed + "First",
-      ...durationRequirement(target, required)});
+    for (const target of targets) required.chargeCheck(target.evidence, diagnostic, 3);
+    const fixedOrder = fixed + "First";
+    if (targets.length === 1) {
+      const [target] = targets;
+      requirements.push({id: target.id, diagnostic, fixedOrder, ...durationRequirement(target, required)});
+    } else {
+      sums.push({fixedOrder, ...sumRequirement(targets, required)});
+    }
   }
-  return requirements.length ? requirements : undefined;
+  return {
+    fixedOrder25PctRequirements: requirements.length ? requirements : undefined,
+    fixedOrder25PctSumRequirements: sums.length ? sums : undefined
+  };
 }
 
 // Necessary, never sufficient. Allow a different order on every audit,
@@ -1040,11 +1048,15 @@ function anyOrder25PctRequirements(receipts, failures) {
     return {anyOrder25PctRequirement: {id: target.id, diagnostic,
       ...durationRequirement(target, required)}};
   }
-  return {anyOrder25PctSumRequirement: {
+  return {anyOrder25PctSumRequirement: sumRequirement(targets, required)};
+}
+
+function sumRequirement(targets, required) {
+  return {
     timings: targets.map(({id, evidence}) => ({id, diagnostic: evidence.order[0]})),
     minimumTotalElapsedMs: thirds(required),
     ruledOut: exceedsTimingBudget(targets, required)
-  }};
+  };
 }
 
 function thirds(required) {
@@ -1979,7 +1991,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.fixedDurationOrderLeaveOneOut = fixedDurationOrderLeaveOneOut;
     error.fixedOrderCrossover = fixedOrderCrossover(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderScreens = fixedOrderScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
-    error.fixedOrder25PctRequirements = fixedOrder25PctRequirements(receipts, fixedOrderFailures);
+    Object.assign(error, fixedOrder25PctRequirements(receipts, fixedOrderFailures));
     Object.assign(error, anyOrder25PctRequirements(receipts, fixedOrderFailures));
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
@@ -2543,6 +2555,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
         fixedOrder25PctRequirements: error.fixedOrder25PctRequirements,
+        fixedOrder25PctSumRequirements: error.fixedOrder25PctSumRequirements,
         anyOrder25PctRequirement: error.anyOrder25PctRequirement,
         anyOrder25PctSumRequirement: error.anyOrder25PctSumRequirement,
         fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
