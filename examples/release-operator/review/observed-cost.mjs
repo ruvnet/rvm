@@ -964,6 +964,50 @@ function fixedOrderScreens(rows, missing) {
   return screens;
 }
 
+// Necessary timing evidence only. With fixed check durations, a 25%
+// reduction requires 4 * fixed delay <= 3 * recorded delay. A check
+// counted only in the recorded delay has coefficient -3. If just one
+// such duration is missing, put all other unknowns at their floors.
+// Keep the cutoff as an exact fraction, including repeating thirds.
+function fixedOrder25PctRequirements(receipts, failures) {
+  const requirements = [];
+  for (const fixed of ["archive", "boot"]) {
+    const diagnostic = fixed === "archive" ? "boot" : "archive";
+    const targets = failures.filter(row => row.evidence.order[0] === diagnostic &&
+      row[fixed + "Failed"] && row.evidence[diagnostic].elapsedMs === undefined);
+    if (targets.length !== 1) continue;
+    const [target] = targets;
+    const required = workClock();
+    for (const {evidence: e} of receipts) {
+      const [first, second] = e.order;
+      required.chargeCheck(e, fixed, 4);
+      if (e[fixed].ok) required.chargeCheck(e, diagnostic, 4);
+      required.chargeCheck(e, first, -3);
+      if (e[first].ok) required.chargeCheck(e, second, -3);
+    }
+    // No additional duration is necessary if the floors already suffice.
+    if (required.compare(0) <= 0) continue;
+    required.chargeCheck(target.evidence, diagnostic, 3);
+    const {whole, digits} = required.parts();
+    const numerator = whole + (digits ? "." + digits : "");
+    let ruledOut = required.compare(3 * maxDurationMs) > 0;
+    if (!ruledOut && target.slotElapsedMs !== undefined) {
+      const reserved = target.budget?.tieClock() ?? workClock();
+      if (!target.budget) reserved.charge(target.evidence);
+      reserved.chargeCheck(target.evidence, diagnostic, -1);
+      const work = reserved.parts();
+      const total = required.copy();
+      if (work.whole || work.digits)
+        total.gap([decimalKey(work.whole + "." + work.digits), null], 3);
+      const end = target.budget?.duration ?? (target.slotElapsedMs + 1);
+      ruledOut = total.compare(3 * end) >= 0;
+    }
+    requirements.push({id: target.id, diagnostic, fixedOrder: fixed + "First",
+      minimumElapsedMs: {numerator, denominator: 3}, ruledOut});
+  }
+  return requirements.length ? requirements : undefined;
+}
+
 function orderTieAtFloors(rows, missing, diagnostic) {
   const other = diagnostic === "archive" ? "boot" : "archive";
   const [id] = missing[diagnostic];
@@ -1850,6 +1894,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.fixedDurationOrderLeaveOneOut = fixedDurationOrderLeaveOneOut;
     error.fixedOrderCrossover = fixedOrderCrossover(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderScreens = fixedOrderScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
+    error.fixedOrder25PctRequirements = fixedOrder25PctRequirements(receipts, fixedOrderFailures);
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
       bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
@@ -2411,6 +2456,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
+        fixedOrder25PctRequirements: error.fixedOrder25PctRequirements,
         fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
         fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
