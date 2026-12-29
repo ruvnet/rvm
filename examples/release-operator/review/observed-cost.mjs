@@ -969,14 +969,13 @@ function fixedOrderScreens(rows, missing) {
 // counted only in the recorded delay has coefficient -3. Pool those
 // missing durations per fixed order and put all other unknowns at their floors.
 // Keep the cutoff as an exact fraction, including repeating thirds.
-function fixedOrder25PctRequirements(receipts, failures) {
+function fixedOrder25PctRequirements(receipts, failures, exclusions) {
   const requirements = [];
   const sums = [];
   for (const fixed of ["archive", "boot"]) {
     const diagnostic = fixed === "archive" ? "boot" : "archive";
     const targets = failures.filter(row => row.evidence.order[0] === diagnostic &&
       row[fixed + "Failed"] && row.evidence[diagnostic].elapsedMs === undefined);
-    if (!targets.length) continue;
     const required = workClock();
     for (const {evidence: e} of receipts) {
       const [first, second] = e.order;
@@ -987,14 +986,18 @@ function fixedOrder25PctRequirements(receipts, failures) {
     }
     // No additional duration is necessary if the floors already suffice.
     if (required.compare(0) <= 0) continue;
-    for (const target of targets) required.chargeCheck(target.evidence, diagnostic, 3);
     const fixedOrder = fixed + "First";
-    if (targets.length === 1) {
-      const [target] = targets;
-      requirements.push({id: target.id, diagnostic, fixedOrder, ...durationRequirement(target, required)});
-    } else {
-      sums.push({fixedOrder, ...sumRequirement(targets, required)});
+    // With all possible savings timed, remaining unknowns can only
+    // increase this positive deficit. Equality still permits the target.
+    if (!targets.length) {
+      exclusions.push(fixedOrder);
+      continue;
     }
+    for (const target of targets) required.chargeCheck(target.evidence, diagnostic, 3);
+    const bound = timingRequirement(targets, required);
+    if (bound.ruledOut) exclusions.push(fixedOrder);
+    if (targets.length === 1) requirements.push({fixedOrder, ...bound});
+    else sums.push({fixedOrder, ...bound});
   }
   return {
     fixedOrder25PctRequirements: requirements.length ? requirements : undefined,
@@ -1009,10 +1012,9 @@ function fixedOrder25PctRequirements(receipts, failures) {
 // min(x, 4y-3x) on joint failure. Only an unknown x with a failed
 // second check can help by increasing. When multiple first checks
 // are missing, their sum has a single cutoff only on the linear branch.
-function anyOrder25PctRequirements(receipts, failures) {
+function anyOrder25PctRequirements(receipts, failures, exclusions) {
   const targets = failures.filter(({evidence: e}) =>
     !e[e.order[1]].ok && e[e.order[0]].elapsedMs === undefined);
-  if (!targets.length) return {};
   const joint = targets.find(({evidence: e}) => !e[e.order[0]].ok);
   // An untimed joint failure may keep the recorded order. Its contribution
   // then depends on the individual duration, even at a fixed sum.
@@ -1036,26 +1038,31 @@ function anyOrder25PctRequirements(receipts, failures) {
     }
   }
   if (required.compare(0) <= 0) return {};
+  if (!targets.length) {
+    exclusions.push("anyOrder");
+    return {};
+  }
   // If a joint failure must be swapped, it charges four times the second
   // check. Otherwise remove the first check floors already subtracted.
   if (joint) required.chargeCheck(joint.evidence, joint.evidence.order[1], 4);
   else {
     for (const {evidence: e} of targets) required.chargeCheck(e, e.order[0], 3);
   }
-  const [target] = targets;
-  const [diagnostic] = target.evidence.order;
-  if (targets.length === 1) {
-    return {anyOrder25PctRequirement: {id: target.id, diagnostic,
-      ...durationRequirement(target, required)}};
-  }
-  return {anyOrder25PctSumRequirement: sumRequirement(targets, required)};
+  const bound = timingRequirement(targets, required);
+  if (bound.ruledOut) exclusions.push("anyOrder");
+  return targets.length === 1 ? {anyOrder25PctRequirement: bound} : {anyOrder25PctSumRequirement: bound};
 }
 
-function sumRequirement(targets, required) {
+function timingRequirement(targets, required) {
+  const ruledOut = exceedsTimingBudget(targets, required);
+  if (targets.length === 1) {
+    const [target] = targets;
+    return {id: target.id, diagnostic: target.evidence.order[0], minimumElapsedMs: thirds(required), ruledOut};
+  }
   return {
     timings: targets.map(({id, evidence}) => ({id, diagnostic: evidence.order[0]})),
     minimumTotalElapsedMs: thirds(required),
-    ruledOut: exceedsTimingBudget(targets, required)
+    ruledOut
   };
 }
 
@@ -1099,10 +1106,6 @@ function exceedsTimingBudget(targets, required) {
   }
   const comparison = total.compare(3 * capacity);
   return comparison > 0 || (exclusive && comparison === 0);
-}
-
-function durationRequirement(target, required) {
-  return {minimumElapsedMs: thirds(required), ruledOut: exceedsTimingBudget([target], required)};
 }
 
 function orderTieAtFloors(rows, missing, diagnostic) {
@@ -1991,8 +1994,12 @@ function replayReceipts(receipts, previousSlot = -1,
     error.fixedDurationOrderLeaveOneOut = fixedDurationOrderLeaveOneOut;
     error.fixedOrderCrossover = fixedOrderCrossover(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderScreens = fixedOrderScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
-    Object.assign(error, fixedOrder25PctRequirements(receipts, fixedOrderFailures));
-    Object.assign(error, anyOrder25PctRequirements(receipts, fixedOrderFailures));
+    // These are one-sided exclusions for retained receipts at fixed
+    // durations. Absence of an exclusion never certifies a measured gain.
+    const exclusions = [];
+    Object.assign(error, fixedOrder25PctRequirements(receipts, fixedOrderFailures, exclusions));
+    Object.assign(error, anyOrder25PctRequirements(receipts, fixedOrderFailures, exclusions));
+    if (exclusions.length) error.fixedDuration25PctExclusions = exclusions;
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
       bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
@@ -2554,6 +2561,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
+        fixedDuration25PctExclusions: error.fixedDuration25PctExclusions,
         fixedOrder25PctRequirements: error.fixedOrder25PctRequirements,
         fixedOrder25PctSumRequirements: error.fixedOrder25PctSumRequirements,
         anyOrder25PctRequirement: error.anyOrder25PctRequirement,
