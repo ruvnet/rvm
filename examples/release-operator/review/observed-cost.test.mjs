@@ -4167,6 +4167,95 @@ test("joint failure swap counts agree with paired rankings across rounded ties",
   }
 });
 
+test("fixed order must recover its opposing failure penalty across both missing timings", () => {
+  const opposing = receipt("archive", false, true);
+  opposing.evidence.archive.elapsedMs = 2;
+  opposing.evidence.boot.elapsedMs = 4;
+  const failures = [1, 2].map(ms => {
+    const row = receipt("archive", true, false);
+    row.id = "audit-" + (ms + 1);
+    row.evidence.archive = {ok: true};
+    row.evidence.boot.elapsedMs = ms;
+    return row;
+  });
+  // Recorded delay is 5+x+y. Always running boot first costs 9,
+  // while choosing the cheaper order on each row costs only 5.
+  assert.throws(() => run(opposing, ...failures), e => {
+    assert.equal(e.observedDelayMs, undefined);
+    assert.equal(e.fixedOrder25PctRequirements, undefined);
+    assert.deepEqual(e.fixedOrder25PctSumRequirements, [{
+      fixedOrder: "bootFirst", timings: failures.map(({id}) => ({id, diagnostic: "archive"})),
+      minimumTotalElapsedMs: {numerator: "21", denominator: 3}, ruledOut: false
+    }]);
+    assert.equal(e.anyOrder25PctSumRequirement.minimumTotalElapsedMs.numerator, "5");
+    return true;
+  });
+  failures[0].evidence.archive.elapsedMs = 3;
+  assert.throws(() => run(opposing, ...failures), e => {
+    assert.equal(e.fixedOrder25PctSumRequirements, undefined);
+    assert.equal(e.fixedOrder25PctRequirements[0].minimumElapsedMs.numerator, "12");
+    return true;
+  });
+  for (const ms of [3.75, 4]) {
+    failures[1].evidence.archive.elapsedMs = ms;
+    const rows = [opposing, ...failures];
+    const fixed = structuredClone(rows);
+    for (const row of fixed) row.evidence.order.reverse();
+    const recorded = run(...rows);
+    assert.equal(4 * run(...fixed).observedDelayMs <= 3 * recorded.observedDelayMs, ms === 4);
+    assert.equal(recorded.v1ModeledDelayMs, 82);
+  }
+});
+
+test("fixed order removes both startup floors and respects one exclusive deadline", () => {
+  const rows = [1, 2, 3, 4].map(slot => ({...receipt("boot", true, true), id: "audit-" + slot}));
+  const [anchor, a, b, tail] = rows;
+  const start = 4 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  for (const row of [a, b]) {
+    row.evidence.boot = {ok: true, bootMs: 2};
+    row.evidence.archive = {ok: false, elapsedMs: 6};
+  }
+  tail.evidence.archive.elapsedMs = 0;
+  tail.evidence.boot.elapsedMs = "token";
+  tail.verifiedAt = new Date(start + 17).toISOString();
+  // A 12 ms fixed delay needs 16 ms recorded. The two unknown boot
+  // durations must sum to 4 ms, including the 3 ms already reserved.
+  const source = JSON.stringify({schema: 1, generation: 4, lastSlot: 4, receipts: rows});
+  for (const token of ["1.99999999999999999", "2", "2.00000000000000001"]) {
+    const state = parseReplaySource(source.replace('"token"', token));
+    assert.throws(() => replayWindow([state], 2, 3), e => {
+      assert.deepEqual(e.fixedOrder25PctSumRequirements, [{
+        fixedOrder: "archiveFirst", timings: [a, b].map(({id}) => ({id, diagnostic: "boot"})),
+        minimumTotalElapsedMs: {numerator: "12", denominator: 3}, ruledOut: token !== "1.99999999999999999"
+      }]);
+      return true;
+    });
+  }
+});
+
+test("fixed order separates opposite timing pools and includes joint failures", () => {
+  const rows = ["boot", "boot", "archive", "archive"].map((first, i) => {
+    const row = receipt(first, false, false);
+    row.id = "audit-" + (i + 1);
+    delete row.evidence[first].elapsedMs;
+    row.evidence[row.evidence.order[1]].elapsedMs = i + 1;
+    return row;
+  });
+  // On joint failures the fixed policy pays the second check in
+  // the swapped rows and the unknown first check at its floor elsewhere.
+  assert.throws(() => run(...rows), e => {
+    assert.equal(e.anyOrder25PctSumRequirement, undefined);
+    assert.deepEqual(e.fixedOrder25PctSumRequirements, [
+      {fixedOrder: "archiveFirst", timings: rows.slice(0, 2).map(({id}) => ({id, diagnostic: "boot"})),
+        minimumTotalElapsedMs: {numerator: "12", denominator: 3}, ruledOut: false},
+      {fixedOrder: "bootFirst", timings: rows.slice(2).map(({id}) => ({id, diagnostic: "archive"})),
+        minimumTotalElapsedMs: {numerator: "28", denominator: 3}, ruledOut: false}
+    ]);
+    return true;
+  });
+});
+
 test("pooled timing cutoff survives a second boot failure and reduces to one timing after a join", () => {
   const pass = receipt("archive", true, true);
   pass.evidence.archive.elapsedMs = 12;
