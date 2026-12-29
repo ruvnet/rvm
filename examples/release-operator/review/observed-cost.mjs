@@ -1016,30 +1016,12 @@ function anyOrder25PctRequirements(receipts, failures, exclusions) {
   const targets = failures.filter(({evidence: e}) =>
     !e[e.order[1]].ok && e[e.order[0]].elapsedMs === undefined);
   const joints = targets.filter(({evidence: e}) => !e[e.order[0]].ok);
-  const independentCaps = joints.length > 1;
-  const joint = joints.length === 1 ? joints[0] : undefined;
-  const capPenalty = decimalKey(String(3 * maxDurationMs));
   const required = workClock();
   for (const {evidence: e} of receipts) {
-    if (e === joint?.evidence) continue;
     const [first, second] = e.order;
-    if (independentCaps && !e[second].ok && e[first].elapsedMs === undefined) {
-      // Relax shared deadlines to independent caps. For two failures the
-      // best possible deficit is min(first floor, 4 * second floor - 3 * cap).
-      // A successful first check leaves only second floor - 3 * cap.
-      if (!e[first].ok) {
-        const swapMinusKeep = workClock(-3 * maxDurationMs);
-        swapMinusKeep.chargeCheck(e, second, 4);
-        swapMinusKeep.chargeCheck(e, first, -1);
-        if (swapMinusKeep.compare(0) >= 0) {
-          required.chargeCheck(e, first);
-          continue;
-        }
-      }
-      required.chargeCheck(e, second, e[first].ok ? 1 : 4);
-      required.gap([null, capPenalty]);
-      continue;
-    }
+    // A missing failed first check has a zero floor. Account for its
+    // optional swap only after the shared time budget is known.
+    if (!e[first].ok && !e[second].ok && e[first].elapsedMs === undefined) continue;
     if (e[second].ok) {
       required.chargeCheck(e, first);
       if (e[first].ok) required.chargeCheck(e, second);
@@ -1055,29 +1037,23 @@ function anyOrder25PctRequirements(receipts, failures, exclusions) {
     }
   }
   if (required.compare(0) <= 0) return {};
-  if (independentCaps || !targets.length) {
+  if (!targets.length) {
     exclusions.push("anyOrder");
     return {};
   }
-  // Replace the first check floors of single failures with unknowns.
-  const singles = joint ? targets.filter(row => row !== joint) : targets;
-  for (const {evidence: e} of singles) required.chargeCheck(e, e.order[0], 3);
-  if (joint) {
-    const e = joint.evidence;
-    const [first, second] = e.order;
-    if (singles.length) {
-      // Keeping the joint order contributes x, minimized at its floor.
-      // Swapping contributes 4y - 3x. The two branches have different
-      // timing pools, so neither cutoff alone describes the whole sample.
-      const keep = required.copy();
-      keep.chargeCheck(e, first);
-      if (!exceedsTimingBudget(singles, keep)) return {};
-    }
-    required.chargeCheck(e, second, 4);
-    if (singles.length) {
-      if (exceedsTimingBudget(targets, required)) exclusions.push("anyOrder");
-      return {};
-    }
+  for (const {evidence: e} of targets) {
+    if (e[e.order[0]].ok) required.chargeCheck(e, e.order[0], 3);
+  }
+  if (joints.length && targets.length > 1) {
+    // Different choices of swaps have different cutoffs. Only report an
+    // exclusion if even the best choice misses the target.
+    const chosen = chooseJointSwaps(targets, required);
+    if (exceedsTimingBudget(chosen, required)) exclusions.push("anyOrder");
+    return {};
+  }
+  if (joints.length) {
+    const e = joints[0].evidence;
+    required.chargeCheck(e, e.order[1], 4);
   }
   const bound = timingRequirement(targets, required);
   if (bound.ruledOut) exclusions.push("anyOrder");
@@ -1105,27 +1081,69 @@ function thirds(required) {
 // Each missing duration is the first check of its receipt. A probe cap
 // admits equality, but a shared completion deadline is exclusive. Reserve
 // other work once per pool, including receipts outside the score window.
-function exceedsTimingBudget(targets, required) {
+function timingGroups(targets) {
   const groups = new Map();
   for (const target of targets) {
     const key = target.budget ?? target;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(target);
   }
+  return groups.values();
+}
+
+function timingRoom(group) {
+  const [target] = group;
+  if (target.slotElapsedMs === undefined) return {end: Infinity, reserved: workClock()};
+  const end = target.budget?.duration ?? (target.slotElapsedMs + 1);
+  const reserved = target.budget?.tieClock() ?? workClock();
+  if (!target.budget) reserved.charge(target.evidence);
+  for (const {evidence: e} of group) reserved.chargeCheck(e, e.order[0], -1);
+  return {end, reserved};
+}
+
+// Each swap can use up to one more probe cap at a benefit of 3 per ms.
+// Single failures already earn this benefit. Each additional joint swap
+// costs four times its second duration, so the cheapest prefix is optimal.
+// Stop on a tie to preserve equality at an inclusive cap.
+function chooseJointSwaps(targets, required) {
+  const chosen = [];
+  for (const group of timingGroups(targets)) {
+    const singles = group.filter(({evidence: e}) => e[e.order[0]].ok);
+    const joints = group.filter(({evidence: e}) => !e[e.order[0]].ok);
+    chosen.push(...singles);
+    if (!joints.length) continue;
+    const {end, reserved} = timingRoom(group);
+    const {whole, digits} = reserved.parts();
+    const reservedKey = whole || digits ? decimalKey(whole + "." + digits) : null;
+    let cap = singles.length * maxDurationMs;
+    joints.sort(({evidence: a}, {evidence: b}) => {
+      const diff = workClock();
+      diff.chargeCheck(a, a.order[1]);
+      diff.chargeCheck(b, b.order[1], -1);
+      return diff.compare(0);
+    });
+    for (const row of joints) {
+      const e = row.evidence;
+      const cost = workClock();
+      cost.chargeCheck(e, e.order[1], 4);
+      if (cost.compare(3 * maxDurationMs) >= 0) break;
+      cost.gap([reservedKey, null], 3);
+      if (cost.compare(3 * (end - cap)) >= 0) break;
+      chosen.push(row);
+      required.chargeCheck(e, e.order[1], 4);
+      cap += maxDurationMs;
+    }
+  }
+  return chosen;
+}
+
+function exceedsTimingBudget(targets, required) {
   const total = required.copy();
   let capacity = 0;
   let exclusive = false;
-  for (const group of groups.values()) {
-    const [target] = group;
+  for (const group of timingGroups(targets)) {
     const cap = group.length * maxDurationMs;
-    if (target.slotElapsedMs === undefined) {
-      capacity += cap;
-      continue;
-    }
-    const end = target.budget?.duration ?? (target.slotElapsedMs + 1);
-    const reserved = target.budget?.tieClock() ?? workClock();
-    if (!target.budget) reserved.charge(target.evidence);
-    for (const {evidence: e} of group) reserved.chargeCheck(e, e.order[0], -1);
+    const {end, reserved} = timingRoom(group);
     if (reserved.compare(end - cap) < 0) {
       capacity += cap;
       continue;
