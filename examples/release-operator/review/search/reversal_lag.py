@@ -1728,6 +1728,47 @@ def check_field_suffixes(constraints, required_passes):
                 raise ValueError(f"Inconsistent field order history at {audit_id}")
 
 
+def _persistent_lags(history, pair):
+    """Count exclusive failures before the first matching decision."""
+    archive_failed = not pair[0]
+    lags = {}
+    for width in WIDTHS:
+        for prior in PRIORS:
+            recent = history[-width:]
+            lag = None
+            for j in range(width + 1):
+                if grid_archive_first(recent, width, prior) == archive_failed:
+                    lag = j
+                    break
+                recent = (recent + [pair])[-width:]
+            lags[f"cost{width}p{prior}"] = lag
+    return lags
+
+
+def next_reversal_sensitivity(slots, outcomes):
+    """Project an opposite exclusive failure starting with the next observation.
+
+    For each failed check on the last receipt, compare the recorded history
+    with a control where only that check passed. Both projections count new
+    observations before a match, never elapsed time. None means unreachable.
+    These scenarios do not relabel receipts or contribute to replay totals.
+    """
+    if not outcomes:
+        return []
+    cases = []
+    for i, check in enumerate(("archive", "boot")):
+        if outcomes[-1][i]:
+            continue
+        control = list(outcomes[-1])
+        control[i] = True
+        future = (i == 0, i == 1)
+        cases.append({"source_slot": slots[-1], "failed_check": check,
+                      "persistent_failure": "boot" if i == 0 else "archive",
+                      "as_recorded": _persistent_lags(outcomes, future),
+                      "if_check_passed": _persistent_lags(outcomes[:-1] + [tuple(control)], future)})
+    return cases
+
+
 def persistence_scenarios(slots, outcomes, start):
     """Project first match if an observed exclusive failure were to persist.
 
@@ -1742,18 +1783,7 @@ def persistence_scenarios(slots, outcomes, start):
         if (pair[0] == pair[1] or outcomes[i - 1] == pair or slots[i - 1] + 1 != slots[i]):
             continue
         archive_failed = not pair[0]
-        lags = {}
-        for width in WIDTHS:
-            prefix = outcomes[max(0, i - width):i]
-            for prior in PRIORS:
-                recent = prefix.copy()
-                lag = None
-                for j in range(width + 1):
-                    if grid_archive_first(recent, width, prior) == archive_failed:
-                        lag = j
-                        break
-                    recent = (recent + [pair])[-width:]
-                lags[f"cost{width}p{prior}"] = lag
+        lags = _persistent_lags(outcomes[:i], pair)
         scenarios.append({"start_slot": slots[i], "failed_check": "archive" if archive_failed else "boot",
                           "first_match_lag_if_persistent": lags})
     return scenarios
@@ -2439,6 +2469,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
         "earliest_order_disagreement": lags,
         "disagreement_failed_audits": failed_audits,
         "persistence_scenarios": persistence_scenarios(slots, outcomes, start),
+        "next_reversal_sensitivity": next_reversal_sensitivity(slots, outcomes),
         "recorded_exclusive_failure_reversals": recorded_runs(after_joint=False),
         "recorded_after_joint_failure": recorded_runs(after_joint=True),
         "recorded_after_both_passed": recorded_runs(after_both_passed=True),
