@@ -544,15 +544,14 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     if unused:
         raise ValueError("Unused earlier checkpoint")
 
-    if history and not prefix:
-        # The selected rows reference the current snapshot. Check newly
-        # merged durations against earlier work even across the eviction edge.
-        validated_durations(history, [int(row["id"][6:]) for row in history])
+    # Even without warmup recovery, evicted work can delay the first
+    # scored audit. Carry its clock without extending policy history.
+    clock_prefix = [] if prefix else history[:-len(receipts)]
 
     # Every file mode requires explicit zero spend, including unscored bounds.
     full = not (failure_pairs or request_failures or bounds_only)
     report = _replay_grid_orders(checkpoint, paired_costs=full, require_amount=True,
-                                 prefix=prefix, failure_pairs=failure_pairs,
+                                 prefix=prefix, clock_prefix=clock_prefix, failure_pairs=failure_pairs,
                                  request_digest=digest if requesting else None,
                                  comparison_scope=comparison_scope, request_deltas=request_deltas,
                                  request_baseline_deltas=request_baseline_deltas, include_direction=bounds_only)
@@ -2154,7 +2153,7 @@ def last_grid_context_generation(generation):
     return first_needed + RETAINED_AUDITS - 1
 
 
-def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False,
+def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), failure_pairs=False,
                         request_digest=None, comparison_scope=None, require_amount=False,
                         request_deltas=False, request_baseline_deltas=False, include_direction=False):
     """Use only an overlap validated by timing_windows as extra context."""
@@ -2175,8 +2174,16 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
     complete = checkpoint["generation"] == len(rows)
     start = target_start if complete else max(target_start, max(WIDTHS))
     timeline = []
-    require_from = start if paired_costs and request_digest is None else None
-    durations = validated_durations(rows, slots, require_pairs_from=require_from, timeline=timeline)
+    # Build the clock once over the joined history. Resetting it at the
+    # retention boundary would silently give later checks extra slack.
+    offset = len(clock_prefix)
+    require_from = offset + start if paired_costs and request_digest is None else None
+    clock_slots = [int(row["id"][6:]) for row in clock_prefix] + slots
+    durations = validated_durations([*clock_prefix, *rows], clock_slots,
+                                    require_pairs_from=require_from, timeline=timeline)
+    if offset:
+        del timeline[:offset]
+        durations = {key: value for key, value in durations.items() if key[0] >= slots[0]}
     groups = {}
     for width in WIDTHS:
         for prior in PRIORS:
