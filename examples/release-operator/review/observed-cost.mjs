@@ -1918,6 +1918,12 @@ function replayReceipts(receipts, previousSlot = -1,
     fixedOrderFailures, receipts.length, full, interval
   );
   const {missing: missingRegressionTimingIds, penalty: fixedDurationSwapPenalty} = swapPenalties(receipts, ledgerLimits);
+  // Compare source durations before rounding gains. For incomplete pairs
+  // these are one-sided exclusions. With complete pairs they identify
+  // exactly which orders miss 25% at the measured durations.
+  const exclusions = [];
+  const fixedRequirements = fixedOrder25PctRequirements(receipts, fixedOrderFailures, exclusions);
+  const anyRequirements = anyOrder25PctRequirements(receipts, fixedOrderFailures, exclusions);
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
@@ -1994,11 +2000,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.fixedDurationOrderLeaveOneOut = fixedDurationOrderLeaveOneOut;
     error.fixedOrderCrossover = fixedOrderCrossover(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderScreens = fixedOrderScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
-    // These are one-sided exclusions for retained receipts at fixed
-    // durations. Absence of an exclusion never certifies a measured gain.
-    const exclusions = [];
-    Object.assign(error, fixedOrder25PctRequirements(receipts, fixedOrderFailures, exclusions));
-    Object.assign(error, anyOrder25PctRequirements(receipts, fixedOrderFailures, exclusions));
+    Object.assign(error, fixedRequirements, anyRequirements);
     if (exclusions.length) error.fixedDuration25PctExclusions = exclusions;
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
@@ -2075,6 +2077,8 @@ function replayReceipts(receipts, previousSlot = -1,
     v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,
     failureReportingDelayP95, v1FailureDelayAbsoluteErrorP95, elapsedAfterFirstFailure,
     fixedDurationBootFirstMinusArchiveFirstMs, fixedDurationOrderLeaveOneOut, fixedDurationSwapPenalty,
+    // A zero recorded delay has no defined percentage reduction.
+    fixedDuration25PctExclusions: observedDelayMs > 0 ? exclusions : null,
     observedDelayMs, v1ModeledDelayMs, totalDiagnosticElapsed,
     ...(missingSlotRanges.length ? {missingSlotRanges} : {})};
 }
