@@ -4167,6 +4167,102 @@ test("joint failure swap counts agree with paired rankings across rounded ties",
   }
 });
 
+test("a 25 percent reduction against recorded order charges passing audits and opposing failures", () => {
+  const pass = receipt("boot", true, true);
+  pass.evidence.archive.elapsedMs = 12;
+  pass.evidence.boot.elapsedMs = 6;
+  const a = {...receipt("archive", false, true), id: "audit-2"};
+  a.evidence.archive.elapsedMs = 2;
+  a.evidence.boot = {ok: true, bootMs: 6};
+  const b = {...receipt("archive", true, false), id: "audit-3"};
+  b.evidence.archive = {ok: true};
+  b.evidence.boot.elapsedMs = 1;
+  const read = (...rows) => {
+    let report;
+    assert.throws(() => run(...rows), e => {
+      report = e;
+      return e.message === "Full paired check durations required" && e.observedDelayMs === undefined;
+    });
+    return report.fixedOrder25PctRequirements;
+  };
+  // Reporting costs at the other floors are 21 + x versus 26.5.
+  // 4 * 26.5 <= 3 * (21 + x) requires 3x >= 43.
+  const expected = {id: b.id, diagnostic: "archive", fixedOrder: "bootFirst",
+    minimumElapsedMs: {numerator: "43", denominator: 3}, ruledOut: false};
+  assert.deepEqual(read(pass, a, b), [expected]);
+  // An additional unknown saving prevents attribution to a single timing.
+  const other = {...structuredClone(b), id: "audit-4"};
+  assert.equal(read(pass, a, b, other), undefined);
+  other.evidence.archive.elapsedMs = 3;
+  assert.deepEqual(read(pass, a, b, other), [
+    {...expected, minimumElapsedMs: {numerator: "35", denominator: 3}}
+  ]);
+  for (const ms of [14, 15]) {
+    b.evidence.archive.elapsedMs = ms;
+    a.evidence.boot.elapsedMs = 5.5;
+    const recorded = run(pass, a, b);
+    const fixed = run(...[pass, a, b].map(row => ({...row, evidence: {...row.evidence, order: ["boot", "archive"]}})));
+    assert.equal(4 * fixed.observedDelayMs <= 3 * recorded.observedDelayMs, ms === 15);
+    assert.equal(recorded.v1ModeledDelayMs, 82);
+  }
+});
+
+test("a 25 percent reduction includes the exact probe cap and replaces a startup floor once", () => {
+  const joint = receipt("archive", false, false);
+  delete joint.evidence.archive.elapsedMs;
+  joint.evidence.boot.elapsedMs = "token";
+  const bytes = JSON.stringify({schema: 1, receipts: [joint]});
+  for (const [token, numerator, ruledOut] of [
+    ["64800000", "259200000", false],
+    ["64800000.0000000001", "259200000.0000000004", true]
+  ]) {
+    assert.throws(() => replay(parseReplaySource(bytes.replace('"token"', token))), e => {
+      const [r] = e.fixedOrder25PctRequirements;
+      assert.equal(r.minimumElapsedMs.numerator, numerator);
+      assert.equal(r.ruledOut, ruledOut);
+      return true;
+    });
+  }
+  const row = receipt("boot", false, true);
+  row.evidence.archive.elapsedMs = 30;
+  row.evidence.boot = {ok: true, bootMs: 6};
+  // 30 versus 30 + x needs x >= 10, including the existing 5.5 ms floor.
+  assert.throws(() => run(row), e => {
+    assert.deepEqual(e.fixedOrder25PctRequirements, [{id: row.id, diagnostic: "boot",
+      fixedOrder: "archiveFirst", minimumElapsedMs: {numerator: "30", denominator: 3}, ruledOut: false}]);
+    return true;
+  });
+  row.evidence.boot.bootMs = 11;
+  assert.throws(() => run(row), e => e.coverage.missingBoot === 1 && e.fixedOrder25PctRequirements === undefined);
+});
+
+test("a 25 percent reduction respects the exclusive pooled deadline at source precision", () => {
+  for (const first of ["archive", "boot"]) {
+    const other = first === "archive" ? "boot" : "archive";
+    const rows = [1, 2, 3].map(slot => ({...receipt(first, true, true), id: "audit-" + slot}));
+    const [anchor, joint, tail] = rows;
+    const start = 3 * 21600000;
+    anchor.verifiedAt = new Date(start).toISOString();
+    joint.evidence[first] = {ok: false};
+    joint.evidence[other] = {ok: false, elapsedMs: 6};
+    // The joint failure needs 8 + 6 ms. The tail runs outside the score
+    // window, but still shares the exclusive 20 ms completion deadline.
+    tail.evidence.archive.elapsedMs = 0;
+    tail.evidence.boot.elapsedMs = "token";
+    tail.verifiedAt = new Date(start + 19).toISOString();
+    const bytes = JSON.stringify({schema: 1, generation: 3, lastSlot: 3, receipts: rows});
+    for (const token of ["5.99999999999999999", "6", "6.00000000000000001"]) {
+      const state = parseReplaySource(bytes.replace('"token"', token));
+      assert.throws(() => replayWindow([state], 2, 2), e => {
+        assert.deepEqual(e.fixedOrder25PctRequirements, [{id: joint.id, diagnostic: first,
+          fixedOrder: other + "First", minimumElapsedMs: {numerator: "24", denominator: 3},
+          ruledOut: token !== "5.99999999999999999"}]);
+        return true;
+      });
+    }
+  }
+});
+
 test("two opposite missing timings can rule out a strict win with one measurement", () => {
   const a = receipt("archive", false, true);
   const b = {...receipt("archive", true, false), id: "audit-2"};
