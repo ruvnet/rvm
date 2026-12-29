@@ -10,6 +10,64 @@ import {joinTimingFile, joinTimingHistory, replayTimingFile, replayTimingHistory
 import {parseReplaySource, replayHistory} from "./observed-cost.mjs";
 import {freezeFixedOrder, fixedOrderHoldout} from "./order-headroom.mjs";
 
+test("partial timing joins can exclude 25 percent savings even when the displayed bound rounds to 25 percent", () => {
+  const receipts = [1, 2].map(slot => ({
+    id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: slot === 2}}
+  }));
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const timingFile = rows => JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows});
+  const file = timingFile([{id: "audit-1", archiveElapsedMs: "token", bootElapsedMs: 3}]);
+  // Even a zero duration for the untimed pass cannot help boot first
+  // unless the measured archive check took at least one millisecond.
+  for (const token of ["0.99999999999999999", "1", "1.00000000000000001"]) {
+    const timings = file.replace('"token"', token);
+    for (const run of [() => replayTimingFile(bytes, timings), () => replayTimingHistory([[bytes, timings]])]) {
+      assert.throws(run, e => {
+        assert.equal(e.message, "Full paired check durations required");
+        assert.equal(e.observedDelayMs, undefined);
+        assert.equal(e.retainedFixedDurationGainUpperFraction, 0.25);
+        assert.deepEqual(e.fixedDuration25PctExclusions, token.startsWith("0.")
+          ? ["archiveFirst", "bootFirst", "anyOrder"] : ["archiveFirst"]);
+        return true;
+      });
+    }
+  }
+  const complete = replayTimingFile(bytes, timingFile([
+    {id: "audit-1", archiveElapsedMs: 1, bootElapsedMs: 3},
+    {id: "audit-2", archiveElapsedMs: 0, bootElapsedMs: 0}
+  ]));
+  assert.equal(complete.observedDelayMs, 4);
+  assert.equal(complete.v1ModeledDelayMs, 58);
+});
+
+test("joining two missing checks rules out fixed orders before ruling out every order", () => {
+  const receipts = [1, 2, 3].map(slot => ({
+    id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: slot !== 1},
+      boot: slot === 1 ? {ok: true, bootMs: 2} : {ok: false, elapsedMs: 3}}
+  }));
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const read = (...times) => {
+    const rows = times.map((archiveElapsedMs, i) => ({id: "audit-" + (i + 2), archiveElapsedMs}));
+    const file = JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows});
+    let partial;
+    assert.throws(() => replayTimingFile(bytes, file), e => {
+      partial = e;
+      return e.message === "Full paired check durations required" && e.observedDelayMs === undefined;
+    });
+    return partial;
+  };
+  // The two boot failures cost 6 ms. Always choosing boot first also
+  // charges at least 1.5 ms on the archive failure. Cutoffs are 2 and 4.
+  assert.deepEqual(read(1).fixedDuration25PctExclusions, ["archiveFirst"]);
+  assert.deepEqual(read(1, 0.75).fixedDuration25PctExclusions, ["archiveFirst", "bootFirst", "anyOrder"]);
+  assert.deepEqual(read(1, 1).fixedDuration25PctExclusions, ["archiveFirst", "bootFirst"]);
+  assert.deepEqual(read(1, 3).fixedDuration25PctExclusions, ["archiveFirst"]);
+});
+
 test("join full durations to exact checkpoint bytes and distinct audit IDs", () => {
   const receipt = id => ({id, mode: "audit", actualMoneyMovedCents: 0,
     evidence: {order: ["archive", "boot"], archive: {ok: false}, boot: {ok: true, bootMs: 1}}});
