@@ -989,7 +989,7 @@ function fixedOrder25PctRequirements(receipts, failures) {
     if (required.compare(0) <= 0) continue;
     required.chargeCheck(target.evidence, diagnostic, 3);
     requirements.push({id: target.id, diagnostic, fixedOrder: fixed + "First",
-      ...durationRequirement(target, diagnostic, required)});
+      ...durationRequirement(target, required)});
   }
   return requirements.length ? requirements : undefined;
 }
@@ -999,15 +999,19 @@ function fixedOrder25PctRequirements(receipts, failures) {
 // 4 * cheapest delay - 3 * recorded delay contributes x+y on a pass,
 // x on first-only failure, y-3x on second-only failure, and
 // min(x, 4y-3x) on joint failure. Only an unknown x with a failed
-// second check can help by increasing. Attribute a cutoff only if unique.
-function anyOrder25PctRequirement(receipts, failures) {
+// second check can help by increasing. When multiple first checks
+// are missing, their sum has a single cutoff only on the linear branch.
+function anyOrder25PctRequirements(receipts, failures) {
   const targets = failures.filter(({evidence: e}) =>
     !e[e.order[1]].ok && e[e.order[0]].elapsedMs === undefined);
-  if (targets.length !== 1) return undefined;
-  const [target] = targets;
+  if (!targets.length) return {};
+  const joint = targets.find(({evidence: e}) => !e[e.order[0]].ok);
+  // An untimed joint failure may keep the recorded order. Its contribution
+  // then depends on the individual duration, even at a fixed sum.
+  if (joint && targets.length > 1) return {};
   const required = workClock();
   for (const {evidence: e} of receipts) {
-    if (e === target.evidence) continue;
+    if (e === joint?.evidence) continue;
     const [first, second] = e.order;
     if (e[second].ok) {
       required.chargeCheck(e, first);
@@ -1023,33 +1027,70 @@ function anyOrder25PctRequirement(receipts, failures) {
       required.chargeCheck(e, first, -3);
     }
   }
-  const e = target.evidence;
-  const [diagnostic, second] = e.order;
-  // On joint failure, keeping the order at x=0 may already suffice.
-  if (!e[diagnostic].ok && required.compare(0) <= 0) return undefined;
-  required.chargeCheck(e, second, e[diagnostic].ok ? 1 : 4);
-  const gap = required.copy();
-  gap.chargeCheck(e, diagnostic, -3);
-  if (gap.compare(0) <= 0) return undefined;
-  return {id: target.id, diagnostic, ...durationRequirement(target, diagnostic, required)};
+  if (required.compare(0) <= 0) return {};
+  // If a joint failure must be swapped, it charges four times the second
+  // check. Otherwise remove the first check floors already subtracted.
+  if (joint) required.chargeCheck(joint.evidence, joint.evidence.order[1], 4);
+  else {
+    for (const {evidence: e} of targets) required.chargeCheck(e, e.order[0], 3);
+  }
+  const [target] = targets;
+  const [diagnostic] = target.evidence.order;
+  if (targets.length === 1) {
+    return {anyOrder25PctRequirement: {id: target.id, diagnostic,
+      ...durationRequirement(target, required)}};
+  }
+  return {anyOrder25PctSumRequirement: {
+    timings: targets.map(({id, evidence}) => ({id, diagnostic: evidence.order[0]})),
+    minimumTotalElapsedMs: thirds(required),
+    ruledOut: exceedsTimingBudget(targets, required)
+  }};
 }
 
-function durationRequirement(target, diagnostic, required) {
+function thirds(required) {
   const {whole, digits} = required.parts();
-  const numerator = whole + (digits ? "." + digits : "");
-  let ruledOut = required.compare(3 * maxDurationMs) > 0;
-  if (!ruledOut && target.slotElapsedMs !== undefined) {
+  return {numerator: whole + (digits ? "." + digits : ""), denominator: 3};
+}
+
+// Each missing duration is the first check of its receipt. A probe cap
+// admits equality, but a shared completion deadline is exclusive. Reserve
+// other work once per pool, including receipts outside the score window.
+function exceedsTimingBudget(targets, required) {
+  const groups = new Map();
+  for (const target of targets) {
+    const key = target.budget ?? target;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(target);
+  }
+  const total = required.copy();
+  let capacity = 0;
+  let exclusive = false;
+  for (const group of groups.values()) {
+    const [target] = group;
+    const cap = group.length * maxDurationMs;
+    if (target.slotElapsedMs === undefined) {
+      capacity += cap;
+      continue;
+    }
+    const end = target.budget?.duration ?? (target.slotElapsedMs + 1);
     const reserved = target.budget?.tieClock() ?? workClock();
     if (!target.budget) reserved.charge(target.evidence);
-    reserved.chargeCheck(target.evidence, diagnostic, -1);
-    const work = reserved.parts();
-    const total = required.copy();
-    if (work.whole || work.digits)
-      total.gap([decimalKey(work.whole + "." + work.digits), null], 3);
-    const end = target.budget?.duration ?? (target.slotElapsedMs + 1);
-    ruledOut = total.compare(3 * end) >= 0;
+    for (const {evidence: e} of group) reserved.chargeCheck(e, e.order[0], -1);
+    if (reserved.compare(end - cap) < 0) {
+      capacity += cap;
+      continue;
+    }
+    exclusive = true;
+    capacity += end;
+    const {whole, digits} = reserved.parts();
+    if (whole || digits) total.gap([decimalKey(whole + "." + digits), null], 3);
   }
-  return {minimumElapsedMs: {numerator, denominator: 3}, ruledOut};
+  const comparison = total.compare(3 * capacity);
+  return comparison > 0 || (exclusive && comparison === 0);
+}
+
+function durationRequirement(target, required) {
+  return {minimumElapsedMs: thirds(required), ruledOut: exceedsTimingBudget([target], required)};
 }
 
 function orderTieAtFloors(rows, missing, diagnostic) {
@@ -1939,7 +1980,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.fixedOrderCrossover = fixedOrderCrossover(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderScreens = fixedOrderScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrder25PctRequirements = fixedOrder25PctRequirements(receipts, fixedOrderFailures);
-    error.anyOrder25PctRequirement = anyOrder25PctRequirement(receipts, fixedOrderFailures);
+    Object.assign(error, anyOrder25PctRequirements(receipts, fixedOrderFailures));
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
       bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
@@ -2503,6 +2544,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedOrderScreens: error.fixedOrderScreens,
         fixedOrder25PctRequirements: error.fixedOrder25PctRequirements,
         anyOrder25PctRequirement: error.anyOrder25PctRequirement,
+        anyOrder25PctSumRequirement: error.anyOrder25PctSumRequirement,
         fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
         fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
