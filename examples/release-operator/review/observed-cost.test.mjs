@@ -4709,6 +4709,101 @@ test("a 25 percent reduction respects the exclusive pooled deadline at source pr
   }
 });
 
+test("pooled timing cutoffs rule out a strict win without claiming a field score", () => {
+  const a = receipt("archive", false, true);
+  const b = {...receipt("boot", true, false), id: "audit-2"};
+  const c = {...receipt("archive", true, false), id: "audit-3"};
+  a.evidence.boot = {ok: true, bootMs: 2316};
+  b.evidence.archive = {ok: true};
+  c.evidence.archive = {ok: true};
+  const read = () => {
+    let result;
+    assert.throws(() => run(a, b, c), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      result = error;
+      return error.message === "Full paired check durations required";
+    });
+    return result;
+  };
+  assert.deepEqual(read().fixedOrderSumScreens, [{
+    ids: [b.id, c.id], diagnostic: "archive", atOrBelowTotalMsExact: "2315.5",
+    rulesOutStrictWinFor: "bootFirst"
+  }]);
+  b.evidence.archive.elapsedMs = 1000;
+  assert.equal(read().fixedOrderSumScreens, undefined);
+  assert.equal(read().fixedOrderScreens[0].atOrBelowMsExact, "1315.5");
+  for (const ms of [1315, 1315.5, 1316]) {
+    c.evidence.archive.elapsedMs = ms;
+    assert.equal(read().fixedDurationBootFirstMinusArchiveFirstMs.lower < 0, ms > 1315.5);
+  }
+});
+
+test("partial timing files move the pooled cutoff by the exact measured amount", t => {
+  const folder = mkdtempSync(join(tmpdir(), "pooled-cutoff-"));
+  t.after(() => rmSync(folder, {recursive: true, force: true}));
+  const rows = [1, 2, 3].map(i => ({...receipt("boot", false, false), id: "audit-" + i}));
+  for (const {evidence} of rows) {
+    delete evidence.archive.elapsedMs;
+    delete evidence.boot.elapsedMs;
+  }
+  const bytes = JSON.stringify({schema: 1, receipts: rows});
+  const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+  writeFileSync(join(folder, "qa.json"), bytes);
+  const read = (name, ...args) => {
+    const cli = fileURLToPath(new URL(name, import.meta.url));
+    const result = spawnSync(process.execPath, [cli, "qa.json", ...args], {cwd: folder, encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    const report = JSON.parse(result.stderr);
+    assert.equal(report.error, "incomplete-timings");
+    assert.equal(report.observedDelayMs, undefined);
+    return report.fixedOrderSumScreens;
+  };
+  const write = entries => writeFileSync(join(folder, "timings.json"), JSON.stringify({
+    model: "full-check-elapsed-ms-v1", checkpointSha256, rows: entries
+  }).replace('"exact"', "7.00000000000000001"));
+  write([]);
+  const raw = read("./observed-cost.mjs");
+  assert.deepEqual(raw.map(s => s.atOrBelowTotalMsExact), ["0", "0"]);
+  assert.deepEqual(read("./replay-timing-file.mjs", "timings.json"), raw);
+  // The first joint failure favors archive by just over 2 ms. Only the
+  // remaining archive sum can erase that advantage at the opposite floor.
+  write([{id: rows[0].id, archiveElapsedMs: 5, bootElapsedMs: "exact"}]);
+  assert.deepEqual(read("./replay-timing-file.mjs", "timings.json"), [{
+    ids: [rows[1].id, rows[2].id], diagnostic: "archive",
+    atOrBelowTotalMsExact: "2.00000000000000001", rulesOutStrictWinFor: "bootFirst"
+  }]);
+});
+
+test("pooled timing cutoffs reserve the measured work outside the replay window exactly", () => {
+  const rows = [1, 2, 3, 4, 5].map(i => ({...receipt("archive", true, true), id: "audit-" + i}));
+  const [anchor, a, b, c, tail] = rows;
+  const start = 5 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  tail.verifiedAt = new Date(start + 19).toISOString();
+  tail.evidence.archive.elapsedMs = 2;
+  tail.evidence.boot.elapsedMs = 3;
+  a.evidence.archive = {ok: true, elapsedMs: "token"};
+  a.evidence.boot = {ok: false, elapsedMs: 1};
+  for (const row of [b, c]) {
+    row.evidence.archive = {ok: false, elapsedMs: 1};
+    row.evidence.boot = {ok: true, bootMs: 3};
+  }
+  // At the tie the two missing boots sum to the archive measurement.
+  // Including three failures and the tail requires 2 * token + 8 < 20.
+  const bytes = JSON.stringify({schema: 1, generation: 5, lastSlot: 5, receipts: rows});
+  for (const token of ["4.99999999999999999", "5", "5.99999999999999999", "6", "6.00000000000000001"]) {
+    const snapshot = parseReplaySource(bytes.replace('"token"', token));
+    assert.throws(() => replayWindow([snapshot], 2, 4), e => {
+      assert.deepEqual(e.fixedOrderSumScreens, token.startsWith("5") ? [{
+        ids: [b.id, c.id], diagnostic: "boot", atOrBelowTotalMsExact: token,
+        rulesOutStrictWinFor: "archiveFirst"
+      }] : undefined);
+      return e.message === "Full paired check durations required";
+    });
+  }
+});
+
 test("two opposite missing timings can rule out a strict win with one measurement", () => {
   const a = receipt("archive", false, true);
   const b = {...receipt("archive", true, false), id: "audit-2"};
