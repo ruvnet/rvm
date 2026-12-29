@@ -454,6 +454,13 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
   const holdoutStart = holdout.receipts[0].id;
   const missingHoldoutSlotRanges = holdout.score.missingSlotRanges ?? [];
   const comparison = summarize(holdout);
+  // Use exact pooled holdout comparisons for both training choices. Rounded
+  // totals can hide a miss. A zero recorded delay has no fractional saving.
+  const excluded = comparison.fixedDuration25PctExclusions;
+  const fixedDurationSaves25PctVsRecorded = excluded === null ? null : {
+    selected: !excluded.includes(selected),
+    v1TrainingOrder: !excluded.includes(v1Selection)
+  };
   if (worstTrainingJointRunOmission) {
     const {selectedAfterOmission} = worstTrainingJointRunOmission;
     worstTrainingJointRunOmission.holdoutDelayMs = comparison.fixedOrderDelayMs[selectedAfterOmission];
@@ -578,6 +585,7 @@ function scoreHoldout(frozen, holdoutSnapshots, {receipts: trainingReceipts, gen
     : {};
   return {
     model: "fixed-order-holdout-v1", selected, trainingEnd, holdoutStart, bothFailed,
+    fixedDurationSaves25PctVsRecorded,
     ...(omittedCases && {excludingJointRunAtFreeze: {omittedCases, ...savingsFor(indices.slice(omittedCases))}}),
     slotsOpenedAfterTraining: afterTraining.map(i => holdout.receipts[i].id),
     afterTrainingJointFailureSavings: withRecordedDelay(afterTrainingJointFailures),
