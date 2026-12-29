@@ -1401,6 +1401,10 @@ function replayReceipts(receipts, previousSlot = -1,
         throw Error("Diagnostic failure category disagrees with recorded outcome or check");
       if (internalV1 && !result.ok && successFields[check].some(field => Object.hasOwn(result, field)))
         throw Error("Internal diagnostic failure contains success evidence");
+      // Even a minimal row can narrow timing bounds before a pair is complete.
+      // The probe returns guest startup only on successful boot verification.
+      if (Object.hasOwn(result, "bootMs") && (check !== "boot" || !result.ok))
+        throw Error("Recorded guest startup requires a successful boot");
       if (check === "archive" && result.ok &&
           (internalV1 ||
            Object.keys(archiveFixture).some(key => Object.hasOwn(result, key))) &&
