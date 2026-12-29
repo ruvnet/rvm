@@ -2044,7 +2044,8 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(pair, dict(
             added=dict(id="audit-1", field="bootElapsedMs", minimum_at_tie_ms="4631/2"),
             avoided=dict(id="audit-24", field="archiveElapsedMs", minimum_at_tie_ms="4631/2"),
-            added_minus_avoided_ms="0", candidate_faster_when="below", fits_timing_bounds=True))
+            added_minus_avoided_ms="0", candidate_faster_when="below", fits_timing_bounds=True,
+            upper_at_tie_ms=dict(added="86400000", avoided="86400000", exclusive=False)))
         self.assertIsNone(result["single_timing_tie"])
         self.assertEqual(result["versus_legacy4"]["opposing_timing_tie"], pair)
         self.assertEqual(result["failure_delta_bounds"]["v1_delta_ms"], -19)
@@ -2061,12 +2062,36 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(pair["added_minus_avoided_ms"], "-3")
         self.assertEqual(pair["avoided"]["minimum_at_tie_ms"], "3")
         self.assertFalse(pair["fits_timing_bounds"])
+        self.assertIsNone(pair["upper_at_tie_ms"])
         rows[0]["evidence"]["boot"]["elapsedMs"] = 2.9999
-        self.assertTrue(group()["opposing_timing_tie"]["fits_timing_bounds"])
+        pair = group()["opposing_timing_tie"]
+        self.assertTrue(pair["fits_timing_bounds"])
+        self.assertEqual(pair["upper_at_tie_ms"],
+                         dict(added="1/20000", avoided="59999/20000", exclusive=True))
         del rows[0]["evidence"]["boot"]["elapsedMs"]
         self.assertNotIn("opposing_timing_tie", group())  # Three unknowns.
         rows[1]["evidence"]["archive"]["elapsedMs"] = 1
         self.assertNotIn("opposing_timing_tie", group())  # Same sign.
+
+    def test_opposing_tie_upper_accounts_for_idle_and_later_deadlines(self):
+        from reversal_lag import timing_ties
+
+        def upper(timeline):
+            result = timing_ties({1, 2}, set(), {1: (False, True), 2: (True, False)},
+                                 {}, {}, timeline)
+            return result["opposing_timing_tie"]["upper_at_tie_ms"]
+
+        # Both durations equal x. The second finish requires
+        # max(0, x - idle) + x < 9, even without a first timestamp.
+        for idle, expected in [(0, "9/2"), (3, "6"), (30, "9")]:
+            self.assertEqual(upper([(1, 0, None), (2, idle, 9)]),
+                             dict(added=expected, avoided=expected, exclusive=True))
+        self.assertEqual(upper([(1, 0, 4), (2, 3, 9)]),
+                         dict(added="4", avoided="4", exclusive=True))
+        self.assertEqual(upper([(1, 0, None), (2, 3, None), (3, 2, 6)]),
+                         dict(added="11/2", avoided="11/2", exclusive=True))
+        self.assertEqual(upper([(1, 0, 86_400_000), (2, 0, None)]),
+                         dict(added="86400000", avoided="86400000", exclusive=True))
 
     def test_partial_delay_direction_before_microsecond_rounding(self):
         import hashlib
