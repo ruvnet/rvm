@@ -1335,6 +1335,14 @@ class ReversalTests(unittest.TestCase):
         reply["bootElapsedMs"] = 4
         result = replay([json.dumps(request).encode()], failure_pairs=True)
         self.assertEqual(result["failed_slots"], [2])
+        # A boot measurement must match the archive failure on the same
+        # attempt. Numeric zero must not pass as JSON false.
+        for value in (True, 0, 0.0, "false"):
+            wrong = dict(request, rows=[dict(reply, archiveOk=value)])
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "Source mismatch in timing row 0"):
+                replay([json.dumps(wrong).encode()], failure_pairs=True)
+        self.assertIs(first["archiveOk"], False)
+        self.assertIs(first["bootOk"], True)
         reply["verifiedAt"] = "1970-01-01T12:00:00.011Z"
         with self.assertRaisesRegex(ValueError, "Source mismatch in timing row 0"):
             replay([json.dumps(request).encode()], failure_pairs=True)
@@ -1460,8 +1468,10 @@ class ReversalTests(unittest.TestCase):
             request = result["timing_request"]
             self.assertEqual(request["rows"], [
                 dict(id="audit-33", receiptIndex=0, checkpointSha256=digest,
+                     archiveOk=True, bootOk=True,
                      fields=["bootElapsedMs"], order=["archive", "boot"], bootMs=1),
                 dict(id="audit-96", receiptIndex=63, checkpointSha256=digest,
+                     archiveOk=False, bootOk=True,
                      fields=["archiveElapsedMs"], order=["archive", "boot"], bootMs=1)])
             # Completing only the failure still leaves a pass in the denominator.
             request["rows"][1]["archiveElapsedMs"] = 4
@@ -2217,6 +2227,7 @@ class ReversalTests(unittest.TestCase):
         # failure the two orders stop on different checks.
         self.assertEqual(request["rows"], [
             dict(id=f"audit-{i}", receiptIndex=i - 1, checkpointSha256=digest, fields=fields,
+                 archiveOk=i == 3, bootOk=i == 2,
                  order=["archive", "boot"], **({"bootMs": 1} if i == 2 else {}))
             for i, fields in enumerate((["bootElapsedMs"], ["archiveElapsedMs"],
                                          ["archiveElapsedMs", "bootElapsedMs"]), 2)])
@@ -2226,6 +2237,7 @@ class ReversalTests(unittest.TestCase):
         partial = json.dumps(request).encode()
         left = replay_timing_files(raw, [partial], request_deltas=True)["timing_request"]
         self.assertEqual(left["rows"], [dict(id="audit-4", receiptIndex=3, order=["archive", "boot"],
+                         archiveOk=False, bootOk=False,
                          checkpointSha256=digest, fields=["bootElapsedMs"])])
         left["rows"][0]["bootElapsedMs"] = 7
         files = [partial, json.dumps(left).encode()]
@@ -2273,6 +2285,7 @@ class ReversalTests(unittest.TestCase):
         self.assertNotIn("paired_costs", report)
         request = report["timing_request"]
         self.assertEqual(request["rows"], [dict(id="audit-39", receiptIndex=38,
+                         archiveOk=False, bootOk=True,
                          checkpointSha256=digest, fields=["bootElapsedMs"])])
         request["rows"][0]["bootElapsedMs"] = 7
         sources = [json.dumps(request).encode()]
@@ -2471,6 +2484,7 @@ class ReversalTests(unittest.TestCase):
             first = request()
             self.assertEqual(first["rows"], [dict(id="audit-2", receiptIndex=1,
                 checkpointSha256=digest, fields=["archiveElapsedMs", "bootElapsedMs"],
+                archiveOk=False, bootOk=True,
                 order=["archive", "boot"], bootMs=1)])
             for index, (field, value) in enumerate((("archiveElapsedMs", 3), ("bootElapsedMs", 8))):
                 reply = request()
@@ -2557,8 +2571,10 @@ class ReversalTests(unittest.TestCase):
             request = result["timing_request"]
             self.assertEqual(request, dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
                 rows=[dict(id="audit-99", receiptIndex=0, checkpointSha256=digest,
+                           archiveOk=False, bootOk=True,
                            fields=["bootElapsedMs"], order=["archive", "boot"], bootMs=1),
                       dict(id="audit-288", receiptIndex=63, checkpointSha256=digest,
+                           archiveOk=False, bootOk=True,
                            fields=["archiveElapsedMs", "bootElapsedMs"], order=["archive", "boot"], bootMs=1)]))
             # Empty requests are not measurements. Complete the synthetic
             # reply, then compare the same targets with the original v1.
@@ -2761,7 +2777,8 @@ class ReversalTests(unittest.TestCase):
                                    rows=[dict(id="audit-1", **fields)])).encode()
 
         pair = dict(archiveElapsedMs=7, bootElapsedMs=11)
-        claim = dict(verifiedAt=row["verifiedAt"], order=["archive", "boot"], bootMs=1)
+        claim = dict(verifiedAt=row["verifiedAt"], order=["archive", "boot"], bootMs=1,
+                     archiveOk=True, bootOk=True)
         legacy = replay_timing_files(raw, [timing(**pair)])
         partial = timing(archiveElapsedMs=7, **claim)
         joined = replay_timing_files(raw, [partial, timing(bootElapsedMs=11, **claim)])
@@ -2771,7 +2788,9 @@ class ReversalTests(unittest.TestCase):
         # A matching ID and digest do not resolve a contradictory attempt.
         # Check even a redundant file arriving after a complete pair.
         for change in (dict(verifiedAt="1970-01-01T06:00:01.001Z"), dict(verifiedAt=None),
-                       dict(order=["boot", "archive"]), dict(bootMs=2), dict(bootMs=True)):
+                       dict(order=["boot", "archive"]), dict(bootMs=2), dict(bootMs=True),
+                       dict(archiveOk=False), dict(bootOk=False), dict(archiveOk=1),
+                       dict(bootOk=1.0), dict(archiveOk=None), dict(bootOk="true")):
             bad = {**claim, **change}
             with self.subTest(change=change):
                 for inputs in ([timing(**pair, **bad)], [partial, timing(bootElapsedMs=11, **bad)],
