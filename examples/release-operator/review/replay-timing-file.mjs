@@ -126,6 +126,10 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
       // Attempts in the same slot share an ID. A supplied completion time
       // must identify the attempt that produced the committed receipt.
       ["verifiedAt", receipt.verifiedAt],
+      // Timings from an attempt with a different outcome cannot describe
+      // this receipt, even if only the other duration is being returned.
+      ["archiveOk", receipt.evidence?.archive?.ok],
+      ["bootOk", receipt.evidence?.boot?.ok],
       ["bootMs", receipt.evidence?.boot?.bootMs]
     ];
     for (const [field, expected] of bindings) {
