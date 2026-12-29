@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {joinTimingFile, joinTimingHistory, replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
 import {parseReplaySource, replayHistory} from "./observed-cost.mjs";
-import {freezeFixedOrder, fixedOrderHoldout} from "./order-headroom.mjs";
+import {freezeFixedOrder, fixedOrderHoldout, orderHeadroom} from "./order-headroom.mjs";
 
 test("partial timing joins can exclude 25 percent savings even when the displayed bound rounds to 25 percent", () => {
   const receipts = [1, 2].map(slot => ({
@@ -40,6 +40,33 @@ test("partial timing joins can exclude 25 percent savings even when the displaye
   ]));
   assert.equal(complete.observedDelayMs, 4);
   assert.equal(complete.v1ModeledDelayMs, 58);
+});
+
+test("complete timing joins preserve exact exclusions when displayed gains coincide", () => {
+  const receipts = [1, 2].map(slot => ({
+    id: "audit-" + slot, mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: slot === 2}}
+  }));
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const file = JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows: [
+      {id: "audit-1", archiveElapsedMs: "token", bootElapsedMs: 3},
+      {id: "audit-2", archiveElapsedMs: 0, bootElapsedMs: 0}
+    ]});
+  for (const token of ["0.99999999999999999", "1", "1.00000000000000001"]) {
+    const timings = file.replace('"token"', token);
+    const {checkpoint, score} = joinTimingFile(bytes, timings);
+    const history = replayTimingHistory([[bytes, timings]]);
+    const headroom = orderHeadroom(checkpoint);
+    assert.equal(headroom.maximumGainFraction, 0.25);
+    assert.equal(headroom.bestFixedOrderGainFraction, 0.25);
+    for (const report of [score, history, headroom]) {
+      assert.equal(report.observedDelayMs, 4);
+      assert.equal(report.v1ModeledDelayMs, 58);
+      assert.deepEqual(report.fixedDuration25PctExclusions, token.startsWith("0.")
+        ? ["archiveFirst", "bootFirst", "anyOrder"] : ["archiveFirst"]);
+    }
+  }
 });
 
 test("joining two missing checks rules out fixed orders before ruling out every order", () => {
@@ -580,6 +607,7 @@ test("window command counts complementary timing files without scoring untimed a
   assert.equal(scored.status, 0, scored.stderr);
   assert.deepEqual(JSON.parse(scored.stdout), {
     firstSlot: 2, lastSlot: 2, model: "observed-cost-replay-v1",
+    fixedDuration25PctExclusions: ["archiveFirst", "bootFirst", "anyOrder"],
     fixedDurationSwapPenalty: {lowerMs: 7, extraMs: 7, v1ExtraMs: 5},
     reportingDelayP95: {rank: 1, observedMs: 5, v1ModeledMs: 24},
     v1ReportingDelayAbsoluteErrorP95Ms: 19,
