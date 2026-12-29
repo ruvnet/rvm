@@ -459,6 +459,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     single_timing_tie gives the exact tie in ms as a rational string
     when just one missing duration affects the difference. Check
     fits_timing_bounds before interpreting the faster side of the tie.
+    With one missing added and one missing avoided duration,
+    opposing_timing_tie gives the exact added minus avoided threshold
+    and the smallest pair satisfying the equation and startup floors.
+    A smaller difference favors the candidate. These are conditional
+    thresholds, never measured elapsed times.
     Each resolved baseline comparison includes joint_failure_runs.
     A hidden_loss is a strict delay increase on a contiguous run of
     double failures despite a strict overall saving against that same
@@ -888,42 +893,69 @@ def _delay_terms(reordered, candidate_archive, outcomes):
                 yield slot, check, coefficient
 
 
-def single_timing_tie(reordered, candidate_archive, outcomes, durations, startup_bounds, timeline):
-    """Solve known + sign * missing_ms = 0 for one unknown full duration.
-
-    Missing work that cancels still constrains the clock at its floor.
-    A tie is algebraic, not a measurement. The ratio string preserves
-    exact decimal inputs even when the gap is below one microsecond.
-    """
+def timing_ties(reordered, candidate_archive, outcomes, durations, startup_bounds, timeline):
+    """Solve the fixed duration delay equation without imputing missing work."""
     known = Fraction(0)
-    missing = None
+    missing = {}
+    result = {"single_timing_tie": None}
     for slot, check, sign in _delay_terms(reordered, candidate_archive, outcomes):
         if (slot, check) in durations:
             known += sign * durations[slot, check]
-        elif missing is None:
-            missing = slot, check, sign
+        elif sign in missing:
+            return result  # More than one unknown on the same side.
         else:
-            return None
-    if missing is None:
-        return None
-    slot, check, sign = missing
-    tie = -sign * known
-    lower = (startup_bounds.get(slot) or 0) if check == "boot" else 0
-    fits = lower <= tie <= 86_400_000
-    # Only work above the reserved floor consumes more slack. Idle
-    # time before the missing check cannot absorb its own overrun.
-    extra = tie - Fraction(lower)
+            lower = (startup_bounds.get(slot) or 0) if check == "boot" else 0
+            missing[sign] = (slot, check, Fraction(lower))
+    if not missing:
+        return result
+
+    # known + added - avoided = 0. With both signs missing, all ties
+    # raise both durations equally from the smallest pair meeting their
+    # floors. If that pair misses a deadline, every larger pair does too.
+    if len(missing) == 2:
+        added = max(missing[1][2], missing[-1][2] - known)
+        values = {1: added, -1: added + known}
+    else:
+        sign, = missing
+        values = {sign: -sign * known}
+
+    extra = {}
+    fields = {}
+    fits = True
+    for sign, (slot, check, lower) in missing.items():
+        value = values[sign]
+        fields[sign] = {"id": f"audit-{slot}", "field": check + "ElapsedMs"}
+        fits = fits and lower <= value <= 86_400_000
+        extra[slot] = extra.get(slot, 0) + value - lower
+
+    # Both checks run even on joint failures. Only earlier work can
+    # use the idle time preceding the current slot.
+    pending = 0
     for current, idle, slack in timeline:
-        if current < slot:
-            continue
-        if current > slot:
-            extra = max(0, extra - idle)
-        if slack is not None and extra >= slack:
+        pending = max(0, pending - idle) + extra.get(current, 0)
+        if slack is not None and pending >= slack:
             fits = False
             break
-    return {"id": f"audit-{slot}", "field": check + "ElapsedMs", "tie_ms": str(tie),
+
+    if len(missing) == 1:
+        sign, = missing
+        result["single_timing_tie"] = {
+            **fields[sign], "tie_ms": str(values[sign]),
             "candidate_faster_when": "below" if sign > 0 else "above",
             "fits_timing_bounds": fits}
+    else:
+        result["opposing_timing_tie"] = {
+            "added": {**fields[1], "minimum_at_tie_ms": str(values[1])},
+            "avoided": {**fields[-1], "minimum_at_tie_ms": str(values[-1])},
+            "added_minus_avoided_ms": str(-known), "candidate_faster_when": "below",
+            "fits_timing_bounds": fits}
+    return result
+
+
+def single_timing_tie(reordered, candidate_archive, outcomes, durations, startup_bounds, timeline):
+    """Preserve the one duration API for callers outside the replay report."""
+    return timing_ties(reordered, candidate_archive, outcomes, durations,
+                       startup_bounds, timeline)["single_timing_tie"]
 
 
 def _duration_bounds_and_gap(reordered, candidate_archive, outcomes, durations, startup_bounds,
@@ -2292,8 +2324,11 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                               "weakly_dominates_settings": sorted(dominated)})
         if include_direction:
             ranked_groups[-1]["delay_direction"] = direction
-            ranked_groups[-1]["single_timing_tie"] = None if direction is None else single_timing_tie(
-                reordered, set(key), outcomes_by_slot, durations, startup_bounds, timeline)
+            if direction is None:
+                ranked_groups[-1]["single_timing_tie"] = None
+            else:
+                ranked_groups[-1].update(timing_ties(
+                    reordered, set(key), outcomes_by_slot, durations, startup_bounds, timeline))
     # The observed order needs no reconstructed policy history. Include the
     # warmup receipts here when the reversal itself is visible on both sides.
     logged_archive = {s for s in slots[target_start:] if outcomes_by_slot[s] == (False, True)}
@@ -2450,8 +2485,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, failure_pairs=False
                     group[key] = {"different_failed_slots": sorted(changed),
                                   "joint_failure_runs": joint_failure_runs(candidate, changed, direction, run_floors),
                                   "failure_delta_bounds": bounds, "delay_direction": direction,
-                                  "single_timing_tie": single_timing_tie(
-                                      changed, candidate, outcomes_by_slot, durations, startup_bounds, timeline),
+                                  **timing_ties(changed, candidate, outcomes_by_slot, durations,
+                                                startup_bounds, timeline),
                                   "target_25pct": target}
         for group in ranked_groups:
             # C - 3/4 min(B) = max(C - 3/4 B). Any strictly positive
