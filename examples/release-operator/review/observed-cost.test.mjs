@@ -4167,6 +4167,66 @@ test("joint failure swap counts agree with paired rankings across rounded ties",
   }
 });
 
+test("any order can keep an opposing first failure and still save 25 percent", () => {
+  const pass = receipt("boot", true, true);
+  pass.evidence.archive.elapsedMs = 12;
+  pass.evidence.boot.elapsedMs = 6;
+  const opposing = {...receipt("archive", false, true), id: "audit-2"};
+  opposing.evidence.archive.elapsedMs = 2;
+  opposing.evidence.boot = {ok: true, bootMs: 6};
+  const target = {...receipt("archive", true, false), id: "audit-3"};
+  target.evidence.archive = {ok: true};
+  target.evidence.boot.elapsedMs = 1;
+  assert.throws(() => run(pass, opposing, target), e => {
+    assert.equal(e.observedDelayMs, undefined);
+    assert.equal(e.fixedOrder25PctRequirements[0].minimumElapsedMs.numerator, "43");
+    assert.deepEqual(e.anyOrder25PctRequirement, {id: target.id, diagnostic: "archive",
+      minimumElapsedMs: {numerator: "21", denominator: 3}, ruledOut: false});
+    return true;
+  });
+  const another = {...structuredClone(target), id: "audit-4"};
+  another.evidence.order.reverse();
+  another.evidence.boot = {ok: true};
+  another.evidence.archive = {ok: false, elapsedMs: 2};
+  assert.throws(() => run(pass, opposing, target, another), e =>
+    e.message === "Full paired check durations required" && e.anyOrder25PctRequirement === undefined);
+  opposing.evidence.boot.elapsedMs = 6;
+  for (const ms of [6.75, 7]) {
+    target.evidence.archive.elapsedMs = ms;
+    const recorded = run(pass, opposing, target);
+    const swapped = structuredClone(target);
+    swapped.evidence.order.reverse();
+    const best = run(pass, opposing, swapped);
+    assert.equal(4 * best.observedDelayMs <= 3 * recorded.observedDelayMs, ms === 7);
+  }
+});
+
+test("any order accounts for both branches of a joint failure", () => {
+  for (const first of ["boot", "archive"]) {
+    const second = first === "boot" ? "archive" : "boot";
+    const pass = receipt(first, true, true);
+    pass.evidence.archive.elapsedMs = 12;
+    pass.evidence.boot.elapsedMs = 6;
+    const known = {...receipt(first, false, false), id: "audit-2"};
+    known.evidence[first].elapsedMs = 10;
+    known.evidence[second].elapsedMs = 4;
+    const target = {...receipt(first, false, false), id: "audit-3"};
+    delete target.evidence[first].elapsedMs;
+    target.evidence[second].elapsedMs = 3;
+    // Other rows contribute 18 + min(10, 16 - 30) = 4. Swapping
+    // the target is necessary and requires 3x >= 4 + 4 * 3.
+    assert.throws(() => run(pass, known, target), e => {
+      assert.deepEqual(e.anyOrder25PctRequirement, {id: target.id, diagnostic: first,
+        minimumElapsedMs: {numerator: "16", denominator: 3}, ruledOut: false});
+      return true;
+    });
+    // The known swap alone now suffices at x = 0.
+    known.evidence[first].elapsedMs = 12;
+    assert.throws(() => run(pass, known, target), e =>
+      e.message === "Full paired check durations required" && e.anyOrder25PctRequirement === undefined);
+  }
+});
+
 test("a 25 percent reduction against recorded order charges passing audits and opposing failures", () => {
   const pass = receipt("boot", true, true);
   pass.evidence.archive.elapsedMs = 12;
@@ -4234,6 +4294,33 @@ test("a 25 percent reduction includes the exact probe cap and replaces a startup
   });
   row.evidence.boot.bootMs = 11;
   assert.throws(() => run(row), e => e.coverage.missingBoot === 1 && e.fixedOrder25PctRequirements === undefined);
+});
+
+test("any order uses the exact shared deadline and the boot startup floor", () => {
+  const pass = receipt("archive", true, true);
+  const target = {...receipt("boot", false, true), id: "audit-2"};
+  const tail = {...receipt("archive", true, true), id: "audit-3"};
+  const start = 3 * 21600000;
+  pass.verifiedAt = new Date(start).toISOString();
+  target.evidence.boot = {ok: true, bootMs: 2};
+  target.evidence.archive.elapsedMs = 6;
+  tail.evidence.archive.elapsedMs = 0;
+  tail.evidence.boot.elapsedMs = "token";
+  tail.verifiedAt = new Date(start + 9).toISOString();
+  // Saving 25% requires x >= 2. At x=2 the pooled work must be
+  // strictly below 10, so the tail must take less than 2 ms.
+  const source = JSON.stringify({schema: 1, generation: 3, lastSlot: 3, receipts: [pass, target, tail]});
+  for (const token of ["1.99999999999999999", "2", "2.00000000000000001"]) {
+    const state = parseReplaySource(source.replace('"token"', token));
+    assert.throws(() => replayWindow([state], 2, 2), e => {
+      assert.deepEqual(e.anyOrder25PctRequirement, {id: target.id, diagnostic: "boot",
+        minimumElapsedMs: {numerator: "6", denominator: 3}, ruledOut: token !== "1.99999999999999999"});
+      return true;
+    });
+  }
+  target.evidence.boot.bootMs = 3;
+  assert.throws(() => run(target), e =>
+    e.message === "Full paired check durations required" && e.anyOrder25PctRequirement === undefined);
 });
 
 test("a 25 percent reduction respects the exclusive pooled deadline at source precision", () => {
