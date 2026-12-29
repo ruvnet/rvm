@@ -5059,6 +5059,49 @@ class ReversalTests(unittest.TestCase):
         rows[-2]["id"], rows[-1]["id"] = "audit-4", "audit-5"
         self.assertEqual(report()["recorded_after_joint_failure"], [])
 
+    def test_latest_failure_sensitivity_keeps_the_other_check_and_history(self):
+        from copy import deepcopy
+        from reversal_lag import replay_grid_orders
+
+        healthy, archive, boot, joint = (True, True), (False, True), (True, False), (False, False)
+
+        def replay(history):
+            rows = [dict(id=f"audit-{i}", mode="audit",
+                         evidence={"archive": {"ok": a}, "boot": {"ok": b}})
+                    for i, (a, b) in enumerate(history, 1)]
+            state = dict(schema=1, lastSlot=len(rows), generation=len(rows), receipts=rows)
+            original = deepcopy(state)
+            report = replay_grid_orders(state)
+            self.assertEqual(state, original)
+            self.assertEqual(report["compared_slots"], list(range(1, len(rows) + 1)))
+            return report
+
+        prefix = [healthy] * 30
+        for last in (healthy, archive, boot, joint):
+            scenarios = replay(prefix + [last])["next_reversal_sensitivity"]
+            self.assertEqual(len(scenarios), last.count(False))
+            for scenario in scenarios:
+                self.assertEqual(scenario["source_slot"], 31)
+                index = ("archive", "boot").index(scenario["failed_check"])
+                self.assertFalse(last[index])
+                future = (boot, archive)[index]
+                self.assertEqual(scenario["persistent_failure"], ("boot", "archive")[index])
+                control = list(last)
+                control[index] = True
+                # Compare all twenty projections with actual grid decisions
+                # on explicit synthetic continuations of both histories.
+                for field, pair in (("as_recorded", last), ("if_check_passed", tuple(control))):
+                    full = replay(prefix + [pair] + [future] * 33)
+                    for group in full["groups"]:
+                        lag = next((j for j in range(33)
+                                    if (32 + j in group["archive_first_slots"]) == (future == archive)), None)
+                        for name in group["settings"]:
+                            self.assertEqual(scenario[field][name], lag)
+        case, = replay(prefix + [boot])["next_reversal_sensitivity"]
+        self.assertEqual(case["as_recorded"]["cost16p1"], 9)
+        self.assertEqual(case["if_check_passed"]["cost16p1"], 4)
+        self.assertIsNone(case["as_recorded"]["cost2p1"])
+
     def test_persistence_scenario_uses_only_history_before_onset(self):
         from reversal_lag import replay_grid_orders
 
