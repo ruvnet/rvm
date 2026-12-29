@@ -5184,6 +5184,51 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(case["if_check_passed"]["cost16p1"], 4)
         self.assertIsNone(case["as_recorded"]["cost2p1"])
 
+    def test_recovery_preserves_passes_and_expires_by_observation(self):
+        from reversal_lag import replay_grid_orders
+
+        healthy, boot = (True, True), (True, False)
+
+        def replay(passes, failure=boot):
+            history = [healthy] * 31 + [failure] + [healthy] * passes
+            # A gap after the failure is not an extra healthy observation.
+            rows = [dict(id=f"audit-{i if i <= 32 else i + 10}", mode="audit",
+                         evidence={"archive": {"ok": a}, "boot": {"ok": b}})
+                    for i, (a, b) in enumerate(history, 1)]
+            return replay_grid_orders(dict(schema=1, generation=len(rows), receipts=rows,
+                                           lastSlot=len(rows) + (10 if passes else 0)))
+
+        for passes, lag in ((1, 9), (7, 9), (8, 8), (11, 5), (12, 4), (16, 4), (31, 4)):
+            report = replay(passes)
+            self.assertEqual(report["next_reversal_sensitivity"], [])
+            case, = report["recovery_reversal_sensitivity"]
+            self.assertEqual((case["source_slot"], case["subsequent_passes"]), (32, passes))
+            self.assertEqual(case["as_recorded"]["cost16p1"], lag)
+            self.assertEqual(case["if_check_passed"]["cost16p1"], 4)
+            self.assertEqual("cost16p1" in case["changed_settings"], lag != 4)
+        self.assertEqual(replay(0)["recovery_reversal_sensitivity"], [])
+        self.assertEqual(replay(1, healthy)["recovery_reversal_sensitivity"], [])
+        self.assertEqual(replay(32)["recovery_reversal_sensitivity"], [])
+
+    def test_recovery_isolates_each_check_of_most_recent_joint_failure(self):
+        from reversal_lag import recovery_reversal_sensitivity, grid_archive_first, WIDTHS, PRIORS
+
+        history = [(False, True)] * 20 + [(False, False), (True, True)]
+        cases = recovery_reversal_sensitivity(list(range(1, 23)), history)
+        self.assertEqual([c["failed_check"] for c in cases], ["archive", "boot"])
+        for case, control, future in zip(cases, [(True, False), (False, True)],
+                                        [(True, False), (False, True)]):
+            self.assertEqual(case["source_slot"], 21)
+            for key, pair in (("as_recorded", history[-2]), ("if_check_passed", control)):
+                start = history[:-2] + [pair, history[-1]]
+                for width in WIDTHS:
+                    for prior in PRIORS:
+                        lag = next((j for j in range(width + 1)
+                                    if grid_archive_first((start + [future] * j)[-width:], width, prior)
+                                    == (not future[0])), None)
+                        self.assertEqual(case[key][f"cost{width}p{prior}"], lag)
+        self.assertEqual(history[-2:], [(False, False), (True, True)])
+
     def test_persistence_scenario_uses_only_history_before_onset(self):
         from reversal_lag import replay_grid_orders
 
