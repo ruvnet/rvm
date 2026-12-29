@@ -512,7 +512,7 @@ test("window command counts complementary timing files without scoring untimed a
   assert.equal(report.observedDelayMs, undefined);
   assert.equal(JSON.parse(run().stderr).error, "incomplete-timings");
   const request = {id: "audit-1", checkpointSha256: hash(bytes), receiptIndex: 0,
-    fields: ["archiveElapsedMs", "bootElapsedMs"]};
+    order: ["archive", "boot"], fields: ["archiveElapsedMs", "bootElapsedMs"]};
   for (const args of [[], ["--headroom"], ["--score-window", "1", "1"]]) {
     const failed = run(...args);
     assert.equal(failed.status, 1);
@@ -1012,9 +1012,9 @@ test("missing durations identify a single source row across overlapping snapshot
   const b = pair(right, [{id: "audit-3", archiveElapsedMs: 11}, {id: "audit-4", bootElapsedMs: 9}]);
   const binding = hash(left) < hash(right) ? left : right;
   const requests = [
-    {id: "audit-1", checkpointSha256: hash(left), receiptIndex: 0, fields: ["archiveElapsedMs", "bootElapsedMs"]},
-    {id: "audit-2", checkpointSha256: hash(binding), receiptIndex: binding === left ? 1 : 0, fields: ["bootElapsedMs"]},
-    {id: "audit-4", checkpointSha256: hash(right), receiptIndex: 2, fields: ["archiveElapsedMs"]}
+    {id: "audit-1", checkpointSha256: hash(left), receiptIndex: 0, order: ["archive", "boot"], bootMs: 2, fields: ["archiveElapsedMs", "bootElapsedMs"]},
+    {id: "audit-2", checkpointSha256: hash(binding), receiptIndex: binding === left ? 1 : 0, order: ["archive", "boot"], bootMs: 2, fields: ["bootElapsedMs"]},
+    {id: "audit-4", checkpointSha256: hash(right), receiptIndex: 2, order: ["archive", "boot"], bootMs: 2, fields: ["archiveElapsedMs"]}
   ];
   for (const pairs of [[a, b, a], [b, a, b]]) {
     assert.throws(() => replayTimingHistory(pairs), error => {
@@ -1031,6 +1031,38 @@ test("missing durations identify a single source row across overlapping snapshot
   assert.equal(result.cases, 4);
   assert.equal(result.observedDelayMs, 68);
   assert.equal(result.v1ModeledDelayMs, 116);
+});
+
+test("copied timing requests retain order and successful startup across partial replies", () => {
+  const bytes = JSON.stringify({schema: 1, receipts: [
+    {id: "audit-1", mode: "audit", actualMoneyMovedCents: 0,
+     evidence: {order: ["boot", "archive"], boot: {ok: true, bootMs: 0}, archive: {ok: false}}},
+    {id: "audit-2", mode: "audit", actualMoneyMovedCents: 0,
+     evidence: {order: ["archive", "boot"], boot: {ok: false}, archive: {ok: true}}}
+  ]});
+  const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+  const pair = rows => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})];
+  let a, b, pending;
+  assert.throws(() => replayTimingFile(...pair([])), error => {
+    [a, b] = error.missingTimingRequests;
+    assert.deepEqual(a.order, ["boot", "archive"]);
+    assert.equal(a.bootMs, 0);
+    assert.deepEqual(b.order, ["archive", "boot"]);
+    assert.ok(!Object.hasOwn(b, "bootMs"));
+    return true;
+  });
+  const partial = pair([{...a, archiveElapsedMs: 7}, {...b, archiveElapsedMs: 9, bootElapsedMs: 2}]);
+  assert.throws(() => replayTimingHistory([partial]), error => {
+    [pending] = error.missingTimingRequests;
+    assert.deepEqual(pending, {...a, fields: ["bootElapsedMs"]});
+    return true;
+  });
+  const complete = extra => replayTimingHistory([partial, pair([{...pending, bootElapsedMs: 3, ...extra}])]);
+  assert.throws(() => complete({bootMs: 1}), e => e.timingSourceMismatch?.field === "bootMs");
+  assert.throws(() => complete({order: b.order}), e => e.timingSourceMismatch?.field === "order");
+  const score = complete({});
+  assert.equal(score.observedDelayMs, 21);
+  assert.equal(score.v1ModeledDelayMs, 58);
 });
 
 test("a returned duration must agree with any source coordinates copied from its request", t => {
@@ -1110,8 +1142,8 @@ test("request only missing durations with nonzero weight in the fixed order diff
   const pair = rows => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})];
   const known = pair([{id: "audit-3", archiveElapsedMs: 0}]);
   const requests = [
-    {id: "audit-2", receiptIndex: 1, checkpointSha256, fields: ["bootElapsedMs"]},
-    {id: "audit-4", receiptIndex: 3, checkpointSha256, fields: ["archiveElapsedMs", "bootElapsedMs"]}
+    {id: "audit-2", receiptIndex: 1, checkpointSha256, order: receipts[1].evidence.order, fields: ["bootElapsedMs"]},
+    {id: "audit-4", receiptIndex: 3, checkpointSha256, order: receipts[3].evidence.order, fields: ["archiveElapsedMs", "bootElapsedMs"]}
   ];
   for (const run of [() => replayTimingFile(...known), () => replayTimingHistory([pair([]), known, known])]) {
     assert.throws(run, error => {
@@ -1254,10 +1286,10 @@ test("failure delay requests stop at the first failure and preserve checkpoint c
   const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
   const pair = rows => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})];
   const requests = [
-    {id: "audit-2", receiptIndex: 1, checkpointSha256, fields: ["archiveElapsedMs"]},
-    {id: "audit-3", receiptIndex: 2, checkpointSha256, fields: ["bootElapsedMs"]},
-    {id: "audit-4", receiptIndex: 3, checkpointSha256, fields: ["archiveElapsedMs", "bootElapsedMs"]},
-    {id: "audit-5", receiptIndex: 4, checkpointSha256, fields: ["bootElapsedMs"]}
+    {id: "audit-2", receiptIndex: 1, checkpointSha256, order: receipts[1].evidence.order, fields: ["archiveElapsedMs"]},
+    {id: "audit-3", receiptIndex: 2, checkpointSha256, order: receipts[2].evidence.order, fields: ["bootElapsedMs"]},
+    {id: "audit-4", receiptIndex: 3, checkpointSha256, order: receipts[3].evidence.order, fields: ["archiveElapsedMs", "bootElapsedMs"]},
+    {id: "audit-5", receiptIndex: 4, checkpointSha256, order: receipts[4].evidence.order, fields: ["bootElapsedMs"]}
   ];
   const empty = pair([]);
   assert.throws(() => replayTimingHistory([empty, empty]), error => {
@@ -1315,8 +1347,8 @@ test("resolve gross swap penalties without offsetting them against savings", () 
     const pair = rows => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})];
     const field = first + "ElapsedMs", other = second + "ElapsedMs";
     const requests = [
-      {id: "audit-1", receiptIndex: 0, checkpointSha256, fields: [other]},
-      {id: "audit-2", receiptIndex: 1, checkpointSha256, fields: ["archiveElapsedMs", "bootElapsedMs"]}
+      {id: "audit-1", receiptIndex: 0, checkpointSha256, order: [first, second], fields: [other]},
+      {id: "audit-2", receiptIndex: 1, checkpointSha256, order: [first, second], fields: ["archiveElapsedMs", "bootElapsedMs"]}
     ];
     const v1ExtraMs = first === "archive" ? 5 : 62;
     assert.throws(() => replayTimingFile(...pair([])), error => {
@@ -1352,9 +1384,9 @@ test("resolve possible savings without requesting durations that cancel or canno
     const pair = rows => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows})];
     const field = first + "ElapsedMs", other = second + "ElapsedMs";
     const requests = [
-      {id: "audit-3", receiptIndex: 2, checkpointSha256, fields: [field]},
-      {id: "audit-4", receiptIndex: 3, checkpointSha256, fields: ["archiveElapsedMs", "bootElapsedMs"]},
-      {id: "audit-7", receiptIndex: 6, checkpointSha256, fields: [field]}
+      {id: "audit-3", receiptIndex: 2, checkpointSha256, order: [first, second], fields: [field]},
+      {id: "audit-4", receiptIndex: 3, checkpointSha256, order: [first, second], fields: ["archiveElapsedMs", "bootElapsedMs"]},
+      {id: "audit-7", receiptIndex: 6, checkpointSha256, order: [first, second], fields: [field]}
     ];
     assert.throws(() => replayTimingFile(...pair([])), error => {
       assert.deepEqual(error.savingsTimingRequests, requests);
@@ -1481,8 +1513,8 @@ test("timing recovery needs both recorded orders within the same outcome", t => 
     assert.deepEqual(error.orderComparisonRecovery, expected);
     const chosen = error.orderComparisonRecovery.bothPassed.timingRequestIds;
     assert.deepEqual(error.missingTimingRequests.filter(row => chosen.includes(row.id)), [
-      {id: "audit-2", checkpointSha256, receiptIndex: 1, fields: ["archiveElapsedMs"]},
-      {id: "audit-3", checkpointSha256, receiptIndex: 2, fields: ["bootElapsedMs"]}
+      {id: "audit-2", checkpointSha256, receiptIndex: 1, order: rows[1].evidence.order, bootMs: 10, fields: ["archiveElapsedMs"]},
+      {id: "audit-3", checkpointSha256, receiptIndex: 2, order: rows[2].evidence.order, bootMs: 10, fields: ["bootElapsedMs"]}
     ]);
     assert.equal(error.observedDelayMs, undefined);
     return true;
@@ -1530,8 +1562,8 @@ test("cross-order failure reporting needs only timings through the first failure
     assert.deepEqual(error.failureDelayComparisonRecovery, expected);
     assert.equal(error.orderComparisonRecovery.bothFailed.minimumAdditionalTimings, 4);
     assert.deepEqual(error.failureDelayTimingRequests.slice(0, 2), [
-      {id: "audit-1", receiptIndex: 0, checkpointSha256, fields: ["archiveElapsedMs"]},
-      {id: "audit-2", receiptIndex: 1, checkpointSha256, fields: ["bootElapsedMs"]}
+      {id: "audit-1", receiptIndex: 0, checkpointSha256, order: receipts[0].evidence.order, fields: ["archiveElapsedMs"]},
+      {id: "audit-2", receiptIndex: 1, checkpointSha256, order: receipts[1].evidence.order, fields: ["bootElapsedMs"]}
     ]);
     return true;
   });
