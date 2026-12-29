@@ -4330,6 +4330,34 @@ test("pooled timing cutoff permits equality at independent caps and skips ambigu
     e.anyOrder25PctSumRequirement === undefined && e.anyOrder25PctRequirement === undefined);
 });
 
+test("multiple untimed joint failures respect the 25 percent boundary at independent caps", () => {
+  const cap = 86400000;
+  const pass = receipt("boot", true, true);
+  pass.evidence.archive.elapsedMs = 12;
+  pass.evidence.boot.elapsedMs = 0;
+  const a = {...receipt("archive", false, false), id: "audit-2"};
+  const b = {...receipt("boot", false, false), id: "audit-3"};
+  delete a.evidence.archive.elapsedMs;
+  delete b.evidence.boot.elapsedMs;
+  a.evidence.boot.elapsedMs = "value";
+  b.evidence.archive.elapsedMs = cap;
+  const bytes = JSON.stringify({schema: 1, receipts: [pass, a, b]});
+  // The optimal endpoints swap a at the cap and keep b at zero.
+  // A boot duration of 64799997 on a offsets exactly 12 ms of passing work.
+  for (const [value, excluded] of [["64799996.9999999999", false], ["64799997", false], ["64799997.0000000001", true]]) {
+    const state = parseReplaySource(bytes.replace('"value"', value));
+    assert.throws(() => replay(state), error => {
+      assert.equal(error.message, "Full paired check durations required");
+      assert.equal(error.anyOrder25PctSumRequirement, undefined);
+      assert.equal(error.fixedDuration25PctExclusions?.includes("anyOrder") ?? false, excluded);
+      return true;
+    });
+    state.receipts[1].evidence.archive.elapsedMs = cap;
+    state.receipts[2].evidence.boot.elapsedMs = 0;
+    assert.equal(replay(state).fixedDuration25PctExclusions.includes("anyOrder"), excluded);
+  }
+});
+
 test("mixed missing timings exclude 25 percent only if keeping and swapping the joint failure both fail", () => {
   const cap = 86400000;
   const pass = receipt("archive", true, true);
