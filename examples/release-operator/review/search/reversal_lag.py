@@ -1490,6 +1490,11 @@ def validate_history_row(row, slot, pair, *, paired_costs):
             or any({"error", "sha256", "bytes", "runtime", "debianVersion"} & evidence[name].keys()
                    for name in ("archive", "boot"))):
         validate_probe_evidence(evidence, slot)
+    # Even minimal fixtures can carry a startup bound. The pinned probe
+    # returns bootMs only on boot success. A failed check can still have
+    # an independently measured full elapsedMs.
+    elif "bootMs" in evidence["archive"] or ("bootMs" in evidence["boot"] and not pair[1]):
+        raise ValueError(f"Inconsistent guest startup evidence at audit-{slot}")
     # Legacy audits can omit review. Only a bare latency fixture may
     # supply timings without a full plan and linked decisions.
     if "delivery" in evidence or "review" in evidence:
