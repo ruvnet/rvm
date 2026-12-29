@@ -1015,10 +1015,10 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
 function anyOrder25PctRequirements(receipts, failures, exclusions) {
   const targets = failures.filter(({evidence: e}) =>
     !e[e.order[1]].ok && e[e.order[0]].elapsedMs === undefined);
-  const joint = targets.find(({evidence: e}) => !e[e.order[0]].ok);
-  // An untimed joint failure may keep the recorded order. Its contribution
-  // then depends on the individual duration, even at a fixed sum.
-  if (joint && targets.length > 1) return {};
+  const joints = targets.filter(({evidence: e}) => !e[e.order[0]].ok);
+  // Keep the analysis linear. Do not enumerate subsets of joint failures.
+  if (joints.length > 1) return {};
+  const [joint] = joints;
   const required = workClock();
   for (const {evidence: e} of receipts) {
     if (e === joint?.evidence) continue;
@@ -1042,11 +1042,25 @@ function anyOrder25PctRequirements(receipts, failures, exclusions) {
     exclusions.push("anyOrder");
     return {};
   }
-  // If a joint failure must be swapped, it charges four times the second
-  // check. Otherwise remove the first check floors already subtracted.
-  if (joint) required.chargeCheck(joint.evidence, joint.evidence.order[1], 4);
-  else {
-    for (const {evidence: e} of targets) required.chargeCheck(e, e.order[0], 3);
+  // Replace the first check floors of single failures with unknowns.
+  const singles = joint ? targets.filter(row => row !== joint) : targets;
+  for (const {evidence: e} of singles) required.chargeCheck(e, e.order[0], 3);
+  if (joint) {
+    const e = joint.evidence;
+    const [first, second] = e.order;
+    if (singles.length) {
+      // Keeping the joint order contributes x, minimized at its floor.
+      // Swapping contributes 4y - 3x. The two branches have different
+      // timing pools, so neither cutoff alone describes the whole sample.
+      const keep = required.copy();
+      keep.chargeCheck(e, first);
+      if (!exceedsTimingBudget(singles, keep)) return {};
+    }
+    required.chargeCheck(e, second, 4);
+    if (singles.length) {
+      if (exceedsTimingBudget(targets, required)) exclusions.push("anyOrder");
+      return {};
+    }
   }
   const bound = timingRequirement(targets, required);
   if (bound.ruledOut) exclusions.push("anyOrder");
