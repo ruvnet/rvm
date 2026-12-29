@@ -2022,6 +2022,52 @@ class ReversalTests(unittest.TestCase):
                          dict(expected, field="archiveElapsedMs", candidate_faster_when="above",
                               tie_ms="49999/10000", fits_timing_bounds=True))
 
+    def test_opposing_timing_tie_uses_full_durations_and_shared_clock(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        def audit(slot, archive, boot):
+            return dict(id=f"audit-{slot}", mode="audit", actualMoneyMovedCents=0,
+                        evidence=dict(order=["archive", "boot"], archive=archive, boot=boot))
+
+        rows = [audit(1, dict(ok=False), dict(ok=True, bootMs=2316)),
+                audit(24, dict(ok=True), dict(ok=False))]
+
+        def group():
+            data = json.dumps(dict(schema=1, generation=len(rows), lastSlot=24, receipts=rows)).encode()
+            report = replay_timing_files(data, [], bounds_only=True)
+            self.assertNotIn("paired_costs", report)
+            return next(g for g in report["failure_order_groups"] if "cost2p8" in g["settings"])
+
+        result = group()
+        pair = result["opposing_timing_tie"]
+        self.assertEqual(pair, dict(
+            added=dict(id="audit-1", field="bootElapsedMs", minimum_at_tie_ms="4631/2"),
+            avoided=dict(id="audit-24", field="archiveElapsedMs", minimum_at_tie_ms="4631/2"),
+            added_minus_avoided_ms="0", candidate_faster_when="below", fits_timing_bounds=True))
+        self.assertIsNone(result["single_timing_tie"])
+        self.assertEqual(result["versus_legacy4"]["opposing_timing_tie"], pair)
+        self.assertEqual(result["failure_delta_bounds"]["v1_delta_ms"], -19)
+        rows[1]["evidence"]["archive"]["elapsedMs"] = 2315.4999
+        self.assertNotIn("opposing_timing_tie", group())
+        self.assertFalse(group()["single_timing_tie"]["fits_timing_bounds"])
+
+        # Known boot delay shifts the tie. The joint failure must fit
+        # both checks before the exclusive timestamp endpoint.
+        rows[0]["evidence"]["boot"] = dict(ok=True, elapsedMs=3)
+        rows[1] = audit(24, dict(ok=False), dict(ok=False))
+        rows[1]["verifiedAt"] = "1970-01-07T00:00:00.002Z"
+        pair = group()["opposing_timing_tie"]
+        self.assertEqual(pair["added_minus_avoided_ms"], "-3")
+        self.assertEqual(pair["avoided"]["minimum_at_tie_ms"], "3")
+        self.assertFalse(pair["fits_timing_bounds"])
+        rows[0]["evidence"]["boot"]["elapsedMs"] = 2.9999
+        self.assertTrue(group()["opposing_timing_tie"]["fits_timing_bounds"])
+        del rows[0]["evidence"]["boot"]["elapsedMs"]
+        self.assertNotIn("opposing_timing_tie", group())  # Three unknowns.
+        rows[1]["evidence"]["archive"]["elapsedMs"] = 1
+        self.assertNotIn("opposing_timing_tie", group())  # Same sign.
+
     def test_partial_delay_direction_before_microsecond_rounding(self):
         import hashlib
         import json
