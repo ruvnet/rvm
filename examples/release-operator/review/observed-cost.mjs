@@ -2275,6 +2275,13 @@ export function indexTimingSources(sources, checkpointSha256, checkpoint) {
       // A slot ID can cover multiple attempts. Preserve the committed
       // timestamp so a copied request uses the existing verifiedAt check.
       if (Object.hasOwn(row, "verifiedAt")) source.verifiedAt = row.verifiedAt;
+      // Echo the optional identifiers checked by attachTimings. Startup
+      // identifies a successful guest attempt, never a full check duration.
+      const {order, boot} = row.evidence ?? {};
+      if (Array.isArray(order) && order.length === 2 &&
+          ((order[0] === "archive" && order[1] === "boot") ||
+           (order[0] === "boot" && order[1] === "archive"))) source.order = [...order];
+      if (boot?.ok === true && Number.isSafeInteger(boot.bootMs)) source.bootMs = boot.bootMs;
       sources.set(id, source);
     }
   }
@@ -2282,7 +2289,7 @@ export function indexTimingSources(sources, checkpointSha256, checkpoint) {
 
 // Each missing duration needs one exact checkpoint binding. Identical
 // overlapping receipts can use either source. Choose the lowest digest so
-// changing input order never changes a request. Never emit durations.
+// changing input order never changes a request. Never emit full check durations.
 export function missingTimingRequests(missing, sources) {
   const requests = new Map();
   for (const check of ["archive", "boot"]) {
