@@ -462,6 +462,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     With one missing added and one missing avoided duration,
     opposing_timing_tie gives the exact added minus avoided threshold
     and the smallest pair satisfying the equation and startup floors.
+    upper_at_tie_ms gives the simultaneous upper endpoints under the
+    shared clock (None for no feasible tie). Both durations rise by
+    the same amount. An exclusive endpoint cannot be attained.
     A smaller difference favors the candidate. These are conditional
     thresholds, never measured elapsed times.
     Each resolved baseline comparison includes joint_failure_runs.
@@ -893,6 +896,32 @@ def _delay_terms(reordered, candidate_archive, outcomes):
                 yield slot, check, coefficient
 
 
+def _tie_room(extra, missing, values, timeline):
+    """Maximum common increase from a minimum tie, or None if infeasible."""
+    room = 86_400_000 - max(values.values())
+    exclusive = False
+    # For a pair, let x be the common increase. Pending work is the
+    # maximum of lines k*x + b, with k in {0, 1, 2}. A single unknown
+    # has a fixed solution, so only the constant line is needed.
+    pending = {0: Fraction(0)}
+    for slot, idle, slack in timeline:
+        # Idle can absorb only earlier work. Restarting at zero adds
+        # another line, keeping the larger intercept for equal slopes.
+        pending = {k: b - idle for k, b in pending.items()}
+        pending[0] = max(Fraction(0), pending.get(0, 0))
+        if slot in extra:
+            count = sum(s == slot for s, _, _ in missing.values()) if len(missing) == 2 else 0
+            pending = {k + count: b + extra[slot] for k, b in pending.items()}
+        if slack is None:
+            continue
+        for k, b in pending.items():
+            if b >= slack:
+                return None
+            if k and (limit := (slack - b) / k) <= room:
+                room, exclusive = limit, True
+    return room, exclusive
+
+
 def timing_ties(reordered, candidate_archive, outcomes, durations, startup_bounds, timeline):
     """Solve the fixed duration delay equation without imputing missing work."""
     known = Fraction(0)
@@ -928,14 +957,8 @@ def timing_ties(reordered, candidate_archive, outcomes, durations, startup_bound
         fits = fits and lower <= value <= 86_400_000
         extra[slot] = extra.get(slot, 0) + value - lower
 
-    # Both checks run even on joint failures. Only earlier work can
-    # use the idle time preceding the current slot.
-    pending = 0
-    for current, idle, slack in timeline:
-        pending = max(0, pending - idle) + extra.get(current, 0)
-        if slack is not None and pending >= slack:
-            fits = False
-            break
+    endpoint = _tie_room(extra, missing, values, timeline) if fits else None
+    fits = endpoint is not None
 
     if len(missing) == 1:
         sign, = missing
@@ -944,7 +967,13 @@ def timing_ties(reordered, candidate_archive, outcomes, durations, startup_bound
             "candidate_faster_when": "below" if sign > 0 else "above",
             "fits_timing_bounds": fits}
     else:
+        upper = None
+        if endpoint is not None:
+            room, exclusive = endpoint
+            upper = {"added": str(values[1] + room), "avoided": str(values[-1] + room),
+                     "exclusive": exclusive}
         result["opposing_timing_tie"] = {
+            "upper_at_tie_ms": upper,
             "added": {**fields[1], "minimum_at_tie_ms": str(values[1])},
             "avoided": {**fields[-1], "minimum_at_tie_ms": str(values[-1])},
             "added_minus_avoided_ms": str(-known), "candidate_faster_when": "below",
