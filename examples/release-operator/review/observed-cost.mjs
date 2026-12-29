@@ -941,6 +941,30 @@ function sharedOrderInterval(rows, omitted) {
 function fixedOrderCrossover(rows, missing) {
   if (missing.archive.length + missing.boot.length !== 1) return null;
   const diagnostic = missing.archive.length ? "archive" : "boot";
+  return orderTieAtFloors(rows, missing, diagnostic).crossover;
+}
+
+// For one missing duration on each side, put the opposite term at its
+// minimum. A measurement at or below this cutoff rules out a strict win
+// for the other order even if the opposite duration later increases.
+// Above it the comparison may still be unresolved. Only show attainable
+// cutoffs, using the same exclusive deadlines as the single missing case.
+function fixedOrderScreens(rows, missing) {
+  if (missing.archive.length !== 1 || missing.boot.length !== 1) return undefined;
+  const screens = [];
+  for (const diagnostic of ["archive", "boot"]) {
+    const {crossover, exact} = orderTieAtFloors(rows, missing, diagnostic);
+    if (!crossover.tiePossible) continue;
+    const other = diagnostic === "archive" ? "boot" : "archive";
+    const [otherId] = missing[other];
+    const otherFloorMs = rows.find(row => row.id === otherId)[other + "Lower"];
+    screens.push({id: crossover.id, diagnostic, atOrBelowMsExact: exact,
+      rulesOutStrictWinFor: crossover.fasterAbove, otherId, otherFloorMs});
+  }
+  return screens;
+}
+
+function orderTieAtFloors(rows, missing, diagnostic) {
   const other = diagnostic === "archive" ? "boot" : "archive";
   const [id] = missing[diagnostic];
   const target = rows.find(row => row.id === id);
@@ -970,10 +994,12 @@ function fixedOrderCrossover(rows, missing) {
     const end = target.budget?.duration ?? (target.slotElapsedMs + 1);
     tiePossible = addTie(total).compare(end) < 0;
   }
-  return {
-    id, diagnostic, tieMs: sign * Number(whole + "." + digits), lowerMs, upperBoundMs,
+  const exact = (sign < 0 ? "-" : "") + whole + (digits ? "." + digits : "");
+  const crossover = {
+    id, diagnostic, tieMs: Number(exact), lowerMs, upperBoundMs,
     fasterBelow: diagnostic + "First", fasterAbove: other + "First", tiePossible
   };
+  return {crossover, exact};
 }
 
 // Omit one contribution, not the evidence that this audit ran. Its
@@ -1823,6 +1849,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.fixedDurationBootFirstMinusArchiveFirstMs = fixedDurationBootFirstMinusArchiveFirstMs;
     error.fixedDurationOrderLeaveOneOut = fixedDurationOrderLeaveOneOut;
     error.fixedOrderCrossover = fixedOrderCrossover(fixedOrderFailures, missingOrderDifferenceTimingIds);
+    error.fixedOrderScreens = fixedOrderScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderSavingsLowerMs = {
       archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
       bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
@@ -2383,6 +2410,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDurationBootFirstMinusArchiveFirstMs: error.fixedDurationBootFirstMinusArchiveFirstMs,
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedOrderCrossover: error.fixedOrderCrossover,
+        fixedOrderScreens: error.fixedOrderScreens,
         fixedOrderSavingsLowerMs: error.fixedOrderSavingsLowerMs,
         fixedOrderSavingsUpperMs: error.fixedOrderSavingsUpperMs,
         retainedFixedDurationSavingsUpperMs: error.retainedFixedDurationSavingsUpperMs,
