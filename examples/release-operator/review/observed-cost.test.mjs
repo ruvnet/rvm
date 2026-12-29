@@ -4167,6 +4167,93 @@ test("joint failure swap counts agree with paired rankings across rounded ties",
   }
 });
 
+test("pooled timing cutoff survives a second boot failure and reduces to one timing after a join", () => {
+  const pass = receipt("archive", true, true);
+  pass.evidence.archive.elapsedMs = 12;
+  pass.evidence.boot.elapsedMs = 6;
+  const failures = [1, 2].map(ms => ({mode: "audit", actualMoneyMovedCents: 0, id: "audit-" + (ms + 1),
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: false, elapsedMs: ms}}}));
+  const [a, b] = failures;
+  // The minimum reporting delay is 21. A recorded delay of 21+x+y
+  // must reach 28. Neither x nor y individually has to reach 7.
+  assert.throws(() => run(pass, a, b), e => {
+    assert.equal(e.observedDelayMs, undefined);
+    assert.equal(e.anyOrder25PctRequirement, undefined);
+    assert.deepEqual(e.anyOrder25PctSumRequirement, {
+      timings: failures.map(({id}) => ({id, diagnostic: "archive"})),
+      minimumTotalElapsedMs: {numerator: "21", denominator: 3}, ruledOut: false
+    });
+    return true;
+  });
+  a.evidence.archive.elapsedMs = 3;
+  assert.throws(() => run(pass, a, b), e => {
+    assert.equal(e.anyOrder25PctSumRequirement, undefined);
+    assert.equal(e.anyOrder25PctRequirement.minimumElapsedMs.numerator, "12");
+    return true;
+  });
+  for (const ms of [3.75, 4]) {
+    b.evidence.archive.elapsedMs = ms;
+    const recorded = run(pass, a, b);
+    const swapped = structuredClone(failures);
+    for (const row of swapped) row.evidence.order.reverse();
+    assert.equal(4 * run(pass, ...swapped).observedDelayMs <= 3 * recorded.observedDelayMs, ms === 4);
+    assert.equal(recorded.v1ModeledDelayMs, 87);
+  }
+});
+
+test("pooled timing cutoff permits equality at independent caps and skips ambiguous joint failures", () => {
+  const cap = 86400000;
+  const rows = Array.from({length: 4}, (_, i) => {
+    const row = receipt("archive", true, i < 2);
+    row.id = "audit-" + (i + 1);
+    row.evidence.archive.elapsedMs = cap;
+    row.evidence.boot.elapsedMs = cap;
+    if (i >= 2) delete row.evidence.archive.elapsedMs;
+    return row;
+  });
+  // Four passing checks and two failed boots cost six caps in total.
+  // To reach 25%, both missing archive checks must last exactly one cap.
+  assert.throws(() => run(...rows), e => {
+    assert.deepEqual(e.anyOrder25PctSumRequirement.minimumTotalElapsedMs,
+      {numerator: String(6 * cap), denominator: 3});
+    return e.anyOrder25PctSumRequirement.ruledOut === false;
+  });
+  const extra = {...receipt("archive", true, true), id: "audit-5"};
+  assert.throws(() => run(...rows, extra), e => e.anyOrder25PctSumRequirement.ruledOut === true);
+  rows[2].evidence.archive.ok = false;
+  assert.throws(() => run(...rows), e => e.message === "Full paired check durations required" &&
+    e.anyOrder25PctSumRequirement === undefined && e.anyOrder25PctRequirement === undefined);
+});
+
+test("pooled timing cutoff counts each shared deadline once at source precision", () => {
+  const rows = [1, 2, 3, 4].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
+  const [anchor, a, b, tail] = rows;
+  const start = 4 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  a.evidence.archive = {ok: true};
+  a.evidence.boot = {ok: false, elapsedMs: 6};
+  b.evidence.order.reverse();
+  b.evidence.boot = {ok: true, bootMs: 2};
+  b.evidence.archive = {ok: false, elapsedMs: 6};
+  tail.evidence.archive.elapsedMs = 0;
+  tail.evidence.boot.elapsedMs = "token";
+  tail.verifiedAt = new Date(start + 17).toISOString();
+  // Both first checks together need 4 ms, including the startup floor.
+  // The two failures consume 12 more, leaving strictly less than 2 for the tail.
+  const source = JSON.stringify({schema: 1, generation: 4, lastSlot: 4, receipts: rows});
+  for (const token of ["1.99999999999999999", "2", "2.00000000000000001"]) {
+    const state = parseReplaySource(source.replace('"token"', token));
+    assert.throws(() => replayWindow([state], 2, 3), e => {
+      assert.deepEqual(e.anyOrder25PctSumRequirement, {
+        timings: [{id: a.id, diagnostic: "archive"}, {id: b.id, diagnostic: "boot"}],
+        minimumTotalElapsedMs: {numerator: "12", denominator: 3},
+        ruledOut: token !== "1.99999999999999999"
+      });
+      return true;
+    });
+  }
+});
+
 test("any order can keep an opposing first failure and still save 25 percent", () => {
   const pass = receipt("boot", true, true);
   pass.evidence.archive.elapsedMs = 12;
