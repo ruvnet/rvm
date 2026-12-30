@@ -6516,3 +6516,70 @@ test("tied timestamp limits share one fractional millisecond in both directions"
     });
   }
 });
+
+test("staggered deadlines cannot reverse the preferred order by reusing elapsed time", () => {
+  for (const missing of ["archive", "boot"]) {
+    const other = missing === "archive" ? "boot" : "archive";
+    const start = 3 * 21600000;
+    const rows = [0, 1, 2].map(i => {
+      const failure = i ? other : missing;
+      const row = receipt("archive", failure !== "archive", failure !== "boot");
+      row.id = "audit-" + (i + 1);
+      row.verifiedAt = new Date(start + 10 * i).toISOString();
+      row.evidence[other].elapsedMs = i ? 9.6 : 2;
+      if (i) delete row.evidence[missing].elapsedMs;
+      return row;
+    });
+    const source = () => parseReplaySource(JSON.stringify({
+      schema: 1, generation: 3, lastSlot: 3, receipts: rows
+    }));
+    // Each missing check alone can use 1.4 ms. Together they have
+    // less than 21 - 2 * 9.6 = 1.8 ms, so the 2 ms lead holds.
+    const expected = missing === "archive" ? {lower: 0.2, upper: 2} : {lower: -2, upper: -0.2};
+    const check = error => {
+      assert.equal(error.message, "Full paired check durations required");
+      assert.equal(error.observedDelayMs, undefined);
+      assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, expected);
+      assert.deepEqual(error.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, ["audit-1"]);
+      return true;
+    };
+    assert.throws(() => replay(source()), check);
+    assert.throws(() => replayHistory([source(), source()]), check);
+    assert.throws(() => replayWindow([source()], 2, 3), error => {
+      assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, missing === "archive" ?
+        {lower: -1.8, upper: 0} : {lower: 0, upper: 1.8});
+      return true;
+    });
+    rows[1].evidence[missing].elapsedMs = 1.3;
+    rows[2].evidence[missing].elapsedMs = 0.5;
+    assert.throws(() => replay(source()), /Sequential audit work/);
+    rows[2].evidence[missing].elapsedMs = 0.49;
+    const measured = replay(source());
+    assert.equal(measured.fixedDurationBootFirstMinusArchiveFirstMs.lower, missing === "archive" ? 0.21 : -0.21);
+  }
+});
+
+test("omitting a middle joint failure keeps the outer windows' overlap and the middle work", () => {
+  const start = 4 * 21600000;
+  const rows = [0, 1, 2, 3].map(i => {
+    const row = receipt("archive", i !== 2, i === 0);
+    row.id = "audit-" + (i + 1);
+    row.verifiedAt = new Date(start + 10 * i).toISOString();
+    if (i) {
+      delete row.evidence.archive.elapsedMs;
+      row.evidence.boot.elapsedMs = 9.6;
+    }
+    return row;
+  });
+  const source = parseReplaySource(JSON.stringify({schema: 1, generation: 4, lastSlot: 4, receipts: rows}));
+  assert.throws(() => replay(source), error => {
+    // All three archives have 31 - 28.8 = 2.2 ms. With the middle
+    // omitted, each outer window has 1.4 ms and they share 0.6 ms.
+    assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 7.4, upper: 9.6});
+    assert.deepEqual(error.fixedDurationOrderLeaveOneOut, {
+      remainingCases: 3, minimumLowerMs: -2.2, maximumUpperMs: 9.6,
+      lostStrictPreferenceByOmitting: ["audit-3"]
+    });
+    return true;
+  });
+});
