@@ -1394,7 +1394,7 @@ function disjointFollowupBounds(rows, complete, span) {
 
 // Count every exclusive failure before selecting comparable outcomes.
 // A window boundary says nothing about events beyond the scored sample.
-function immediateFailureFollowups(receipts) {
+function immediateFailureFollowups(receipts, fixedOrderFailures) {
   const groups = {archive: [], boot: []};
   const coverage = [];
   for (const previousFailure of ["archive", "boot"]) {
@@ -1415,23 +1415,38 @@ function immediateFailureFollowups(receipts) {
         gapIds, planChangeIds, windowEndIds});
     }
   }
-  return {coverage, outcomes: summarizeFollowups(groups, 1)};
+  return {coverage, outcomes: summarizeFollowups(groups, 1, fixedOrderFailures)};
 }
 
-function recoveryFollowups(receipts) {
+function recoveryFollowups(receipts, fixedOrderFailures) {
   const groups = {archive: [], boot: []};
   for (let i = 0; i + 2 < receipts.length; i++) {
     if (!isRecoveryWindow(receipts, i)) continue;
     const failed = receipts[i].evidence.archive.ok ? "boot" : "archive";
     groups[failed].push(receipts[i + 2]);
   }
-  return summarizeFollowups(groups, 2);
+  return summarizeFollowups(groups, 2, fixedOrderFailures);
+}
+
+// A failed counterpart determines which timing affects order. Preserve
+// the original clock reservations, including work outside this group.
+// These endpoints describe possible differences, never a measured score.
+function followupBounds(rows, fixedOrderFailures) {
+  const ids = new Set();
+  const missingTimingIds = {archive: [], boot: []};
+  for (const {id, evidence} of rows) {
+    ids.add(id);
+    recordMissingOrderTimings(missingTimingIds, id, evidence);
+  }
+  const failures = fixedOrderFailures.filter(row => ids.has(row.id));
+  const {lower, upper} = fixedOrderIntervals(failures)();
+  return {lowerMs: lower, upperMs: upper, missingTimingIds};
 }
 
 // Descriptive only. Windows may overlap. Positive total differences favor
 // archive first, assuming the same durations in both orders. Never select a
 // measured subset when only part of a followup group has both durations.
-function summarizeFollowups(groups, span) {
+function summarizeFollowups(groups, span, fixedOrderFailures) {
   const results = [];
   for (const [previousFailure, rows] of Object.entries(groups)) {
     if (!rows.length) continue;
@@ -1447,6 +1462,7 @@ function summarizeFollowups(groups, span) {
     const disjoint = disjointFollowupBounds(rows, delta !== null, span);
     results.push({previousFailure, followupIds: rows.map(row => row.id), pairedCases, outcomes,
       ...(disjoint && {disjoint}),
+      ...(delta === null && {bootFirstMinusArchiveFirstBounds: followupBounds(rows, fixedOrderFailures)}),
       v1BootFirstMinusArchiveFirstMs,
       fixedDurationBootFirstMinusArchiveFirstMs: delta ? 0 - delta.milliseconds() : null});
   }
@@ -2274,10 +2290,10 @@ function replayReceipts(receipts, previousSlot = -1,
   const sensitivity = omissions.length ? {fixedDurationAlternatingFailureOmissions: omissions} : {};
   const clusters = failureOmissions(receipts, fixedOrderFailures, full, ledgerLimits, true);
   if (clusters.length) sensitivity.fixedDurationFailureClusterOmissions = clusters;
-  const immediate = immediateFailureFollowups(receipts);
+  const immediate = immediateFailureFollowups(receipts, fixedOrderFailures);
   if (immediate.coverage.length) sensitivity.immediateFollowupCoverage = immediate.coverage;
   if (immediate.outcomes.length) sensitivity.immediateFollowups = immediate.outcomes;
-  const followups = recoveryFollowups(receipts);
+  const followups = recoveryFollowups(receipts, fixedOrderFailures);
   if (followups.length) sensitivity.recoveryFollowups = followups;
   const {missing: missingRegressionTimingIds, penalty: fixedDurationSwapPenalty} = swapPenalties(receipts, ledgerLimits);
   // Compare source durations before rounding gains. For incomplete pairs
