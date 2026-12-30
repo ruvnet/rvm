@@ -580,10 +580,17 @@ function minimumClock(receipts, begin, end) {
   };
 }
 
+// A pooled scoring window can omit the rows which constrain its timing.
+// Associate the original ledger geometry with the replay, not the receipts.
+const orderWindowsByLedger = new WeakMap();
+
 // A backwards clock makes the timeline unreliable for replay. Compare known
 // completions in ledger order, allowing ties at the recorded resolution.
 function recordLedgerLimits(receipts, ledgerLimits) {
   const startDelays = new Map();
+  const windows = new Map();
+  orderWindowsByLedger.set(ledgerLimits, windows);
+  const accumulated = workClock(), prefix = [accumulated.parts()];
   let previous, anchor, begin;
   // Keep elapsed terms separate from epoch milliseconds. Rounding each
   // completion independently would give each audit another millisecond.
@@ -600,6 +607,8 @@ function recordLedgerLimits(receipts, ledgerLimits) {
       clock = workClock();
     }
     startDelays.set(id, {anchor, begin, earlier: [...work]});
+    accumulated.charge(evidence);
+    prefix.push(accumulated.parts());
     appendMinimumWork(work, evidence);
     clock.charge(evidence);
     if (verifiedAt === undefined) continue;
@@ -625,6 +634,14 @@ function recordLedgerLimits(receipts, ledgerLimits) {
     }
   }
 
+  // Subtract the minimum work up to each boundary. In this time
+  // coordinate only extra probe durations occupy space. Keep decimal
+  // precision through the subtraction, including half ms startup floors.
+  const places = Math.max(1, ...prefix.map(p => p.digits.length));
+  const unit = 10n ** BigInt(places);
+  const offsets = prefix.map(({whole, digits}) =>
+    BigInt(whole) * unit + BigInt(digits.padEnd(places, "0")));
+
   // Walk back from the tightest known completion. Its exclusive millisecond
   // endpoint applies once to the whole sequence, including untimestamped rows.
   let deadline, budget, endIndex;
@@ -648,6 +665,11 @@ function recordLedgerLimits(receipts, ledgerLimits) {
     laterClock.charge(evidence);
     const {anchor: startAnchor, begin: startIndex, earlier} = startDelays.get(id);
     const start = Number(id.slice(6)) * 21600000;
+    windows.set(id, {
+      start: BigInt(startAnchor.time) * unit - offsets[startIndex],
+      end: BigInt(deadline + 1) * unit - offsets[endIndex + 1],
+      unit, places
+    });
     if (!earlier.length && !laterWork.length && startAnchor.time === start) {
       // An isolated receipt already has its own slot limit.
       appendMinimumWork(laterWork, evidence);
@@ -900,31 +922,83 @@ function swapPenalties(receipts, ledgerLimits) {
   return {missing, penalty: {lowerMs, extraMs, v1ExtraMs}};
 }
 
-// Additional time above the missing probes' floors, in exact decimal
-// units. Omitting a contribution removes its cap but still reserves its
-// floor. Keep the shared deadline and all other work in the ledger.
-function orderTimingRoom(group, check) {
-  const {end, reserved} = timingRoom(group, check);
-  const floors = workClock();
-  for (const {evidence} of group) floors.chargeCheck(evidence, check);
-  const key = clock => {
-    const {whole, digits} = clock.parts();
-    return whole || digits ? decimalKey(whole + "." + digits) : null;
-  };
-  const used = reserved.copy();
-  used.gap([key(floors), null]);
-  const deadlineRoom = Number.isFinite(end) ? [decimalKey(String(end)), key(used)] : null;
-  function room(omitted) {
-    const cap = (group.length - (omitted ? 1 : 0)) * maxDurationMs;
-    if (!cap) return [null, null];
-    const other = reserved.copy(), active = floors.copy();
-    if (omitted) {
-      other.chargeCheck(omitted.evidence, check);
-      active.chargeCheck(omitted.evidence, check, -1);
+// Distinct deadlines can still overlap. A check occupying an earlier
+// interval then consumes part of the next one. Unanchored samples have
+// no sequencing evidence, so retain their independent limits.
+function* orderGroups(rows) {
+  let group = [];
+  for (const row of rows) {
+    if (group.length && (!row.window || row.window.start >= group.at(-1).window.end)) {
+      yield group;
+      group = [];
     }
-    return other.compare(end - cap) > 0 ? deadlineRoom : [decimalKey(String(cap)), key(active)];
+    if (row.window) group.push(row);
+    else yield [row];
   }
-  return {full: room(), without: room};
+  if (group.length) yield group;
+}
+
+// Releases and deadlines are both nondecreasing in ledger order. Fill
+// each interval as early as possible: moving a unit earlier displaces
+// at most one later unit. These are upper bounds at exclusive deadlines.
+// For an omission, join the earliest prefix and latest suffix. Their
+// overlap is occupied in both schedules (all prefix releases precede
+// all suffix releases), so subtract it exactly once.
+function sequentialOrderRoom(group, check) {
+  const {unit, places} = group[0].window;
+  const capacity = row => {
+    const floor = check === "boot" ? row.bootLower : row.archiveLower;
+    return BigInt(2 * (maxDurationMs - floor)) * (unit / 2n);
+  };
+  const gap = ticks => [ticks ? ticks + "e-" + places : null, null];
+  const before = new Map();
+  let cursor = group[0].window.start, total = 0n;
+  for (const row of group) {
+    before.set(row, {cursor, total});
+    const {start, end} = row.window;
+    if (cursor < start) cursor = start;
+    const stop = cursor + capacity(row);
+    const next = stop < end ? stop : end;
+    total += next - cursor;
+    cursor = next;
+  }
+  const full = gap(total);
+  const omitted = new Map();
+  cursor = group.at(-1).window.end;
+  total = 0n;
+  for (let i = group.length - 1; i >= 0; i--) {
+    const row = group[i], left = before.get(row);
+    const overlap = left.cursor > cursor ? left.cursor - cursor : 0n;
+    omitted.set(row, gap(left.total + total - overlap));
+    const {start, end} = row.window;
+    if (cursor > end) cursor = end;
+    const stop = cursor - capacity(row);
+    const next = stop > start ? stop : start;
+    total += cursor - next;
+    cursor = next;
+  }
+  return {full, without: row => omitted.get(row)};
+}
+
+// An independent check has only its own slot deadline and probe cap.
+// Subtract its floor before adding room to an order comparison.
+function orderTimingRoom(group, check) {
+  const [row] = group;
+  if (row.window) return sequentialOrderRoom(group, check);
+  const floor = workKey(row.evidence[check], "elapsedMs", row[check + "Lower"]);
+  let full = [decimalKey(String(maxDurationMs)), floor];
+  if (row.slotElapsedMs !== undefined) {
+    const end = row.slotElapsedMs + 1;
+    const other = workClock();
+    other.charge(row.evidence);
+    other.chargeCheck(row.evidence, check, -1);
+    if (other.compare(end - maxDurationMs) > 0) {
+      other.chargeCheck(row.evidence, check);
+      const {whole, digits} = other.parts();
+      full = [decimalKey(String(end)), decimalKey(whole + "." + digits)];
+    }
+  }
+  return {full, without: () => [null, null]};
 }
 
 function applyOrderRoom(a, b, room, check) {
@@ -943,7 +1017,7 @@ function fixedOrderIntervals(rows) {
     const a = forward.copy(), b = reverse.copy();
     const adjustments = new Map();
     const missing = rows.filter(row => row[counterpart + "Failed"] && row.evidence[check].elapsedMs === undefined);
-    for (const group of timingGroups(missing)) {
+    for (const group of orderGroups(missing)) {
       const room = orderTimingRoom(group, check);
       applyOrderRoom(a, b, room.full, check);
       // Only the omitted row's own pool can change. All other pools keep
@@ -1458,7 +1532,7 @@ function disjointFollowupBounds(rows, complete, span, fixedOrderFailures) {
   function pooled(pair, check) {
     const a = pair.a.copy(), b = pair.b.copy();
     const targets = missingTimingIds[check].map(id => failures.get(id));
-    for (const group of timingGroups(targets)) applyOrderRoom(a, b, orderTimingRoom(group, check).full, check);
+    for (const group of orderGroups(targets)) applyOrderRoom(a, b, orderTimingRoom(group, check).full, check);
     return readDifference(a, b).milliseconds();
   }
   result.bootFirstMinusArchiveFirstBounds = {
@@ -2227,6 +2301,7 @@ function replayReceipts(receipts, previousSlot = -1,
       upperDeltas[orderKey].push(-nextLower);
     }
     if (!e.archive.ok || !e.boot.ok) fixedOrderFailures.push({
+      window: orderWindowsByLedger.get(ledgerLimits)?.get(receipt.id),
       id: receipt.id, evidence: e, slotElapsedMs, budget: limit?.budget, archiveFailed: !e.archive.ok, bootFailed: !e.boot.ok,
       archiveLower, bootLower, archiveUpper: first === "archive" ? firstUpper : nextUpper,
       bootUpper: first === "boot" ? firstUpper : nextUpper
