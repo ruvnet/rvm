@@ -1468,11 +1468,11 @@ class ReversalTests(unittest.TestCase):
             request = result["timing_request"]
             self.assertEqual(request["rows"], [
                 dict(id="audit-33", receiptIndex=0, checkpointSha256=digest,
-                     archiveOk=True, bootOk=True,
-                     fields=["bootElapsedMs"], order=["archive", "boot"], bootMs=1),
+                     archiveOk=True, bootOk=True, archiveSha256=rows[32]["evidence"]["archive"]["sha256"],
+                     fields=["bootElapsedMs"], order=["archive", "boot"], bootMs=1, debianVersion="13.7"),
                 dict(id="audit-96", receiptIndex=63, checkpointSha256=digest,
                      archiveOk=False, bootOk=True,
-                     fields=["archiveElapsedMs"], order=["archive", "boot"], bootMs=1)])
+                     fields=["archiveElapsedMs"], order=["archive", "boot"], bootMs=1, debianVersion="13.7")])
             # Completing only the failure still leaves a pass in the denominator.
             request["rows"][1]["archiveElapsedMs"] = 4
             reply.write_text(json.dumps(dict(request, rows=request["rows"][1:])))
@@ -2228,7 +2228,9 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(request["rows"], [
             dict(id=f"audit-{i}", receiptIndex=i - 1, checkpointSha256=digest, fields=fields,
                  archiveOk=i == 3, bootOk=i == 2,
-                 order=["archive", "boot"], **({"bootMs": 1} if i == 2 else {}))
+                 order=["archive", "boot"],
+                 **({"bootMs": 1, "debianVersion": "13.7"} if i == 2 else {}),
+                 **({"archiveSha256": rows[2]["evidence"]["archive"]["sha256"]} if i == 3 else {}))
             for i, fields in enumerate((["bootElapsedMs"], ["archiveElapsedMs"],
                                          ["archiveElapsedMs", "bootElapsedMs"]), 2)])
         for row in request["rows"]:
@@ -2485,7 +2487,7 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(first["rows"], [dict(id="audit-2", receiptIndex=1,
                 checkpointSha256=digest, fields=["archiveElapsedMs", "bootElapsedMs"],
                 archiveOk=False, bootOk=True,
-                order=["archive", "boot"], bootMs=1)])
+                order=["archive", "boot"], bootMs=1, debianVersion="13.7")])
             for index, (field, value) in enumerate((("archiveElapsedMs", 3), ("bootElapsedMs", 8))):
                 reply = request()
                 entry, = reply["rows"]
@@ -2572,10 +2574,10 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(request, dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
                 rows=[dict(id="audit-99", receiptIndex=0, checkpointSha256=digest,
                            archiveOk=False, bootOk=True,
-                           fields=["bootElapsedMs"], order=["archive", "boot"], bootMs=1),
+                           fields=["bootElapsedMs"], order=["archive", "boot"], bootMs=1, debianVersion="13.7"),
                       dict(id="audit-288", receiptIndex=63, checkpointSha256=digest,
                            archiveOk=False, bootOk=True,
-                           fields=["archiveElapsedMs", "bootElapsedMs"], order=["archive", "boot"], bootMs=1)]))
+                           fields=["archiveElapsedMs", "bootElapsedMs"], order=["archive", "boot"], bootMs=1, debianVersion="13.7")]))
             # Empty requests are not measurements. Complete the synthetic
             # reply, then compare the same targets with the original v1.
             score = command + ["--timings", str(reply)]
@@ -2759,6 +2761,51 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 1)
         boot.update(ok=True, bootMs=5)
         self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 1)
+
+    def test_timing_artifacts_bind_both_probes_before_any_duration_is_attached(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        row = probe_row(1)
+        for check in ("archive", "boot"):
+            del row["evidence"][check]["elapsedMs"]
+
+        def timing(**fields):
+            return json.dumps(dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
+                                   rows=[dict(id=row["id"], **fields)])).encode()
+
+        raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        archive_hash = row["evidence"]["archive"]["sha256"]
+        pair = timing(archiveElapsedMs=7, bootElapsedMs=11)
+        archive = timing(archiveElapsedMs=7, archiveSha256=archive_hash)
+        for claim in (dict(archiveSha256="0"*64), dict(debianVersion="13.8"),
+                      dict(archiveSha256=None), dict(debianVersion=False)):
+            bad = timing(bootElapsedMs=11, **claim)
+            for files in ([archive, bad], [pair, bad], [bad, archive]):
+                with self.subTest(claim=claim), self.assertRaisesRegex(ValueError, "Source mismatch in timing row 0"):
+                    replay_timing_files(raw, files)
+        request = replay_timing_files(raw, [archive], request_pairs=True)["timing_request"]
+        reply, = request["rows"]
+        self.assertEqual(reply["fields"], ["bootElapsedMs"])
+        self.assertEqual(reply["archiveSha256"], archive_hash)
+        self.assertEqual(reply["debianVersion"], "13.7")
+        reply["bootElapsedMs"] = 11
+        joined = replay_timing_files(raw, [archive, json.dumps(request).encode()])
+        self.assertEqual(joined["paired_costs"], replay_timing_files(raw, [pair])["paired_costs"])
+        self.assertEqual(joined["paired_costs"]["recorded"], {"elapsed_ms": 18, "v1_ms": 29})
+
+        # A failed probe cannot establish an artifact for a reply to copy.
+        row["evidence"].update(passed=False, archive={"ok": False, "error": "Archive verification failed"},
+                               boot={"ok": False, "error": "Guest boot verification failed"})
+        raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        pending, = replay_timing_files(raw, [], request_pairs=True)["timing_request"]["rows"]
+        for key, value in (("archiveSha256", archive_hash), ("debianVersion", "13.7")):
+            self.assertNotIn(key, pending)
+            with self.assertRaisesRegex(ValueError, "Source mismatch in timing row 0"):
+                replay_timing_files(raw, [timing(archiveElapsedMs=7, bootElapsedMs=11, **{key: value})])
 
     def test_timing_delivery_must_match_even_on_partial_or_redundant_replies(self):
         import hashlib
