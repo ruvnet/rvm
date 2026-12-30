@@ -486,25 +486,26 @@ export function trainingDifference(receipts) {
   return orderDifferenceTotals(receipts)();
 }
 
+function applyOrderDifference(e, a, b, sign) {
+  if (!e.boot.ok) {
+    a.chargeCheck(e, "archive", sign);
+    b.chargeCheck(e, "archive", -sign);
+  }
+  if (!e.archive.ok) {
+    a.chargeCheck(e, "boot", -sign);
+    b.chargeCheck(e, "boot", sign);
+  }
+}
+
 // Sum once. For each omission subtract its contribution from a copy
 // before rounding, including when a missing check is at its timing floor.
 function orderDifferenceTotals(receipts) {
   const forward = workClock(), reverse = workClock();
-  function apply(e, a, b, sign) {
-    if (!e.boot.ok) {
-      a.chargeCheck(e, "archive", sign);
-      b.chargeCheck(e, "archive", -sign);
-    }
-    if (!e.archive.ok) {
-      a.chargeCheck(e, "boot", -sign);
-      b.chargeCheck(e, "boot", sign);
-    }
-  }
-  for (const row of receipts) apply(row.evidence, forward, reverse, 1);
+  for (const row of receipts) applyOrderDifference(row.evidence, forward, reverse, 1);
   return omitted => {
     if (!omitted) return readDifference(forward, reverse);
     const a = forward.copy(), b = reverse.copy();
-    apply(omitted.evidence, a, b, -1);
+    applyOrderDifference(omitted.evidence, a, b, -1);
     return readDifference(a, b);
   };
 }
@@ -1300,6 +1301,48 @@ function isRecoveryWindow(receipts, start) {
     samePlan(first, pass) && samePlan(first, next.evidence);
 }
 
+// Within one prior failure group, bound each score over all largest
+// sets of windows sharing no receipts. Disjoint does not imply independent.
+// Two starts cannot be adjacent (the second slot must pass), so only
+// the immediately preceding window can conflict with the current one.
+function disjointRecoveryBounds(rows, complete) {
+  const slot = row => Number(row.id.slice(6));
+  const overlaps = i => i > 0 && slot(rows[i]) - slot(rows[i - 1]) === 2;
+  if (!rows.some((_, i) => overlaps(i))) return;
+
+  function extend(pair, e) {
+    const a = pair.a.copy(), b = pair.b.copy();
+    applyOrderDifference(e, a, b, -1); // boot first minus archive first
+    return {a, b, value: readDifference(a, b)};
+  }
+  const zero = {a: workClock(), b: workClock()};
+  let best = {count: 0, low: 0, high: 0, min: zero, max: zero};
+  let prior = best;
+  for (const [i, {evidence: e}] of rows.entries()) {
+    const base = overlaps(i) ? prior : best;
+    const delta = v1ReportingDelayMs(e, "boot") - v1ReportingDelayMs(e, "archive");
+    const take = {count: base.count + 1, low: base.low + delta, high: base.high + delta};
+    if (complete) {
+      take.min = extend(base.min, e);
+      take.max = extend(base.max, e);
+    }
+    // Adding one window can increase the prefix maximum by at most one.
+    // On equal coverage include both skipping and taking this window.
+    if (take.count === best.count) {
+      take.low = Math.min(take.low, best.low);
+      take.high = Math.max(take.high, best.high);
+      if (complete && best.min.value.compare(take.min.value) < 0) take.min = best.min;
+      if (complete && best.max.value.compare(take.max.value) > 0) take.max = best.max;
+    }
+    prior = best;
+    best = take;
+  }
+  return {maxWindows: best.count,
+    v1BootFirstMinusArchiveFirstMs: {lower: best.low, upper: best.high},
+    fixedDurationBootFirstMinusArchiveFirstMs: complete ?
+      {lower: best.min.value.milliseconds(), upper: best.max.value.milliseconds()} : null};
+}
+
 // Descriptive only. Windows may overlap. Positive total differences favor
 // archive first, assuming the same durations in both orders. Never select a
 // measured subset when only part of a followup group has both durations.
@@ -1322,7 +1365,9 @@ function recoveryFollowups(receipts) {
     }
     // Match the sign of the whole sample comparison.
     const delta = pairedCases === rows.length ? trainingDifference(rows) : null;
+    const disjoint = disjointRecoveryBounds(rows, delta !== null);
     results.push({previousFailure, followupIds: rows.map(row => row.id), pairedCases, outcomes,
+      ...(disjoint && {disjoint}),
       v1BootFirstMinusArchiveFirstMs,
       fixedDurationBootFirstMinusArchiveFirstMs: delta ? 0 - delta.milliseconds() : null});
   }
