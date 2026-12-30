@@ -205,6 +205,8 @@ function summarize({ receipts, score }) {
     ...(score.recoveryFollowups ? {recoveryFollowups: score.recoveryFollowups} : {}),
     ...(score.fixedDurationAlternatingFailureOmissions ?
       {fixedDurationAlternatingFailureOmissions: score.fixedDurationAlternatingFailureOmissions} : {}),
+    ...(score.fixedDurationFailureClusterOmissions ?
+      {fixedDurationFailureClusterOmissions: score.fixedDurationFailureClusterOmissions} : {}),
     fixedDuration25PctExclusions: score.fixedDuration25PctExclusions,
     fixedOrderDelayMs: {archiveFirst: sumPairedDeltas(archiveDurations),
                        bootFirst: sumPairedDeltas(bootDurations)},
