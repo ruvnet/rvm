@@ -3930,7 +3930,11 @@ test("all recovery followups count even when the next failure switches or disapp
      v1BootFirstMinusArchiveFirstMs: 0, fixedDurationBootFirstMinusArchiveFirstMs: 0},
     {previousFailure: "boot", followupIds: ["audit-3", "audit-5"], pairedCases: 2,
      outcomes: {bothPassed: 0, archiveFailedOnly: 1, bootFailedOnly: 1, bothFailed: 0},
-     v1BootFirstMinusArchiveFirstMs: -19, fixedDurationBootFirstMinusArchiveFirstMs: 27}
+     v1BootFirstMinusArchiveFirstMs: -19, fixedDurationBootFirstMinusArchiveFirstMs: 27,
+     // Audit 3 ends the first window and starts the second. Neither
+     // score has a consistent winner across the two disjoint choices.
+     disjoint: {maxWindows: 1, v1BootFirstMinusArchiveFirstMs: {lower: -24, upper: 5},
+       fixedDurationBootFirstMinusArchiveFirstMs: {lower: -3, upper: 30}}}
   ];
   assert.deepEqual(run(...rows).recoveryFollowups, expected);
   assert.deepEqual(orderHeadroomHistory([{schema: 1, receipts: rows}]).recoveryFollowups, expected);
@@ -3941,9 +3945,38 @@ test("all recovery followups count even when the next failure switches or disapp
   assert.throws(() => run(...rows), error => {
     assert.equal(error.observedDelayMs, undefined);
     assert.deepEqual(error.recoveryFollowups, [expected[0],
-      {...expected[1], pairedCases: 1, fixedDurationBootFirstMinusArchiveFirstMs: null}]);
+      {...expected[1], pairedCases: 1, fixedDurationBootFirstMinusArchiveFirstMs: null,
+        disjoint: {...expected[1].disjoint, fixedDurationBootFirstMinusArchiveFirstMs: null}}]);
     return true;
   });
+});
+
+test("disjoint recovery bounds maximize coverage before comparing delays", () => {
+  const rows = ["boot", null, "boot", null, "boot", null, "archive"].map((failure, i) => ({
+    ...receipt("archive", failure !== "archive", failure !== "boot"), id: "audit-" + (i + 1)
+  }));
+  rows[2].evidence.archive.elapsedMs = 0.3;
+  rows[4].evidence.archive.elapsedMs = 100;
+  rows[6].evidence.boot.elapsedMs = 0.1;
+  // Only the outer two windows can coexist, even though the middle
+  // window alone saves more time. Round once after summing the deltas.
+  const source = parseReplaySource(JSON.stringify({schema: 1, receipts: rows}));
+  assert.deepEqual(replay(source).recoveryFollowups[0].disjoint, {
+    maxWindows: 2, v1BootFirstMinusArchiveFirstMs: {lower: -19, upper: -19},
+    fixedDurationBootFirstMinusArchiveFirstMs: {lower: -0.2, upper: -0.2}
+  });
+});
+
+test("disjoint recovery bounds combine choices across separate runs", () => {
+  const rows = Array.from({length: 10}, (_, i) => ({
+    ...receipt("boot", true, [1, 3].includes(i % 5)), id: "audit-" + (i + 1)
+  }));
+  for (const [i, ms] of [[2, 9], [4, 3], [7, 2], [9, 11]]) rows[i].evidence.archive.elapsedMs = ms;
+  const expected = {maxWindows: 2, v1BootFirstMinusArchiveFirstMs: {lower: -48, upper: -48},
+    fixedDurationBootFirstMinusArchiveFirstMs: {lower: -20, upper: -5}};
+  assert.deepEqual(run(...rows).recoveryFollowups[0].disjoint, expected);
+  const snapshots = [rows.slice(0, 6), rows.slice(4)].map(receipts => ({schema: 1, receipts}));
+  assert.deepEqual(replayHistory(snapshots).recoveryFollowups[0].disjoint, expected);
 });
 
 test("a recovery followup needs three consecutive slots under one plan", () => {
