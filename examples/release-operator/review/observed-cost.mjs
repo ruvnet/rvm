@@ -947,19 +947,48 @@ function extraCapacity(row, check) {
 // each interval as early as possible: moving a unit earlier displaces
 // at most one later unit. Reaching a deadline makes the sum exclusive,
 // even if a probe cap ends exactly there.
-function fillOrderWindows(group, check, before) {
+function fillOrderWindows(group, capacity, before) {
   let cursor = group[0].window.start, total = 0n, exclusive = false;
   for (const row of group) {
     before?.set(row, {cursor, total});
     const {start, end} = row.window;
     if (cursor < start) cursor = start;
-    const stop = cursor + extraCapacity(row, check);
+    const stop = cursor + capacity(row);
     if (stop >= end) exclusive = true;
     const next = stop < end ? stop : end;
     total += next - cursor;
     cursor = next;
   }
   return {total, exclusive};
+}
+
+// Sum the measured work and floors for one part of the audit. Windows
+// already reserve those terms, including work outside the selected rows.
+// Only missing checks in this part can use the remaining time.
+function elapsedUpperBound() {
+  const terms = [], pending = [];
+  function add(row, checks, independentTerms) {
+    if (!row.window) {
+      terms.push(...independentTerms);
+      return;
+    }
+    let capacity = 0n;
+    for (const check of checks) {
+      terms.push(row[check + "Lower"]);
+      if (row.receipt.evidence[check].elapsedMs === undefined)
+        capacity += extraCapacity(row, check);
+    }
+    if (capacity) pending.push({window: row.window, capacity});
+  }
+  function sum(measured = []) {
+    const values = [...measured, ...terms];
+    for (const group of orderGroups(pending)) {
+      const {total} = fillOrderWindows(group, row => row.capacity);
+      values.push(Number(total + "e-" + group[0].window.places));
+    }
+    return sumPairedDeltas(values);
+  }
+  return {add, sum};
 }
 
 // For an omission, join the earliest prefix and latest suffix. Their
@@ -969,7 +998,7 @@ function sequentialOrderRoom(group, check) {
   const {places} = group[0].window;
   const gap = ticks => [ticks ? ticks + "e-" + places : null, null];
   const before = new Map();
-  const full = gap(fillOrderWindows(group, check, before).total);
+  const full = gap(fillOrderWindows(group, row => extraCapacity(row, check), before).total);
   const omitted = new Map();
   let cursor = group.at(-1).window.end, total = 0n;
   for (let i = group.length - 1; i >= 0; i--) {
@@ -1380,7 +1409,7 @@ function exceedsTimingBudget(targets, required, {diagnostic, scale = 3, omittedB
   const sequential = !omittedBudget && !independentPools;
   for (const group of sequential ? orderGroups(targets) : timingGroups(targets)) {
     if (sequential && group.length > 1) {
-      const room = fillOrderWindows(group, diagnostic);
+      const room = fillOrderWindows(group, row => extraCapacity(row, diagnostic));
       // Windows already reserve every floor. The cutoff is in full
       // durations, so credit each target's floor once as well.
       for (const {evidence: e} of group) total.chargeCheck(e, diagnostic ?? e.order[0], -scale);
@@ -1971,8 +2000,8 @@ function replayReceipts(receipts, previousSlot = -1,
   const reportingMeanError = meanErrorFloor();
   const reportingErrorLower = [];
   const failureErrorLower = [];
-  const afterFailureLower = [], afterFailureUpper = [];
-  const diagnosticLower = [], diagnosticUpper = [];
+  const afterFailureLower = [], afterFailureUpper = elapsedUpperBound();
+  const diagnosticLower = [], diagnosticUpper = elapsedUpperBound();
   let afterFailureMeasured = 0, afterFailureModeledMs = 0;
   const missingFailureDelayTimingIds = {archive: [], boot: []};
   let largestErrorTerms = [];
@@ -1982,7 +2011,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const v1ArchiveUnderestimatedCases = {lower: 0, upper: 0};
   const v1BootUnderestimatedCases = {lower: 0, upper: 0};
   const incompleteReportingLowerTerms = [];
-  const incompleteReportingUpperTerms = [];
+  const incompleteReportingUpper = elapsedUpperBound();
   const incompleteLowerSavings = [];
   const incompleteUpperSavings = [];
   const timedSavings = [];
@@ -2246,23 +2275,19 @@ function replayReceipts(receipts, previousSlot = -1,
       Math.min(maxDurationMs, sumPairedDeltas([...availableTerms, -otherLower]));
     const firstUpper = e[first].elapsedMs ?? remainingProbeMs(nextLower);
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
-    // Both checks run even when the first fails. Their separate maxima
-    // can spend the same slack. Cap the pair once, then share any ledger
-    // deadline across receipts, including those with different outcomes.
+    // An isolated pair can use at most its own deadline or the sum
+    // of its probe caps. Ledger windows also constrain adjacent pairs.
+    row.window = orderWindowsByLedger.get(ledgerLimits)?.get(receipt.id);
     diagnosticLower.push(archiveLower, bootLower);
-    if (complete) {
-      diagnosticUpper.push(archiveLower, bootLower);
-    } else {
-      const caps = [e.archive.elapsedMs ?? maxDurationMs, e.boot.elapsedMs ?? maxDurationMs];
-      const limited = availableTerms.length > 0 &&
-        sumPairedDeltas([...availableTerms, -caps[0], -caps[1]]) < 0;
-      bounds.add(limit?.budget, diagnosticUpper, limited ? availableTerms : caps, [archiveLower, bootLower]);
-    }
+    const caps = [e.archive.elapsedMs ?? maxDurationMs, e.boot.elapsedMs ?? maxDurationMs];
+    const limited = !complete && !row.window && availableTerms.length > 0 &&
+      sumPairedDeltas([...availableTerms, -caps[0], -caps[1]]) < 0;
+    diagnosticUpper.add(row, e.order, limited ? availableTerms : caps);
     // The reporting clock stops on a first failure, but the second check
     // still runs. Accumulate it directly, without subtracting rounded totals.
     if (!e[first].ok) {
       afterFailureLower.push(nextLower);
-      bounds.add(limit?.budget, afterFailureUpper, [nextUpper], [nextLower]);
+      afterFailureUpper.add(row, [second], [nextUpper]);
       if (e[second].elapsedMs !== undefined) afterFailureMeasured++;
       afterFailureModeledMs += v1Costs[second];
     }
@@ -2307,7 +2332,7 @@ function replayReceipts(receipts, previousSlot = -1,
     bootErrorLower.add(limit?.budget, e.boot.elapsedMs !== undefined, [bootLower, -v1Costs.boot],
       Math.max(0, measuredBootLower - v1Costs.boot, -bootUpperMinusV1));
     if (!e.archive.ok || !e.boot.ok) fixedOrderFailures.push({
-      window: orderWindowsByLedger.get(ledgerLimits)?.get(receipt.id),
+      window: row.window,
       id: receipt.id, evidence: e, slotElapsedMs, budget: limit?.budget, archiveFailed: !e.archive.ok, bootFailed: !e.boot.ok,
       archiveLower, bootLower, archiveUpper: first === "archive" ? firstUpper : nextUpper,
       bootUpper: first === "boot" ? firstUpper : nextUpper
@@ -2336,9 +2361,8 @@ function replayReceipts(receipts, previousSlot = -1,
       // only if the first check took time. An unknown duration may be positive.
       incompleteReportingLowerTerms.push(firstLower);
       if (e[first].ok) incompleteReportingLowerTerms.push(nextLower);
-      bounds.add(limit?.budget, incompleteReportingUpperTerms,
-        reportingUpper === intervalUpper ? [intervalUpper] : [firstUpper, e[first].ok ? nextUpper : 0],
-        [firstLower, e[first].ok ? nextLower : 0]);
+      incompleteReportingUpper.add(row, e[first].ok ? e.order : [first],
+        reportingUpper === intervalUpper ? [intervalUpper] : [firstUpper, e[first].ok ? nextUpper : 0]);
       const reportingWidth = reportingUpper - reportingLower;
       if (reportingWidth > (widestReportingDelayInterval?.widthMs ?? 0))
         widestReportingDelayInterval = {id: receipt.id, widthMs: reportingWidth};
@@ -2393,7 +2417,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const observedDelayMs = sumPairedDeltas(reportingDurations);
   const diagnosticFloor = sumPairedDeltas(diagnosticLower);
   const totalDiagnosticElapsed = {
-    lowerMs: diagnosticFloor, upperMs: sumPairedDeltas(diagnosticUpper),
+    lowerMs: diagnosticFloor, upperMs: diagnosticUpper.sum(),
     observedMs: coverage.complete === coverage.total ? diagnosticFloor : null,
     v1ModeledMs: receipts.length * (v1Costs.archive + v1Costs.boot)
   };
@@ -2401,7 +2425,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const afterFailureFloor = sumPairedDeltas(afterFailureLower);
   const elapsedAfterFirstFailure = afterFailureCases ? {
     cases: afterFailureCases, measuredCases: afterFailureMeasured,
-    lowerMs: afterFailureFloor, upperMs: sumPairedDeltas(afterFailureUpper),
+    lowerMs: afterFailureFloor, upperMs: afterFailureUpper.sum(),
     observedMs: afterFailureMeasured === afterFailureCases ? afterFailureFloor : null,
     v1ModeledMs: afterFailureModeledMs
   } : null;
@@ -2580,7 +2604,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.missingRegressionTimingIds = missingRegressionTimingIds;
     error.fixedDurationSwapPenalty = fixedDurationSwapPenalty;
     error.retainedReportingDelayLowerMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingLowerTerms]);
-    error.retainedReportingDelayUpperMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingUpperTerms]);
+    error.retainedReportingDelayUpperMs = incompleteReportingUpper.sum(reportingDurations);
     error.incompleteFixedDurationSavingsUpperMs = sumPairedDeltas(incompleteUpperSavings);
     error.retainedFixedDurationSavingsLowerMs = sumPairedDeltas([...timedSavings, ...incompleteLowerSavings]);
     error.retainedFixedDurationSavingsUpperMs = sumPairedDeltas([...timedSavings, ...incompleteUpperSavings]);
