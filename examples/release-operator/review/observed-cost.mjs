@@ -1351,11 +1351,12 @@ function isRecoveryWindow(receipts, start) {
 
 // Within one prior failure group, bound each score over all largest
 // sets of windows sharing no receipts. Disjoint does not imply independent.
-// Two starts cannot be adjacent (the second slot must pass), so only
-// the immediately preceding window can conflict with the current one.
-function disjointRecoveryBounds(rows, complete) {
+// Immediate windows span one slot. Recovery windows span two and
+// cannot start on consecutive slots because their middle slot passes.
+// In either case only the preceding window can overlap the current one.
+function disjointFollowupBounds(rows, complete, span) {
   const slot = row => Number(row.id.slice(6));
-  const overlaps = i => i > 0 && slot(rows[i]) - slot(rows[i - 1]) === 2;
+  const overlaps = i => i > 0 && slot(rows[i]) - slot(rows[i - 1]) === span;
   if (!rows.some((_, i) => overlaps(i))) return;
 
   function extend(pair, e) {
@@ -1394,12 +1395,20 @@ function disjointRecoveryBounds(rows, complete) {
 // Descriptive only. Windows may overlap. Positive total differences favor
 // archive first, assuming the same durations in both orders. Never select a
 // measured subset when only part of a followup group has both durations.
-function recoveryFollowups(receipts) {
+function failureFollowups(receipts, span) {
   const groups = {archive: [], boot: []};
-  for (let i = 0; i + 2 < receipts.length; i++) {
-    if (!isRecoveryWindow(receipts, i)) continue;
-    const failed = receipts[i].evidence.archive.ok ? "boot" : "archive";
-    groups[failed].push(receipts[i + 2]);
+  for (let i = 0; i + span < receipts.length; i++) {
+    const {id, evidence: first} = receipts[i];
+    const next = receipts[i + span];
+    if (span === 2) {
+      if (!isRecoveryWindow(receipts, i)) continue;
+    } else {
+      // Include every next outcome, including switches and joint failures.
+      // Never bridge a missing slot or a change of plan.
+      if (first.archive.ok === first.boot.ok || !samePlan(first, next.evidence) ||
+          Number(next.id.slice(6)) - Number(id.slice(6)) !== 1) continue;
+    }
+    groups[first.archive.ok ? "boot" : "archive"].push(next);
   }
   const results = [];
   for (const [previousFailure, rows] of Object.entries(groups)) {
@@ -1413,7 +1422,7 @@ function recoveryFollowups(receipts) {
     }
     // Match the sign of the whole sample comparison.
     const delta = pairedCases === rows.length ? trainingDifference(rows) : null;
-    const disjoint = disjointRecoveryBounds(rows, delta !== null);
+    const disjoint = disjointFollowupBounds(rows, delta !== null, span);
     results.push({previousFailure, followupIds: rows.map(row => row.id), pairedCases, outcomes,
       ...(disjoint && {disjoint}),
       v1BootFirstMinusArchiveFirstMs,
@@ -2243,7 +2252,9 @@ function replayReceipts(receipts, previousSlot = -1,
   const sensitivity = omissions.length ? {fixedDurationAlternatingFailureOmissions: omissions} : {};
   const clusters = failureOmissions(receipts, fixedOrderFailures, full, ledgerLimits, true);
   if (clusters.length) sensitivity.fixedDurationFailureClusterOmissions = clusters;
-  const followups = recoveryFollowups(receipts);
+  const immediate = failureFollowups(receipts, 1);
+  if (immediate.length) sensitivity.immediateFollowups = immediate;
+  const followups = failureFollowups(receipts, 2);
   if (followups.length) sensitivity.recoveryFollowups = followups;
   const {missing: missingRegressionTimingIds, penalty: fixedDurationSwapPenalty} = swapPenalties(receipts, ledgerLimits);
   // Compare source durations before rounding gains. For incomplete pairs
@@ -2911,6 +2922,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedDurationAlternatingFailureOmissions: error.fixedDurationAlternatingFailureOmissions,
         fixedDurationFailureClusterOmissions: error.fixedDurationFailureClusterOmissions,
+        immediateFollowups: error.immediateFollowups,
         recoveryFollowups: error.recoveryFollowups,
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
