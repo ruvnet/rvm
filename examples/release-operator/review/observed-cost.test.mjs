@@ -1,5 +1,6 @@
 import {orderHeadroomHistory, fixedOrderHoldout, rollingFixedOrderHoldout, freezeFixedOrder} from "./order-headroom.mjs";
 import { ReceiptLog } from "@metaharness/harness";
+import {replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -1307,6 +1308,66 @@ test("score only a complete declared window with overlapping checkpoints", t => 
     const invalid = score(first, last);
     assert.equal(invalid.status, 1);
     assert.equal(invalid.stdout, "");
+  }
+});
+
+test("a timing reply cannot relabel baseline measurements as a field trial", () => {
+  const row = receipt("archive", true, false);
+  row.evidence.review = fixtureReview(row, "release.boot");
+  const digest = "3bbeb813e1d42da5f2a11c59e1f580e20611621133e1a6b4fafbc7b7fd0ddd4e";
+  row.evidence.delivery = {status: "baseline", digest};
+  delete row.evidence.archive.elapsedMs;
+  delete row.evidence.boot.elapsedMs;
+  const bytes = JSON.stringify({schema: 1, receipts: [row]});
+  const checkpointSha256 = createHash("sha256").update(bytes).digest("hex");
+  const timing = fields => JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256,
+    rows: [{id: row.id, ...fields}]});
+  const archive = timing({archiveElapsedMs: 12});
+  const pair = {archiveElapsedMs: 12, bootElapsedMs: 3000};
+  const legacy = replayTimingFile(bytes, timing(pair));
+  assert.equal(legacy.observedDelayMs, 3012);
+  assert.equal(legacy.v1ModeledDelayMs, 29);
+  for (const delivery of [{status: "canary", digest: "a".repeat(64), candidate: 2},
+    {status: "baseline", digest: "b".repeat(64)}, {status: "rollback", digest},
+    {status: "baseline", digest, candidate: 2}, {status: "baseline"}, null]) {
+    for (const run of [() => replayTimingFile(bytes, timing({...pair, delivery})),
+      () => replayTimingHistory([[bytes, archive], [bytes, timing({bootElapsedMs: 3000, delivery})]])]) {
+      assert.throws(run, error => error.timingSourceMismatch?.field === "delivery" &&
+        error.timingSourceMismatch.checkpointSha256 === checkpointSha256);
+    }
+  }
+  assert.throws(() => replayTimingFile(bytes, archive), error => {
+    const [request] = error.missingTimingRequests;
+    assert.deepEqual(request.delivery, row.evidence.delivery);
+    const score = replayTimingHistory([[bytes, archive], [bytes, timing({...request, bootElapsedMs: 3000})]]);
+    assert.equal(score.observedDelayMs, legacy.observedDelayMs);
+    assert.equal(score.v1ModeledDelayMs, legacy.v1ModeledDelayMs);
+    return true;
+  });
+});
+
+test("delivery bindings distinguish field candidates and never add an identity to a rejection", () => {
+  const digest = "ab".repeat(32);
+  for (const delivery of [{status: "canary", digest, candidate: 2}, {status: "rollback", digest},
+    {status: "rejected"}, undefined]) {
+    const row = receipt("archive", true, true);
+    row.evidence.review = fixtureReview(row, "release.boot");
+    if (delivery) row.evidence.delivery = {...delivery, note: "unrelated metadata"};
+    delete row.evidence.archive.elapsedMs;
+    const bytes = JSON.stringify({schema: 1, receipts: [row]});
+    const timing = rows => JSON.stringify({model: "full-check-elapsed-ms-v1",
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows});
+    let request;
+    assert.throws(() => replayTimingFile(bytes, timing([])), error => {
+      [request] = error.missingTimingRequests;
+      return error.message === "Full paired check durations required";
+    });
+    assert.deepEqual(request.delivery, delivery);
+    const reply = {...request, archiveElapsedMs: 10};
+    assert.equal(replayTimingFile(bytes, timing([reply])).observedDelayMs, 55.75);
+    const wrong = delivery?.candidate === 2 ? {...delivery, candidate: 3} : {status: "canary", digest, candidate: 2};
+    assert.throws(() => replayTimingFile(bytes, timing([{...reply, delivery: wrong}])),
+      error => error.timingSourceMismatch?.field === "delivery");
   }
 });
 
