@@ -1374,11 +1374,30 @@ function recoveryFollowups(receipts) {
   return results;
 }
 
+// A zero lower bound for recorded delay can make 4 * best <= 3 * recorded
+// hold only at zero. Match the complete replay when the denominator is
+// known to be zero. Otherwise require at least one possible strict saving
+// before leaving the target open for a positive recorded duration.
+function omissionTarget(retained, remaining, ledgerLimits) {
+  const zeroDelay = retained.every(({evidence: e}) => {
+    const [first, second] = e.order;
+    return e[first].elapsedMs === 0 && (!e[first].ok || e[second].elapsedMs === 0);
+  });
+  if (zeroDelay) return {anyOrder25PctRuledOut: null};
+  const exclusions = [];
+  const requirements = anyOrder25PctRequirements(retained, remaining, exclusions);
+  const ruledOut = exclusions.includes("anyOrder") || !retained.some(row => {
+    const [first, second] = row.evidence.order;
+    return swapBenefit(row, Number(row.id.slice(6)), first, second, ledgerLimits.get(row.id)).possible;
+  });
+  return {anyOrder25PctRuledOut: ruledOut, ...requirements};
+}
+
 // The original stress test requires one double pass between repeats.
 // The cluster test also allows adjacent failures and reports only groups
 // containing at least one adjacent pair, to avoid duplicating the original.
 // Neither pattern establishes a shared cause. Keep all work in the clock.
-function failureOmissions(receipts, failures, full, allowAdjacent) {
+function failureOmissions(receipts, failures, full, ledgerLimits, allowAdjacent) {
   const results = [];
   for (let start = 0; start + 1 < receipts.length; start++) {
     const {id, evidence: first} = receipts[start];
@@ -1410,12 +1429,9 @@ function failureOmissions(receipts, failures, full, allowAdjacent) {
     // audits. Keep passing rows in the denominator and the original
     // timing budgets on failures. A missing exclusion is not a pass.
     const retained = receipts.filter(row => !omitted.has(row.id));
-    const exclusions = [];
-    const requirements = anyOrder25PctRequirements(retained, remaining, exclusions);
     results.push({
       diagnostic, omittedIds: [...omitted], remainingCases: retained.length,
-      anyOrder25PctRuledOut: exclusions.includes("anyOrder"),
-      ...requirements,
+      ...omissionTarget(retained, remaining, ledgerLimits),
       bootFirstMinusArchiveFirstMs: {lower, upper},
       lostStrictPreference: full.sign ? sign !== full.sign : null
     });
@@ -2175,9 +2191,9 @@ function replayReceipts(receipts, previousSlot = -1,
   const fixedDurationOrderLeaveOneOut = fixedOrderLeaveOneOut(
     fixedOrderFailures, receipts.length, full, interval
   );
-  const omissions = failureOmissions(receipts, fixedOrderFailures, full, false);
+  const omissions = failureOmissions(receipts, fixedOrderFailures, full, ledgerLimits, false);
   const sensitivity = omissions.length ? {fixedDurationAlternatingFailureOmissions: omissions} : {};
-  const clusters = failureOmissions(receipts, fixedOrderFailures, full, true);
+  const clusters = failureOmissions(receipts, fixedOrderFailures, full, ledgerLimits, true);
   if (clusters.length) sensitivity.fixedDurationFailureClusterOmissions = clusters;
   const followups = recoveryFollowups(receipts);
   if (followups.length) sensitivity.recoveryFollowups = followups;
