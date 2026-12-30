@@ -6154,3 +6154,50 @@ test("savings requests reserve decimal work outside the replay window", () => {
     });
   }
 });
+
+test("a shared deadline can defeat simultaneous omissions despite enough aggregate time", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const receipts = Array.from({length: 5}, (_, i) => ({...receipt(first, true, true), id: "audit-" + (i + 1)}));
+    const [anchor, pass, a, b, c] = receipts;
+    const slot = 21600000;
+    anchor.verifiedAt = new Date(4 * slot).toISOString();
+    pass.evidence[first].elapsedMs = pass.evidence[second].elapsedMs = 3;
+    for (const row of [a, b, c]) {
+      row.evidence[first] = {ok: true};
+      row.evidence[second] = {ok: false, elapsedMs: 3};
+    }
+    // Each pair must sum to at least 4. Omitting a and b in turn
+    // requires a + b + 2c >= 8. With a + b < 6 and c < 1 this
+    // fails even though the total capacity exceeds 6.
+    for (const pool of [5, 6, 7, 8, 9, 10]) for (const room of [1, 2, 3, 4]) {
+      if (pool + room <= 6) continue;
+      b.verifiedAt = new Date(4 * slot + 11 + pool).toISOString();
+      // Enumerate quarter milliseconds. For these integral limits a
+      // feasible pair can split the pool equally with 0.5 ms to spare,
+      // taking c at 0.25 ms below its own exclusive deadline.
+      let feasible = false;
+      for (let x = 0; x < pool; x += 0.25)
+        for (let y = 0; y < pool - x; y += 0.25)
+          for (let z = 0; z < room; z += 0.25)
+            if (x + y >= 4 && x + z >= 4 && y + z >= 4) feasible = true;
+      c.verifiedAt = new Date(5 * slot + 2 + room).toISOString();
+      assert.throws(() => replayWindow([{schema: 1, generation: 5, lastSlot: 5, receipts}], 2, 5), error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.fixedOrder25PctSumRequirements[0].ruledOut, false);
+        assert.deepEqual(error.fixedOrder25PctOmissions.map(x => x.ruledOut), [false, false, false]);
+        const [bound] = error.fixedOrder25PctOmissionBounds;
+        assert.deepEqual(bound.minimumTotalElapsedMs, {numerator: "36", denominator: 6});
+        assert.equal(bound.ruledOut, !feasible, JSON.stringify({first, pool, room}));
+        return true;
+      });
+    }
+    // With c < 2 there is a simultaneous witness.
+    a.evidence[first].elapsedMs = b.evidence[first].elapsedMs = 2.5;
+    c.evidence[first].elapsedMs = 1.5;
+    for (const omit of [a, b, c]) {
+      const score = run(pass, ...[a, b, c].filter(row => row !== omit));
+      assert.ok(!score.fixedDuration25PctExclusions.includes(second + "First"));
+    }
+  }
+});
