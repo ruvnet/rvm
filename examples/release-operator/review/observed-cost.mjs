@@ -3025,6 +3025,18 @@ export function timingDelivery(evidence) {
   return identity;
 }
 
+// Only a successful probe establishes the artifact it checked. Keep
+// absent identities out of requests, including for older receipts.
+export function timingArtifacts(evidence) {
+  const identity = {};
+  const {archive, boot} = evidence ?? {};
+  if (archive?.ok === true && archive.sha256 === archiveFixture.sha256)
+    identity.archiveSha256 = archive.sha256;
+  if (boot?.ok === true && typeof boot.debianVersion === "string" && /^13(?:\.\d+)*$/.test(boot.debianVersion))
+    identity.debianVersion = boot.debianVersion;
+  return identity;
+}
+
 // Keep one source per receipt while streaming raw checkpoints. Validation
 // still rejects conflicting copies before any timing requests are emitted.
 export function indexTimingSources(sources, checkpointSha256, checkpoint) {
@@ -3034,7 +3046,7 @@ export function indexTimingSources(sources, checkpointSha256, checkpoint) {
     if (typeof id !== "string") continue;
     const previous = sources.get(id);
     if (!previous || checkpointSha256 < previous.checkpointSha256) {
-      const source = {checkpointSha256, receiptIndex};
+      const source = {checkpointSha256, receiptIndex, ...timingArtifacts(row.evidence)};
       // A slot ID can cover multiple attempts. Preserve the committed
       // timestamp so a copied request uses the existing verifiedAt check.
       if (Object.hasOwn(row, "verifiedAt")) source.verifiedAt = row.verifiedAt;
