@@ -1711,3 +1711,72 @@ test("cross-order failure reporting needs only timings through the first failure
     });
   }
 });
+
+test("timing replies bind the verified archive and guest version across partial joins", t => {
+  const archiveSha256 = "37c650b543ed92f1435b4dfd23e550588a3a372c7dd57864f79faa74115cb382";
+  const archive = {ok: true, sha256: archiveSha256, bytes: 4459466, runtime: "rust-wasmi-wasip1"};
+  const boot = {ok: true, debianVersion: "13.4", bootMs: 15};
+  const receipts = [[archive, {ok: false}], [{ok: false}, boot], [archive, boot]].map(([a, b], i) => ({
+    id: "audit-" + (i + 1), mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: a, boot: b}
+  }));
+  const bytes = JSON.stringify({schema: 1, receipts});
+  const digest = text => createHash("sha256").update(text).digest("hex");
+  const checkpointSha256 = digest(bytes);
+  const timing = rows => JSON.stringify({model: "full-check-elapsed-ms-v1", checkpointSha256, rows});
+  const legacy = receipts.map(({id}) => ({id, archiveElapsedMs: 20, bootElapsedMs: 200}));
+  const before = replayTimingFile(bytes, timing(legacy));
+  assert.equal(before.observedDelayMs, 460);
+  assert.equal(before.v1ModeledDelayMs, 82);
+  const dir = mkdtempSync(join(tmpdir(), "timing-artifact-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  writeFileSync(join(dir, "checkpoint.json"), bytes);
+  const command = (file, ...args) => spawnSync(process.execPath, [
+    fileURLToPath(new URL(file, import.meta.url)), ...args
+  ], {cwd: dir, encoding: "utf8"});
+  for (const [index, field, value] of [
+    [0, "archiveSha256", "0".repeat(64)], [0, "debianVersion", "13.4"],
+    [1, "archiveSha256", archiveSha256], [1, "debianVersion", "13.5"],
+    [2, "archiveSha256", "private marker"], [2, "debianVersion", null]
+  ]) {
+    const invalid = timing(legacy.map((row, i) => i === index ? {...row, [field]: value} : row));
+    const partial = timing([{id: receipts[index].id, archiveElapsedMs: 20, [field]: value}]);
+    for (const [input, rowIndex, run] of [
+      [invalid, index, () => replayTimingFile(bytes, invalid)],
+      [partial, 0, () => replayTimingHistory([[bytes, timing(legacy)], [bytes, partial]])]
+    ]) {
+      assert.throws(run, error => {
+        assert.deepEqual(error.timingSourceMismatch, {
+          checkpointSha256, timingsSha256: digest(input), field, rowIndex, receiptIndex: index
+        });
+        return true;
+      });
+    }
+    writeFileSync(join(dir, "reply.json"), invalid);
+    const rejected = command("./replay-timing-file.mjs", "checkpoint.json", "reply.json");
+    assert.equal(rejected.status, 1);
+    assert.equal(rejected.stdout, "");
+    assert.deepEqual(JSON.parse(rejected.stderr), {error: "timing-source-mismatch",
+      checkpointSha256, timingsSha256: digest(invalid), field, rowIndex: index, receiptIndex: index});
+  }
+  const raw = command("./observed-cost.mjs", "checkpoint.json");
+  assert.equal(raw.status, 1);
+  const requests = JSON.parse(raw.stderr).missingTimingRequests;
+  assert.equal(requests[0].archiveSha256, archiveSha256);
+  assert.ok(!Object.hasOwn(requests[0], "debianVersion"));
+  assert.ok(!Object.hasOwn(requests[1], "archiveSha256"));
+  assert.equal(requests[1].debianVersion, "13.4");
+  assert.equal(requests[2].archiveSha256, archiveSha256);
+  assert.equal(requests[2].debianVersion, "13.4");
+  const first = timing(requests.map(row => ({...row, archiveElapsedMs: 20})));
+  let pending;
+  assert.throws(() => replayTimingFile(bytes, first), error => {
+    pending = error.missingTimingRequests;
+    assert.deepEqual(pending, requests.map(row => ({...row, fields: ["bootElapsedMs"]})));
+    return true;
+  });
+  const second = timing(pending.map(row => ({...row, bootElapsedMs: 200})));
+  const joined = replayTimingHistory([[bytes, first], [bytes, second]]);
+  assert.equal(joined.observedDelayMs, before.observedDelayMs);
+  assert.equal(joined.v1ModeledDelayMs, before.v1ModeledDelayMs);
+});
