@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {orderHeadroomHistory} from "./order-headroom.mjs";
-import {attachDuration, durationKey, sameEmbeddedDurations, indexTimingSources, timingDelivery, missingTimingRequests, parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
+import {attachDuration, durationKey, sameEmbeddedDurations, indexTimingSources, timingArtifacts, timingDelivery, missingTimingRequests, parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 function digest(bytes) {
   // Node replaces unpaired surrogates with U+FFFD when hashing a string.
@@ -120,6 +120,7 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
     // copied into the response, its source must agree even on repeated joins.
     // Optional guest startup identifies the recorded boot. It cannot
     // replace a full check duration or supply evidence missing from the audit.
+    const artifacts = timingArtifacts(receipt.evidence);
     const bindings = [
       ["checkpointSha256", source.checkpointSha256],
       ["receiptIndex", receiptIndex],
@@ -130,6 +131,10 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
       // this receipt, even if only the other duration is being returned.
       ["archiveOk", receipt.evidence?.archive?.ok],
       ["bootOk", receipt.evidence?.boot?.ok],
+      // A partial reply also identifies the entire audit attempt.
+      // Supplying a version or digest requires a matching success.
+      ["archiveSha256", artifacts.archiveSha256],
+      ["debianVersion", artifacts.debianVersion],
       ["bootMs", receipt.evidence?.boot?.bootMs]
     ];
     for (const [field, expected] of bindings) {
