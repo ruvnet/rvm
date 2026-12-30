@@ -3916,6 +3916,86 @@ test("fixed order comparison bounds match the extremes of a common 10 ms interva
   }
 });
 
+test("one alternating failure sequence can explain a preference that survives every single omission", () => {
+  for (const failed of ["boot", "archive"]) {
+    const other = failed === "boot" ? "archive" : "boot";
+    const rows = Array.from({length: 6}, (_, i) => ({
+      ...receipt("archive", true, true), id: "audit-" + (i + 1)
+    }));
+    rows[0].evidence[other].ok = false;
+    rows[0].evidence[failed].elapsedMs = 5;
+    for (const i of [1, 3, 5]) {
+      rows[i].evidence[failed].ok = false;
+      rows[i].evidence[other].elapsedMs = 3;
+    }
+    const full = run(...rows);
+    assert.deepEqual(full.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, []);
+    const remaining = run(rows[0], rows[2], rows[4]);
+    const expected = [{
+      diagnostic: failed, omittedIds: ["audit-2", "audit-4", "audit-6"],
+      remainingCases: 3,
+      bootFirstMinusArchiveFirstMs: remaining.fixedDurationBootFirstMinusArchiveFirstMs,
+      lostStrictPreference: true
+    }];
+    assert.deepEqual(full.fixedDurationAlternatingFailureOmissions, expected);
+    assert.deepEqual(orderHeadroomHistory([{schema: 1, receipts: rows}]).fixedDurationAlternatingFailureOmissions, expected);
+    // A missing slot, change of order or joint failure cannot stand in for a pass.
+    for (const change of [r => { r[3].id = "audit-5"; },
+      r => r[2].evidence.order.reverse(), r => { r[2].evidence.archive.ok = r[2].evidence.boot.ok = false; }]) {
+      const short = structuredClone(rows.slice(0, 4));
+      change(short);
+      assert.equal(run(...short).fixedDurationAlternatingFailureOmissions, undefined);
+    }
+  }
+});
+
+test("alternating omissions keep guest startup floors without manufacturing a field score", () => {
+  const rows = [[false, true], [true, false], [true, true], [true, false]].map(([a, b], i) => {
+    const row = {...receipt("archive", a, b), id: "audit-" + (i + 1)};
+    delete row.evidence.archive.elapsedMs;
+    delete row.evidence.boot.elapsedMs;
+    return row;
+  });
+  rows[0].evidence.boot.bootMs = 2316;
+  assert.throws(() => run(...rows), error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.deepEqual(error.fixedDurationAlternatingFailureOmissions, [{
+      diagnostic: "boot", omittedIds: ["audit-2", "audit-4"], remainingCases: 2,
+      bootFirstMinusArchiveFirstMs: {lower: 2315.5, upper: 86400000},
+      lostStrictPreference: null
+    }]);
+    return true;
+  });
+});
+
+test("alternating omissions reserve the elapsed work of both failures inside a shared clock", () => {
+  const receipts = Array.from({length: 6}, (_, i) => ({
+    ...receipt("archive", true, true), id: "audit-" + (i + 1)
+  }));
+  const [anchor, opposing, a, pass, b, tail] = receipts;
+  const start = 6 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  tail.verifiedAt = new Date(start + 19).toISOString();
+  tail.evidence.archive.elapsedMs = tail.evidence.boot.elapsedMs = 0;
+  opposing.evidence.archive = {ok: false, elapsedMs: 1};
+  opposing.evidence.boot = {ok: true, bootMs: 3};
+  for (const row of [a, pass, b]) {
+    row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 2;
+    row.evidence.boot.ok = row === pass;
+  }
+  // The clock permits less than 20 ms. Both failures still consume 8 ms,
+  // the pass consumes 4 and the opposing archive consumes 1.
+  const state = {schema: 1, generation: 6, lastSlot: 6, receipts};
+  assert.throws(() => replayWindow([state], 2, 5), error => {
+    const [omission] = error.fixedDurationAlternatingFailureOmissions;
+    assert.deepEqual(omission.bootFirstMinusArchiveFirstMs, {lower: 2.5, upper: 7});
+    return true;
+  });
+  // A score window must not bridge a boundary using out-of-window history.
+  assert.throws(() => replayWindow([state], 2, 4), error =>
+    error.message === "Full paired check durations required" && !error.fixedDurationAlternatingFailureOmissions);
+});
+
 test("an incomplete fixed order comparison can hinge on one archive failure", () => {
   const pass = receipt("archive", true, true);
   const failure = {...receipt("archive", false, true), id: "audit-2"};
