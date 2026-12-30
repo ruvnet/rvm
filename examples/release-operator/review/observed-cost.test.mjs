@@ -3391,11 +3391,11 @@ test("two missing durations cannot each consume the same ledger interval", () =>
   assert.equal(scored.v1ModeledDelayMs, 58);
 });
 
-test("separate completion intervals keep independent budgets for the cost of swapping", () => {
+test("adjacent completion intervals share the middle timestamp uncertainty", () => {
   const receipts = [1, 2, 3, 4, 5, 6, 7].map(slot => ({...receipt("archive", true, true), id: "audit-" + slot}));
   const start = 7 * 21600000 + 100;
-  // The first interval permits under 6 ms of additional work, the next
-  // under 8 ms. Both recorded orders already report at the first failure.
+  // The two intervals share a middle timestamp. Together they have
+  // less than 171 - 2 * 59 - 4 * 10 = 13 ms of extra time.
   for (const [index, offset] of [[0, 0], [3, 84], [6, 170]])
     receipts[index].verifiedAt = new Date(start + offset).toISOString();
   for (const index of [1, 2, 4, 5]) {
@@ -3405,12 +3405,18 @@ test("separate completion intervals keep independent budgets for the cost of swa
   }
   const checkpoint = {schema: 1, generation: 7, lastSlot: 7, receipts};
   assert.throws(() => replayWindow([checkpoint], 2, 6), error => {
-    assert.equal(error.fixedOrderSavingsLowerMs.bootFirst, -14);
+    assert.equal(error.fixedOrderSavingsLowerMs.bootFirst, -13);
     assert.equal(error.fixedOrderSavingsUpperMs.bootFirst, 0);
     assert.equal(error.retainedReportingDelayUpperMs, 99);
     assert.equal(error.retainedFixedDurationSavingsUpperMs, 0);
     return true;
   });
+  // Spend 5 ms before the middle timestamp and 7.99 ms after it.
+  for (const [index, ms] of [[1, 2], [2, 3], [4, 4], [5, 3.99]])
+    receipts[index].evidence.boot.elapsedMs = ms;
+  assert.equal(replayWindow([checkpoint], 2, 6).fixedDurationBootFirstMinusArchiveFirstMs.lower, 12.99);
+  receipts[5].evidence.boot.elapsedMs = 4;
+  assert.throws(() => replayWindow([checkpoint], 2, 6), /Sequential audit work/);
 });
 
 test("shared completion time bounds simultaneous swaps without guessing which row wins", () => {
@@ -6621,5 +6627,36 @@ test("25% timing requirements share elapsed time across staggered deadlines", ()
     // A concrete completion just inside the last deadline.
     for (const row of rows.slice(1)) row.evidence[first].elapsedMs = 1.125;
     assert.equal(replay(source()).observedDelayMs, 8.99);
+  }
+});
+
+test("fixed order savings share the elapsed budget only across cases that change order", () => {
+  for (const first of ["archive", "boot"]) {
+    const other = first === "archive" ? "boot" : "archive";
+    for (const firstFails of [false, true]) {
+      // Switching order can save or cost the missing time. The anchor
+      // ran in the opposite order and contributes zero to this switch.
+      const rows = [0, 1, 2].map(i => {
+        const failed = firstFails ? first : other;
+        const row = receipt(i ? first : other, i === 0 || failed !== "archive", i === 0 || failed !== "boot");
+        row.id = "audit-" + (i + 1);
+        row.verifiedAt = new Date(3 * 21600000 + i * 4).toISOString();
+        const unknown = firstFails ? other : first;
+        const known = firstFails ? first : other;
+        row.evidence[known].elapsedMs = i ? 3.6 : 0;
+        row.evidence[unknown].elapsedMs = 0;
+        if (i) delete row.evidence[unknown].elapsedMs;
+        return row;
+      });
+      const snapshot = parseReplaySource(JSON.stringify({schema:1, generation:3, lastSlot:3, receipts:rows}));
+      assert.throws(() => replay(snapshot), error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.fixedOrderSavingsLowerMs[other + "First"], firstFails ? -1.8 : 0);
+        assert.equal(error.fixedOrderSavingsUpperMs[other + "First"], firstFails ? 0 : 1.8);
+        assert.equal(error.fixedOrderSavingsUpperMs[first + "First"], 0);
+        assert.equal(error.observedDelayMs, undefined);
+        return true;
+      });
+    }
   }
 });
