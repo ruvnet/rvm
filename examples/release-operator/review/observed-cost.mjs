@@ -874,7 +874,8 @@ function missingFirstSavingMs(evidence, first, second, slotElapsedMs, budget) {
 function swapPenalties(receipts, ledgerLimits) {
   const missing = {archive: [], boot: []};
   const clock = workClock();
-  const jointFailures = new Map();
+  const jointFailures = [];
+  const windows = orderWindowsByLedger.get(ledgerLimits);
   let v1ExtraMs = 0;
   for (const row of receipts) {
     const {id, evidence: e} = row;
@@ -889,18 +890,24 @@ function swapPenalties(receipts, ledgerLimits) {
       if (e[second].ok) {
         clock.chargeCheck(e, second);
       } else if (e[second].elapsedMs !== undefined) {
-        // Both failed. The untimed first check can offset the measured
-        // second delay only up to the remaining time before completion.
-        const budget = ledgerLimits.get(id)?.budget;
-        if (!budget && row.verifiedAt === undefined) continue;
-        const key = budget ?? row;
-        if (!jointFailures.has(key)) {
-          const work = budget ? budget.tieClock() : workClock();
-          if (!budget) work.charge(e);
-          const duration = budget?.duration ?? Date.parse(row.verifiedAt) - Number(id.slice(6)) * 21600000 + 1;
-          jointFailures.set(key, {work, duration});
+        // A failed first probe has a zero timing floor. Its duration
+        // can offset the second delay only up to the point of a tie.
+        const window = windows?.get(id);
+        if (window) {
+          const delay = workClock();
+          delay.chargeCheck(e, second);
+          jointFailures.push({window, ...delay.parts()});
+        } else if (row.verifiedAt !== undefined) {
+          // No ledger anchor. Only this row's own deadline applies.
+          const duration = Date.parse(row.verifiedAt) - Number(id.slice(6)) * 21600000 + 1;
+          const work = workClock();
+          work.charge(e);
+          work.chargeCheck(e, second);
+          if (work.compare(duration) > 0) {
+            const {whole, digits} = work.parts();
+            clock.gap([decimalKey(whole + "." + digits), decimalKey(String(duration))]);
+          }
         }
-        jointFailures.get(key).work.chargeCheck(e, second);
       }
       continue;
     }
@@ -909,12 +916,20 @@ function swapPenalties(receipts, ledgerLimits) {
     clock.chargeCheck(e, second);
     if (!e[second].ok) clock.chargeCheck(e, first, -1);
   }
-  // Sum the measured second delays before subtracting shared slack once.
-  // The work clock already includes minimum work outside the window.
-  for (const {work, duration} of jointFailures.values()) {
-    if (work.compare(duration) <= 0) continue;
-    const {whole, digits} = work.parts();
-    clock.gap([decimalKey(whole + "." + digits), decimalKey(String(duration))]);
+  // Reserve measured work once across staggered deadlines. A review
+  // and probe can sum to an integer, so a single delay may need finer
+  // ticks than the ledger prefix sums. Keep both exact through the fill.
+  for (const group of orderGroups(jointFailures)) {
+    const places = group.reduce((n, row) => Math.max(n, row.digits.length), group[0].window.places);
+    const unit = 10n ** BigInt(places);
+    const scale = unit / group[0].window.unit;
+    const scaled = group.map(({window, whole, digits}) => ({
+      window: {start: window.start * scale, end: window.end * scale},
+      capacity: BigInt(whole) * unit + BigInt(digits.padEnd(places, "0"))
+    }));
+    const measured = scaled.reduce((sum, row) => sum + row.capacity, 0n);
+    const avoidable = fillOrderWindows(scaled, row => row.capacity).total;
+    if (measured > avoidable) clock.gap([(measured - avoidable) + "e-" + places, null]);
   }
   const {whole, digits} = clock.parts();
   const lowerMs = Number(whole + "." + digits);
