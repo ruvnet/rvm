@@ -1105,7 +1105,34 @@ function anyOrder25PctRequirements(receipts, failures, exclusions) {
       required.chargeCheck(e, first, -3);
     }
   }
-  if (required.compare(0) <= 0) return {};
+  if (required.compare(0) <= 0) {
+    if (!joints.length || joints.length !== targets.length) return {};
+    // A tie at a positive recorded delay already meets the target. If
+    // every recorded floor is zero, choosing all zeros gives 0/0 instead.
+    const recorded = workClock();
+    for (const {evidence: e} of receipts) {
+      const [first, second] = e.order;
+      recorded.chargeCheck(e, first);
+      if (e[first].ok) recorded.chargeCheck(e, second);
+    }
+    if (recorded.compare(0) > 0) return {};
+    // A positive weighted average saving of at least 25% requires one
+    // row to reach it. Test 3x >= 4y for each joint failure separately,
+    // retaining the other checks' reserved work in its timing budget.
+    if (joints.length > 1) {
+      const possible = joints.some(row => {
+        const threshold = workClock();
+        threshold.chargeCheck(row.evidence, row.evidence.order[1], 4);
+        return !exceedsTimingBudget([row], threshold);
+      });
+      if (!possible) exclusions.push("anyOrder");
+      return {};
+    }
+    // For a single joint failure use the ordinary exact cutoff below.
+    // With a zero second duration floor, any positive x can suffice.
+    const e = joints[0].evidence;
+    if (!e[e.order[1]].elapsedMs) return {};
+  }
   if (!targets.length) {
     exclusions.push("anyOrder");
     return {};
