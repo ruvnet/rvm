@@ -938,41 +938,47 @@ function* orderGroups(rows) {
   if (group.length) yield group;
 }
 
+function extraCapacity(row, check) {
+  const floor = (check ?? row.evidence.order[0]) === "boot" ? row.bootLower : row.archiveLower;
+  return BigInt(2 * (maxDurationMs - floor)) * (row.window.unit / 2n);
+}
+
 // Releases and deadlines are both nondecreasing in ledger order. Fill
 // each interval as early as possible: moving a unit earlier displaces
-// at most one later unit. These are upper bounds at exclusive deadlines.
-// For an omission, join the earliest prefix and latest suffix. Their
-// overlap is occupied in both schedules (all prefix releases precede
-// all suffix releases), so subtract it exactly once.
-function sequentialOrderRoom(group, check) {
-  const {unit, places} = group[0].window;
-  const capacity = row => {
-    const floor = check === "boot" ? row.bootLower : row.archiveLower;
-    return BigInt(2 * (maxDurationMs - floor)) * (unit / 2n);
-  };
-  const gap = ticks => [ticks ? ticks + "e-" + places : null, null];
-  const before = new Map();
-  let cursor = group[0].window.start, total = 0n;
+// at most one later unit. Reaching a deadline makes the sum exclusive,
+// even if a probe cap ends exactly there.
+function fillOrderWindows(group, check, before) {
+  let cursor = group[0].window.start, total = 0n, exclusive = false;
   for (const row of group) {
-    before.set(row, {cursor, total});
+    before?.set(row, {cursor, total});
     const {start, end} = row.window;
     if (cursor < start) cursor = start;
-    const stop = cursor + capacity(row);
+    const stop = cursor + extraCapacity(row, check);
+    if (stop >= end) exclusive = true;
     const next = stop < end ? stop : end;
     total += next - cursor;
     cursor = next;
   }
-  const full = gap(total);
+  return {total, exclusive};
+}
+
+// For an omission, join the earliest prefix and latest suffix. Their
+// overlap is occupied in both schedules (all prefix releases precede
+// all suffix releases), so subtract it exactly once.
+function sequentialOrderRoom(group, check) {
+  const {places} = group[0].window;
+  const gap = ticks => [ticks ? ticks + "e-" + places : null, null];
+  const before = new Map();
+  const full = gap(fillOrderWindows(group, check, before).total);
   const omitted = new Map();
-  cursor = group.at(-1).window.end;
-  total = 0n;
+  let cursor = group.at(-1).window.end, total = 0n;
   for (let i = group.length - 1; i >= 0; i--) {
     const row = group[i], left = before.get(row);
     const overlap = left.cursor > cursor ? left.cursor - cursor : 0n;
     omitted.set(row, gap(left.total + total - overlap));
     const {start, end} = row.window;
     if (cursor > end) cursor = end;
-    const stop = cursor - capacity(row);
+    const stop = cursor - extraCapacity(row, check);
     const next = stop > start ? stop : start;
     total += cursor - next;
     cursor = next;
@@ -1272,7 +1278,9 @@ function anyOrder25PctRequirements(receipts, failures, exclusions) {
     // Different choices of swaps have different cutoffs. Only report an
     // exclusion if even the best choice misses the target.
     const chosen = chooseJointSwaps(targets, required);
-    if (exceedsTimingBudget(chosen, required)) exclusions.push("anyOrder");
+    // This subset is optimal for independent pools only. Tightening
+    // just its windows could incorrectly exclude a different subset.
+    if (exceedsTimingBudget(chosen, required, {independentPools: true})) exclusions.push("anyOrder");
     return {};
   }
   if (joints.length) {
@@ -1363,11 +1371,23 @@ function chooseJointSwaps(targets, required) {
 }
 
 // The 25% comparisons charge three units per ms. A tie uses one.
-function exceedsTimingBudget(targets, required, {diagnostic, scale = 3, omittedBudget} = {}) {
+function exceedsTimingBudget(targets, required, {diagnostic, scale = 3, omittedBudget, independentPools = false} = {}) {
   const total = required.copy();
   let capacity = 0;
   let exclusive = false;
-  for (const group of timingGroups(targets)) {
+  // Equal weights permit a single forward fill in ledger order.
+  // Retain the independent upper bound for unequal omission weights.
+  const sequential = !omittedBudget && !independentPools;
+  for (const group of sequential ? orderGroups(targets) : timingGroups(targets)) {
+    if (sequential && group.length > 1) {
+      const room = fillOrderWindows(group, diagnostic);
+      // Windows already reserve every floor. The cutoff is in full
+      // durations, so credit each target's floor once as well.
+      for (const {evidence: e} of group) total.chargeCheck(e, diagnostic ?? e.order[0], -scale);
+      total.gap([room.total + "e-" + group[0].window.places, null], -scale);
+      exclusive ||= room.exclusive;
+      continue;
+    }
     const weight = omittedBudget && group[0].budget === omittedBudget ? scale - 3 : scale;
     const cap = group.length * maxDurationMs;
     const {end, reserved} = timingRoom(group, diagnostic);
