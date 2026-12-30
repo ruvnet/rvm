@@ -202,6 +202,7 @@ function summarize({ receipts, score }) {
     observedDelayMs, v1ModeledDelayMs, minimumDelayMs: sumPairedDeltas(minimumDurations),
     fixedDurationBootFirstMinusArchiveFirstMs: score.fixedDurationBootFirstMinusArchiveFirstMs,
     fixedDurationOrderLeaveOneOut: score.fixedDurationOrderLeaveOneOut,
+    ...(score.immediateFollowups ? {immediateFollowups: score.immediateFollowups} : {}),
     ...(score.recoveryFollowups ? {recoveryFollowups: score.recoveryFollowups} : {}),
     ...(score.fixedDurationAlternatingFailureOmissions ?
       {fixedDurationAlternatingFailureOmissions: score.fixedDurationAlternatingFailureOmissions} : {}),
