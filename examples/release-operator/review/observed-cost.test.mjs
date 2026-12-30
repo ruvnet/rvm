@@ -3998,6 +3998,69 @@ test("a recovery followup needs three consecutive slots under one plan", () => {
   assert.equal(replayWindow([{schema: 1, receipts: rows}], 2, 3).recoveryFollowups, undefined);
 });
 
+test("a 25% gain can survive any one omission but depend on one failure cluster", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const rows = [1, 2, 3].map(i => ({...receipt(first, true, true), id: "audit-" + i}));
+    for (const row of rows) {
+      row.evidence[first].elapsedMs = 4;
+      row.evidence[second].elapsedMs = 2;
+    }
+    for (const row of rows.slice(0, 2)) row.evidence[second].ok = false;
+    for (const row of rows) {
+      const score = run(...rows.filter(other => other !== row));
+      assert.equal(score.fixedDuration25PctExclusions.includes("anyOrder"), false);
+    }
+    const full = run(...rows);
+    assert.equal(full.fixedDuration25PctExclusions.includes("anyOrder"), false);
+    assert.equal(full.fixedDurationFailureClusterOmissions[0].anyOrder25PctRuledOut, true);
+  }
+});
+
+test("after cluster omission, choosing per audit can reach exactly 25% when both fixed orders miss", () => {
+  const rows = [1, 2, 3, 4].map(i => ({
+    ...receipt(i === 3 ? "boot" : "archive", i !== 3, i === 3), id: "audit-" + i
+  }));
+  for (const {evidence: e} of rows) {
+    e[e.order[0]].elapsedMs = 1;
+    e[e.order[1]].elapsedMs = 3;
+  }
+  const remaining = run(...rows.slice(2));
+  assert.deepEqual(remaining.fixedDuration25PctExclusions, ["archiveFirst", "bootFirst"]);
+  // Each fixed order saves 1 of 8 ms. Switching saves 2 of 8.
+  assert.equal(run(...rows).fixedDurationFailureClusterOmissions[0].anyOrder25PctRuledOut, false);
+  rows[3].evidence.archive.elapsedMs = 0.99;
+  assert.equal(run(...rows).fixedDurationFailureClusterOmissions[0].anyOrder25PctRuledOut, true);
+});
+
+test("omitted failures still reserve time when bounding a remaining untimed opportunity", () => {
+  const receipts = [1, 2, 3, 4, 5].map(i => ({
+    ...receipt(i === 4 ? "boot" : "archive", i !== 4, i !== 2 && i !== 3), id: "audit-" + i
+  }));
+  const [anchor, a, b, target, tail] = receipts;
+  const start = 5 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  for (const row of [a, b]) row.evidence.archive.elapsedMs = row.evidence.boot.elapsedMs = 2;
+  target.evidence.archive.elapsedMs = 3;
+  delete target.evidence.boot.elapsedMs;
+  tail.evidence.archive.elapsedMs = tail.evidence.boot.elapsedMs = 0;
+  // A 25% saving requires at least 1 ms of boot time. The excluded
+  // failures still cost 8 ms, and the remaining archive costs 3 ms.
+  for (const limit of [12, 13]) {
+    tail.verifiedAt = new Date(start + limit - 1).toISOString();
+    assert.throws(() => replayWindow([{schema: 1, generation: 5, lastSlot: 5, receipts}], 2, 4), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      const [group] = error.fixedDurationFailureClusterOmissions;
+      assert.equal(group.anyOrder25PctRuledOut, limit === 12);
+      assert.deepEqual(group.anyOrder25PctRequirement, {
+        id: target.id, diagnostic: "boot", minimumElapsedMs: {numerator: "3", denominator: 3},
+        ruledOut: limit === 12
+      });
+      return true;
+    });
+  }
+});
+
 test("an adjacent repeat can hide a reversal after omitting alternating failures", () => {
   for (const failed of ["boot", "archive"]) {
     const other = failed === "boot" ? "archive" : "boot";
@@ -4015,6 +4078,7 @@ test("an adjacent repeat can hide a reversal after omitting alternating failures
     const expected = [{diagnostic: failed, omittedIds: ["audit-2", "audit-4", "audit-6", "audit-7"],
       remainingCases: 3,
       bootFirstMinusArchiveFirstMs: run(rows[0], rows[2], rows[4]).fixedDurationBootFirstMinusArchiveFirstMs,
+      anyOrder25PctRuledOut: true,
       lostStrictPreference: true}];
     assert.deepEqual(full.fixedDurationFailureClusterOmissions, expected);
     const history = [rows.slice(0, 6), rows.slice(4)].map(receipts => ({schema: 1, receipts}));
@@ -4051,6 +4115,7 @@ test("cluster omission preserves a boot timing floor and withholds incomplete sc
     assert.equal(error.observedDelayMs, undefined);
     assert.deepEqual(error.fixedDurationFailureClusterOmissions, [{
       diagnostic: "boot", omittedIds: ["audit-2", "audit-3"], remainingCases: 1,
+      anyOrder25PctRuledOut: true,
       bootFirstMinusArchiveFirstMs: {lower: 2315.5, upper: 86400000}, lostStrictPreference: false
     }]);
     return true;
@@ -4076,6 +4141,7 @@ test("one alternating failure sequence can explain a preference that survives ev
       diagnostic: failed, omittedIds: ["audit-2", "audit-4", "audit-6"],
       remainingCases: 3,
       bootFirstMinusArchiveFirstMs: remaining.fixedDurationBootFirstMinusArchiveFirstMs,
+      anyOrder25PctRuledOut: true,
       lostStrictPreference: true
     }];
     assert.deepEqual(full.fixedDurationAlternatingFailureOmissions, expected);
@@ -4103,6 +4169,9 @@ test("alternating omissions keep guest startup floors without manufacturing a fi
     assert.deepEqual(error.fixedDurationAlternatingFailureOmissions, [{
       diagnostic: "boot", omittedIds: ["audit-2", "audit-4"], remainingCases: 2,
       bootFirstMinusArchiveFirstMs: {lower: 2315.5, upper: 86400000},
+      // Both retained reporting delays have zero floors. The guest
+      // startup belongs to the second check after an archive failure.
+      anyOrder25PctRuledOut: false,
       lostStrictPreference: null
     }]);
     return true;
