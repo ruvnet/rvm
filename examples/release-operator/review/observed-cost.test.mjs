@@ -6660,3 +6660,45 @@ test("fixed order savings share the elapsed budget only across cases that change
     }
   }
 });
+
+test("overlapping completion windows share time across both diagnostic phases", () => {
+  for (const failure of ["none", "both", "first"]) {
+    const rows = [0, 1, 2].map(i => {
+      const first = i === 1 ? "archive" : "boot";
+      const second = first === "boot" ? "archive" : "boot";
+      const fails = i > 0 && (failure === "both" || (failure === "first" && i === 1));
+      const row = receipt(first, true, true);
+      row.id = "audit-" + (i + 1);
+      row.verifiedAt = new Date(3 * 21600000 + i * 4).toISOString();
+      row.evidence[first] = {ok: !fails, elapsedMs: i ? 3.6 : 0};
+      row.evidence[second] = i ? {ok: true} : {ok: true, elapsedMs: 0};
+      if (i === 1) row.evidence.boot.bootMs = 1;
+      return row;
+    });
+    const snapshot = () => parseReplaySource(JSON.stringify({
+      schema: 1, generation: 3, lastSlot: 3, receipts: rows
+    }));
+    // The two unknown probes share less than 1.8 ms, including the
+    // 0.5 ms guest startup floor. When the first row fails early,
+    // that floor leaves less than 8.5 ms for reporting across the pair.
+    const check = error => {
+      assert.equal(error.message, "Full paired check durations required");
+      assert.deepEqual(error.totalDiagnosticElapsed,
+        {lowerMs: 7.7, upperMs: 9, observedMs: null, v1ModeledMs: 58});
+      assert.equal(error.retainedReportingDelayUpperMs,
+        failure === "none" ? 9 : failure === "both" ? 7.2 : 8.5);
+      if (failure !== "none")
+        assert.equal(error.elapsedAfterFirstFailure.upperMs, failure === "both" ? 1.8 : 1.4);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    };
+    assert.throws(() => replayWindow([snapshot(), snapshot()], 2, 3), check);
+    rows[1].evidence.boot.elapsedMs = 0.9;
+    rows[2].evidence.archive.elapsedMs = 0.89;
+    const score = replayWindow([snapshot()], 2, 3);
+    assert.equal(score.totalDiagnosticElapsed.observedMs, 8.99);
+    assert.equal(score.totalDiagnosticElapsed.v1ModeledMs, 58);
+    rows[2].evidence.archive.elapsedMs = 0.9;
+    assert.throws(() => replayWindow([snapshot()], 2, 3), /Sequential audit work/);
+  }
+});
