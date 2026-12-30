@@ -1020,8 +1020,10 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
     if (targets.length && opportunities.length > 1) {
       const pooled = required.copy();
       const combined = workClock();
+      const byBudget = new Map();
       for (const row of targets) pooled.chargeCheck(row.evidence, diagnostic, 3);
-      for (const {id, evidence: e} of opportunities) {
+      for (const row of opportunities) {
+        const {id, evidence: e} = row;
         const remaining = targets.filter(row => row.id !== id);
         const deficit = pooled.copy();
         // A swapped failure contributes y - 3x, or 4y - 3x if both
@@ -1033,7 +1035,12 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
         // occurs in n - 1 remaining sums, and each sum is nonnegative.
         if (positive && targets.length > 1 && e[diagnostic].elapsedMs === undefined) {
           const {whole, digits} = deficit.parts();
-          combined.gap([decimalKey(whole + "." + digits), null]);
+          const term = [decimalKey(whole + "." + digits), null];
+          combined.gap(term);
+          if (row.budget) {
+            if (!byBudget.has(row.budget)) byBudget.set(row.budget, workClock());
+            byBudget.get(row.budget).gap(term);
+          }
         }
         // Drop the score contribution only. The original deadline still
         // reserves work for the omitted check and any surrounding receipts.
@@ -1048,7 +1055,20 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
       // This sensitivity check never excludes the original pooled score.
       if (combined.compare(0) > 0) {
         const scale = 3 * (targets.length - 1);
-        omissionBounds.push({fixedOrder: fixed + "First", ...timingRequirement(targets, combined, scale)});
+        const bound = timingRequirement(targets, combined, scale);
+        // Sum just the omissions within each shared deadline too. Across
+        // k such omissions, each duration inside occurs k-1 times, while
+        // each outside occurs k times. A global sum can hide this limit.
+        for (const group of timingGroups(targets)) {
+          if (bound.ruledOut || group.length === targets.length) break;
+          if (group.length < 2) continue;
+          const budget = group[0].budget;
+          const subtotal = byBudget.get(budget);
+          if (subtotal && exceedsTimingBudget(targets, subtotal, {
+            scale: 3 * group.length, omittedBudget: budget
+          })) bound.ruledOut = true;
+        }
+        omissionBounds.push({fixedOrder: fixed + "First", ...bound});
       }
     }
     // No additional duration is necessary if the floors already suffice.
@@ -1235,23 +1255,24 @@ function chooseJointSwaps(targets, required) {
 }
 
 // The 25% comparisons charge three units per ms. A tie uses one.
-function exceedsTimingBudget(targets, required, {diagnostic, scale = 3} = {}) {
+function exceedsTimingBudget(targets, required, {diagnostic, scale = 3, omittedBudget} = {}) {
   const total = required.copy();
   let capacity = 0;
   let exclusive = false;
   for (const group of timingGroups(targets)) {
+    const weight = omittedBudget && group[0].budget === omittedBudget ? scale - 3 : scale;
     const cap = group.length * maxDurationMs;
     const {end, reserved} = timingRoom(group, diagnostic);
     if (reserved.compare(end - cap) < 0) {
-      capacity += cap;
+      capacity += weight * cap;
       continue;
     }
     exclusive = true;
-    capacity += end;
+    capacity += weight * end;
     const {whole, digits} = reserved.parts();
-    if (whole || digits) total.gap([decimalKey(whole + "." + digits), null], scale);
+    if (whole || digits) total.gap([decimalKey(whole + "." + digits), null], weight);
   }
-  const comparison = total.compare(scale * capacity);
+  const comparison = total.compare(capacity);
   return comparison > 0 || (exclusive && comparison === 0);
 }
 
