@@ -4982,6 +4982,81 @@ test("shared timing exclusions match exhaustive choices across partial and full 
   }
 });
 
+test("a zero reporting floor cannot satisfy 25% by choosing a zero denominator", () => {
+  for (const first of ["archive", "boot"]) {
+    const joint = receipt(first, false, false);
+    const second = joint.evidence.order[1];
+    delete joint.evidence[first].elapsedMs;
+    joint.evidence[second].elapsedMs = 3;
+    // Swapping requires 4 ms from the first check. Finishing in slot
+    // millisecond 6 allows a strict saving, but requires x + 3 < 7.
+    for (const elapsed of [6, 7]) {
+      joint.verifiedAt = new Date(21600000 + elapsed).toISOString();
+      assert.throws(() => run(joint), error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.observedDelayMs, undefined);
+        assert.deepEqual(error.anyOrder25PctRequirement, {
+          id: joint.id, diagnostic: first, minimumElapsedMs: {numerator: "12", denominator: 3},
+          ruledOut: elapsed === 6
+        });
+        assert.equal(error.fixedDuration25PctExclusions?.includes("anyOrder") ?? false, elapsed === 6);
+        return true;
+      });
+    }
+    joint.evidence[first].elapsedMs = 4;
+    assert.ok(!run(joint).fixedDuration25PctExclusions.includes("anyOrder"));
+  }
+});
+
+test("one joint failure must independently reach 25% when all recorded floors are zero", () => {
+  const a = receipt("archive", false, false);
+  const b = {...receipt("boot", false, false), id: "audit-2"};
+  delete a.evidence.archive.elapsedMs;
+  delete b.evidence.boot.elapsedMs;
+  a.evidence.boot.elapsedMs = "token";
+  b.evidence.archive.elapsedMs = 70000000;
+  const raw = JSON.stringify({schema: 1, receipts: [a, b]});
+  // Exactly 75% of the inclusive first check cap permits a positive
+  // witness in a, even though b alone could never meet the target.
+  for (const token of ["64800000.0000000001", "64800000", "64799999.9999999999", "0"]) {
+    const state = parseReplaySource(raw.replace('"token"', token));
+    assert.throws(() => replay(state), error => {
+      assert.equal(error.message, "Full paired check durations required");
+      assert.equal(error.anyOrder25PctSumRequirement, undefined);
+      assert.equal(error.fixedDuration25PctExclusions?.includes("anyOrder") ?? false,
+        token === "64800000.0000000001");
+      return true;
+    });
+    state.receipts[0].evidence.archive.elapsedMs = 86400000;
+    state.receipts[1].evidence.boot.elapsedMs = 0;
+    assert.equal(replay(state).fixedDuration25PctExclusions.includes("anyOrder"),
+      token === "64800000.0000000001");
+  }
+});
+
+test("a zero floor keeps the other joint failure's work in the shared deadline", () => {
+  const receipts = [1, 2, 3, 4].map(i => ({...receipt("archive", false, false), id: "audit-" + i}));
+  const [anchor, a, b, tail] = receipts;
+  const start = 4 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  tail.evidence.archive.elapsedMs = tail.evidence.boot.elapsedMs = 0;
+  delete a.evidence.archive.elapsedMs;
+  delete b.evidence.archive.elapsedMs;
+  a.evidence.boot.elapsedMs = 3;
+  b.evidence.boot.elapsedMs = 6;
+  // The two boots reserve 9 ms. Only a can reach the target in 4 ms
+  // of archive time, and the shared endpoint excludes equality.
+  for (const end of [13, 14]) {
+    tail.verifiedAt = new Date(start + end - 1).toISOString();
+    const snapshot = {schema: 1, generation: 4, lastSlot: 4, receipts};
+    assert.throws(() => replayWindow([snapshot], 2, 3), error => {
+      assert.equal(error.message, "Full paired check durations required");
+      assert.equal(error.fixedDuration25PctExclusions?.includes("anyOrder") ?? false, end === 13);
+      return true;
+    });
+  }
+});
+
 test("multiple untimed joint failures respect the 25 percent boundary at independent caps", () => {
   const cap = 86400000;
   const pass = receipt("boot", true, true);
