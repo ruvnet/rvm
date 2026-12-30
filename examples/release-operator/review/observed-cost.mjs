@@ -1000,6 +1000,7 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
   const requirements = [];
   const sums = [];
   const omissions = [];
+  const omissionBounds = [];
   for (const fixed of ["archive", "boot"]) {
     const diagnostic = fixed === "archive" ? "boot" : "archive";
     const opportunities = failures.filter(row => row.evidence.order[0] === diagnostic && row[fixed + "Failed"]);
@@ -1017,6 +1018,7 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
     // when a measured duration already clears the pooled cutoff.
     if (targets.length && opportunities.length > 1) {
       const pooled = required.copy();
+      const combined = workClock();
       for (const row of targets) pooled.chargeCheck(row.evidence, diagnostic, 3);
       for (const {id, evidence: e} of opportunities) {
         const remaining = targets.filter(row => row.id !== id);
@@ -1026,14 +1028,26 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
         deficit.chargeCheck(e, fixed, e[diagnostic].ok ? -1 : -4);
         if (e[diagnostic].elapsedMs !== undefined) deficit.chargeCheck(e, diagnostic, 3);
         const positive = deficit.compare(0) > 0;
+        // Sum only omissions of untimed checks. For n missing times each
+        // occurs in n - 1 remaining sums, and each sum is nonnegative.
+        if (positive && targets.length > 1 && e[diagnostic].elapsedMs === undefined) {
+          const {whole, digits} = deficit.parts();
+          combined.gap([decimalKey(whole + "." + digits), null]);
+        }
         // Drop the score contribution only. The original deadline still
         // reserves work for the omitted check and any surrounding receipts.
         omissions.push({
           fixedOrder: fixed + "First", omittedId: id, remainingTimingCount: remaining.length,
           ...(remaining.length === 1 ? {soleRemainingId: remaining[0].id} : {}),
-          minimumRemainingTotalMs: positive && remaining.length ? thirds(deficit) : null,
+          minimumRemainingTotalMs: positive && remaining.length ? durationRatio(deficit, 3) : null,
           ruledOut: positive && (!remaining.length || exceedsTimingBudget(remaining, deficit))
         });
+      }
+      // Necessary for every omission to clear 25% with the same timings.
+      // This sensitivity check never excludes the original pooled score.
+      if (combined.compare(0) > 0) {
+        const scale = 3 * (targets.length - 1);
+        omissionBounds.push({fixedOrder: fixed + "First", ...timingRequirement(targets, combined, scale)});
       }
     }
     // No additional duration is necessary if the floors already suffice.
@@ -1053,6 +1067,7 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
   }
   return {
     fixedOrder25PctOmissions: omissions.length ? omissions : undefined,
+    fixedOrder25PctOmissionBounds: omissionBounds.length ? omissionBounds : undefined,
     fixedOrder25PctRequirements: requirements.length ? requirements : undefined,
     fixedOrder25PctSumRequirements: sums.length ? sums : undefined
   };
@@ -1113,22 +1128,23 @@ function anyOrder25PctRequirements(receipts, failures, exclusions) {
   return targets.length === 1 ? {anyOrder25PctRequirement: bound} : {anyOrder25PctSumRequirement: bound};
 }
 
-function timingRequirement(targets, required) {
-  const ruledOut = exceedsTimingBudget(targets, required);
+function timingRequirement(targets, required, scale = 3) {
+  const ruledOut = exceedsTimingBudget(targets, required, {scale});
+  const minimum = durationRatio(required, scale);
   if (targets.length === 1) {
     const [target] = targets;
-    return {id: target.id, diagnostic: target.evidence.order[0], minimumElapsedMs: thirds(required), ruledOut};
+    return {id: target.id, diagnostic: target.evidence.order[0], minimumElapsedMs: minimum, ruledOut};
   }
   return {
     timings: targets.map(({id, evidence}) => ({id, diagnostic: evidence.order[0]})),
-    minimumTotalElapsedMs: thirds(required),
+    minimumTotalElapsedMs: minimum,
     ruledOut
   };
 }
 
-function thirds(required) {
+function durationRatio(required, denominator) {
   const {whole, digits} = required.parts();
-  return {numerator: whole + (digits ? "." + digits : ""), denominator: 3};
+  return {numerator: whole + (digits ? "." + digits : ""), denominator};
 }
 
 // By default each target is the recorded first check. A probe cap
@@ -2675,6 +2691,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDuration25PctExclusions: error.fixedDuration25PctExclusions,
         fixedOrder25PctRequirements: error.fixedOrder25PctRequirements,
         fixedOrder25PctOmissions: error.fixedOrder25PctOmissions,
+        fixedOrder25PctOmissionBounds: error.fixedOrder25PctOmissionBounds,
         fixedOrder25PctSumRequirements: error.fixedOrder25PctSumRequirements,
         anyOrder25PctRequirement: error.anyOrder25PctRequirement,
         anyOrder25PctSumRequirement: error.anyOrder25PctSumRequirement,
