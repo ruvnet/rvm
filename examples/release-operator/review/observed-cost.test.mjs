@@ -112,6 +112,13 @@ test("a rolling history can span the full 90 day trial", () => {
   assert.throws(() => replay(snapshot(rows.slice(0, 65))), /64/);
   assert.deepEqual(replayHistory(history), {
     model: "observed-cost-replay-v1", cases: 360,
+    immediateFollowups: [{
+      previousFailure: "archive", followupIds: rows.slice(1, 360).map(row => row.id), pairedCases: 359,
+      outcomes: {bothPassed: 0, archiveFailedOnly: 359, bootFailedOnly: 0, bothFailed: 0},
+      v1BootFirstMinusArchiveFirstMs: 359 * 5, fixedDurationBootFirstMinusArchiveFirstMs: 359 * 45.75,
+      disjoint: {maxWindows: 180, v1BootFirstMinusArchiveFirstMs: {lower: 900, upper: 900},
+        fixedDurationBootFirstMinusArchiveFirstMs: {lower: 180 * 45.75, upper: 180 * 45.75}}
+    }],
     fixedDuration25PctExclusions: ["archiveFirst", "bootFirst", "anyOrder"],
     fixedDurationSwapPenalty: {lowerMs: 16470, extraMs: 16470, v1ExtraMs: 1800},
     totalDiagnosticElapsed: {lowerMs: 21240, upperMs: 21240, observedMs: 21240, v1ModeledMs: 10440},
@@ -6200,4 +6207,59 @@ test("a shared deadline can defeat simultaneous omissions despite enough aggrega
       assert.ok(!score.fixedDuration25PctExclusions.includes(second + "First"));
     }
   }
+});
+
+test("the next slot after a failure can reverse the v1 preference without an intervening pass", () => {
+  const rows = ["boot", "boot", "archive", null].map((failure, i) => ({
+    ...receipt("archive", failure !== "archive", failure !== "boot"), id: "audit-" + (i + 1)
+  }));
+  rows[1].evidence.archive.elapsedMs = 2;
+  rows[2].evidence.boot.elapsedMs = 11;
+  const expected = [
+    {previousFailure: "archive", followupIds: ["audit-4"], pairedCases: 1,
+      outcomes: {bothPassed: 1, archiveFailedOnly: 0, bootFailedOnly: 0, bothFailed: 0},
+      v1BootFirstMinusArchiveFirstMs: 0, fixedDurationBootFirstMinusArchiveFirstMs: 0},
+    {previousFailure: "boot", followupIds: ["audit-2", "audit-3"], pairedCases: 2,
+      outcomes: {bothPassed: 0, archiveFailedOnly: 1, bootFailedOnly: 1, bothFailed: 0},
+      v1BootFirstMinusArchiveFirstMs: -19, fixedDurationBootFirstMinusArchiveFirstMs: 9,
+      disjoint: {maxWindows: 1, v1BootFirstMinusArchiveFirstMs: {lower: -24, upper: 5},
+        fixedDurationBootFirstMinusArchiveFirstMs: {lower: -2, upper: 11}}}
+  ];
+  const snapshots = [rows.slice(0, 2), rows.slice(1)].map(receipts => ({schema: 1, receipts}));
+  assert.deepEqual(run(...rows).immediateFollowups, expected);
+  assert.deepEqual(orderHeadroomHistory(snapshots).immediateFollowups, expected);
+  assert.equal(run(...rows).recoveryFollowups, undefined);
+  delete rows[2].evidence.boot.elapsedMs;
+  rows[2].evidence.boot.bootMs = 10;
+  assert.throws(() => run(...rows), error => {
+    assert.equal(error.message, "Full paired check durations required");
+    assert.deepEqual(error.immediateFollowups, [expected[0],
+      {...expected[1], pairedCases: 1, fixedDurationBootFirstMinusArchiveFirstMs: null,
+        disjoint: {...expected[1].disjoint, fixedDurationBootFirstMinusArchiveFirstMs: null}}]);
+    return true;
+  });
+});
+
+test("immediate followups require an exclusive trigger and adjacent slots under the same plan", () => {
+  const rows = [receipt("boot", false, true), {...receipt("boot", false, false), id: "audit-2"}];
+  const [summary] = run(...rows).immediateFollowups;
+  assert.equal(summary.outcomes.bothFailed, 1);
+  assert.equal(summary.fixedDurationBootFirstMinusArchiveFirstMs, 32.5);
+  for (const change of [r => { r[1].id = "audit-3"; }, r => r[1].evidence.order.reverse(),
+    r => { r[0].evidence.boot.ok = false; }, r => { r[0].evidence.archive.ok = true; }]) {
+    const copy = structuredClone(rows);
+    change(copy);
+    assert.equal(run(...copy).immediateFollowups, undefined);
+  }
+  assert.equal(replayWindow([{schema: 1, receipts: rows}], 2, 2).immediateFollowups, undefined);
+});
+
+test("immediate followups two slots apart share no receipt", () => {
+  const rows = [false, true, false, true].map((ok, i) => ({
+    ...receipt("archive", true, ok), id: "audit-" + (i + 1)
+  }));
+  const [summary] = run(...rows).immediateFollowups;
+  assert.deepEqual(summary.followupIds, ["audit-2", "audit-4"]);
+  assert.equal(summary.disjoint, undefined);
+  assert.equal(summary.outcomes.bothPassed, 2);
 });
