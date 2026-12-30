@@ -1988,8 +1988,6 @@ function replayReceipts(receipts, previousSlot = -1,
   const timedSavings = [];
   const bounds = sharedTimeBounds();
   const fixedOrderFailures = [];
-  const lowerDeltas = {archiveFirst: [], bootFirst: []};
-  const upperDeltas = {archiveFirst: [], bootFirst: []};
   for (const receipt of receipts) {
     if (typeof receipt?.id !== "string") throw Error("Invalid audit sequence");
     if (Object.hasOwn(receipt, "version") && receipt.version !== 1)
@@ -2308,18 +2306,6 @@ function replayReceipts(receipts, previousSlot = -1,
       Math.max(0, archiveLower - v1Costs.archive, -archiveUpperMinusV1));
     bootErrorLower.add(limit?.budget, e.boot.elapsedMs !== undefined, [bootLower, -v1Costs.boot],
       Math.max(0, measuredBootLower - v1Costs.boot, -bootUpperMinusV1));
-    // Only a fixed order starting with the second diagnostic reorders this case.
-    // Bound the time saved on a second failure, and charge time lost on a first failure.
-    // Accumulate each term separately so subtraction cannot erase a small residual.
-    const orderKey = second + "First";
-    if (!e[second].ok) {
-      lowerDeltas[orderKey].push(firstLower);
-      bounds.add(limit?.budget, upperDeltas[orderKey], [firstUpper], [firstLower]);
-    }
-    if (!e[first].ok) {
-      bounds.add(limit?.budget, lowerDeltas[orderKey], [nextUpper], [nextLower], -1);
-      upperDeltas[orderKey].push(-nextLower);
-    }
     if (!e.archive.ok || !e.boot.ok) fixedOrderFailures.push({
       window: orderWindowsByLedger.get(ledgerLimits)?.get(receipt.id),
       id: receipt.id, evidence: e, slotElapsedMs, budget: limit?.budget, archiveFailed: !e.archive.ok, bootFailed: !e.boot.ok,
@@ -2554,14 +2540,13 @@ function replayReceipts(receipts, previousSlot = -1,
     error.fixedOrderSumScreens = fixedOrderSumScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
     Object.assign(error, fixedRequirements, anyRequirements);
     if (exclusions.length) error.fixedDuration25PctExclusions = exclusions;
-    error.fixedOrderSavingsLowerMs = {
-      archiveFirst: sumPairedDeltas(lowerDeltas.archiveFirst),
-      bootFirst: sumPairedDeltas(lowerDeltas.bootFirst)
-    };
-    error.fixedOrderSavingsUpperMs = {
-      archiveFirst: sumPairedDeltas(upperDeltas.archiveFirst),
-      bootFirst: sumPairedDeltas(upperDeltas.bootFirst)
-    };
+    // Savings are recorded delay minus fixed delay. Only cases whose
+    // order changes contribute. Their windows still reserve work from
+    // the full ledger, including cases outside each subset.
+    const recordedBoot = fixedOrderIntervals(fixedOrderFailures.filter(row => row.evidence.order[0] === "boot"))();
+    const recordedArchive = fixedOrderIntervals(fixedOrderFailures.filter(row => row.evidence.order[0] === "archive"))();
+    error.fixedOrderSavingsLowerMs = {archiveFirst: recordedBoot.lower, bootFirst: 0 - recordedArchive.upper};
+    error.fixedOrderSavingsUpperMs = {archiveFirst: recordedBoot.upper, bootFirst: 0 - recordedArchive.lower};
     error.byFirstCheck = byFirstCheck;
     error.missingTimingIds = missingTimingIds;
     error.missingFailureDelayTimingIds = missingFailureDelayTimingIds;
