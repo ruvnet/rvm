@@ -2563,6 +2563,17 @@ export function replayHistory(snapshots) {
   return replayHistoryWithReceipts(snapshots).score;
 }
 
+// The same diagnostic order can come from different policies. Copy only
+// the identity fields recorded by the operator, never extra receipt data.
+export function timingDelivery(evidence) {
+  const delivery = evidence?.delivery;
+  if (!delivery) return undefined;
+  const identity = {status: delivery.status};
+  if (Object.hasOwn(delivery, "digest")) identity.digest = delivery.digest;
+  if (Object.hasOwn(delivery, "candidate")) identity.candidate = delivery.candidate;
+  return identity;
+}
+
 // Keep one source per receipt while streaming raw checkpoints. Validation
 // still rejects conflicting copies before any timing requests are emitted.
 export function indexTimingSources(sources, checkpointSha256, checkpoint) {
@@ -2579,6 +2590,8 @@ export function indexTimingSources(sources, checkpointSha256, checkpoint) {
       // Echo the optional identifiers checked by attachTimings. Startup
       // identifies a successful guest attempt, never a full check duration.
       const {order, archive, boot} = row.evidence ?? {};
+      const delivery = timingDelivery(row.evidence);
+      if (delivery) source.delivery = delivery;
       if (typeof archive?.ok === "boolean") source.archiveOk = archive.ok;
       if (typeof boot?.ok === "boolean") source.bootOk = boot.ok;
       if (Array.isArray(order) && order.length === 2 &&
