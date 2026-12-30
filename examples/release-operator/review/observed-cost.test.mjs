@@ -3916,6 +3916,55 @@ test("fixed order comparison bounds match the extremes of a common 10 ms interva
   }
 });
 
+test("all recovery followups count even when the next failure switches or disappears", () => {
+  // Following boot recovery, one repeat saves 3 ms boot first, but a
+  // switch costs 30 ms. Selecting only repeats would hide a reversal.
+  const rows = ["boot", null, "boot", null, "archive", null, null].map((failure, i) => ({
+    ...receipt("archive", failure !== "archive", failure !== "boot"), id: "audit-" + (i + 1)
+  }));
+  rows[2].evidence.archive.elapsedMs = 3;
+  rows[4].evidence.boot.elapsedMs = 30;
+  const expected = [
+    {previousFailure: "archive", followupIds: ["audit-7"], pairedCases: 1,
+     outcomes: {bothPassed: 1, archiveFailedOnly: 0, bootFailedOnly: 0, bothFailed: 0},
+     v1BootFirstMinusArchiveFirstMs: 0, fixedDurationBootFirstMinusArchiveFirstMs: 0},
+    {previousFailure: "boot", followupIds: ["audit-3", "audit-5"], pairedCases: 2,
+     outcomes: {bothPassed: 0, archiveFailedOnly: 1, bootFailedOnly: 1, bothFailed: 0},
+     v1BootFirstMinusArchiveFirstMs: -19, fixedDurationBootFirstMinusArchiveFirstMs: 27}
+  ];
+  assert.deepEqual(run(...rows).recoveryFollowups, expected);
+  assert.deepEqual(orderHeadroomHistory([{schema: 1, receipts: rows}]).recoveryFollowups, expected);
+  // An incomplete pair cannot disappear from the denominator or turn
+  // nested guest startup into an observed check duration.
+  delete rows[4].evidence.boot.elapsedMs;
+  rows[4].evidence.boot.bootMs = 29;
+  assert.throws(() => run(...rows), error => {
+    assert.equal(error.observedDelayMs, undefined);
+    assert.deepEqual(error.recoveryFollowups, [expected[0],
+      {...expected[1], pairedCases: 1, fixedDurationBootFirstMinusArchiveFirstMs: null}]);
+    return true;
+  });
+});
+
+test("a recovery followup needs three consecutive slots under one plan", () => {
+  const rows = [receipt("boot", false, true),
+    {...receipt("boot", true, true), id: "audit-2"},
+    {...receipt("boot", false, false), id: "audit-3"}];
+  const [summary] = run(...rows).recoveryFollowups;
+  assert.equal(summary.previousFailure, "archive");
+  assert.equal(summary.outcomes.bothFailed, 1);
+  assert.equal(summary.v1BootFirstMinusArchiveFirstMs, -19);
+  assert.equal(summary.fixedDurationBootFirstMinusArchiveFirstMs, 32.5);
+  for (const change of [r => { r[2].id = "audit-4"; }, r => r[1].evidence.order.reverse(),
+    r => r[2].evidence.order.reverse(), r => { r[1].evidence.boot.ok = false; },
+    r => { r[0].evidence.boot.ok = false; }]) {
+    const copy = structuredClone(rows);
+    change(copy);
+    assert.equal(run(...copy).recoveryFollowups, undefined);
+  }
+  assert.equal(replayWindow([{schema: 1, receipts: rows}], 2, 3).recoveryFollowups, undefined);
+});
+
 test("one alternating failure sequence can explain a preference that survives every single omission", () => {
   for (const failed of ["boot", "archive"]) {
     const other = failed === "boot" ? "archive" : "boot";
