@@ -2760,6 +2760,61 @@ class ReversalTests(unittest.TestCase):
         boot.update(ok=True, bootMs=5)
         self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 1)
 
+    def test_timing_delivery_must_match_even_on_partial_or_redundant_replies(self):
+        import hashlib
+        import json
+        from reversal_lag import BASELINE_SHA256, replay_timing_files
+
+        row = probe_row(1)
+        field_order(row, "archive", "baseline")
+        delivery = {"status": "baseline", "digest": BASELINE_SHA256}
+        row["evidence"]["delivery"] = delivery
+        for check in ("archive", "boot"):
+            del row["evidence"][check]["elapsedMs"]
+        raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+
+        def timing(**fields):
+            return json.dumps(dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
+                                   rows=[dict(id=row["id"], **fields)])).encode()
+
+        pair = timing(archiveElapsedMs=7, bootElapsedMs=11)
+        archive = timing(archiveElapsedMs=7, delivery=delivery)
+        for wrong in ({"status": "canary", "digest": "a"*64, "candidate": 2},
+                      dict(delivery, digest="b"*64), dict(delivery, status="rollback"),
+                      dict(delivery, candidate=0), {"status": "baseline"}, None):
+            bad = timing(bootElapsedMs=11, delivery=wrong)
+            for files in ([archive, bad], [pair, bad], [bad, archive]):
+                with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "Source mismatch in timing row 0"):
+                    replay_timing_files(raw, files)
+        request = replay_timing_files(raw, [archive], request_pairs=True)["timing_request"]
+        reply, = request["rows"]
+        self.assertEqual(reply["delivery"], delivery)
+        reply["bootElapsedMs"] = 11
+        joined = replay_timing_files(raw, [archive, json.dumps(request).encode()])
+        self.assertEqual(joined["paired_costs"], replay_timing_files(raw, [pair])["paired_costs"])
+        self.assertEqual(joined["paired_costs"]["recorded"], {"elapsed_ms": 18, "v1_ms": 29})
+
+    def test_timing_delivery_rejects_boolean_candidate_aliases(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        for candidate in (0, 1):
+            row = probe_row(1)
+            # Cold history selects boot at width 2 and archive at width 4.
+            field_order(row, "archive" if candidate else "boot", "canary", candidate)
+            del row["evidence"]["archive"]["elapsedMs"]
+            raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+            request = replay_timing_files(raw, [], request_pairs=True)["timing_request"]
+            reply, = request["rows"]
+            self.assertEqual(reply.get("delivery"), row["evidence"]["delivery"])
+            reply["archiveElapsedMs"] = 7
+            self.assertEqual(replay_timing_files(raw, [json.dumps(request).encode()])["paired_costs"]["cases"], 1)
+            for wrong in (bool(candidate), 1 - candidate):
+                reply["delivery"]["candidate"] = wrong
+                with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "Source mismatch in timing row 0"):
+                    replay_timing_files(raw, [json.dumps(request).encode()])
+
     def test_returned_timings_match_the_recorded_attempt_before_scoring(self):
         import hashlib
         import json
