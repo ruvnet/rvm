@@ -6420,3 +6420,99 @@ test("a missing duration cap cancels a source decimal before rounding", () => {
     return true;
   });
 });
+
+test("an attainable cap tie cannot become a strict winner on incomplete pairs", () => {
+  for (const missing of ["archive", "boot"]) {
+    const other = missing === "archive" ? "boot" : "archive";
+    const rows = [86399999.9, 0.1, null].map((ms, i) => {
+      const failed = ms === null ? other : missing;
+      const row = {...receipt("archive", failed !== "archive", failed !== "boot"), id: "audit-" + (i + 1)};
+      if (ms === null) delete row.evidence[missing].elapsedMs;
+      else row.evidence[other].elapsedMs = ms;
+      return row;
+    });
+    const source = () => parseReplaySource(JSON.stringify({schema: 1, receipts: rows}));
+    const check = error => {
+      assert.equal(error.fixedOrderCrossover.tiePossible, true);
+      assert.equal(error.fixedOrderCrossover.tieMs, 86400000);
+      assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, missing === "archive" ?
+        {lower: 0, upper: 86400000} : {lower: -86400000, upper: 0});
+      assert.equal(error.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, null);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    };
+    assert.throws(() => replay(source()), check);
+    assert.throws(() => replayHistory([source(), source()]), check);
+    assert.throws(() => replayWindow([source()], 1, 3), check);
+    rows[2].evidence[missing].elapsedMs = 86400000;
+    assert.deepEqual(replay(source()).fixedDurationBootFirstMinusArchiveFirstMs, {lower: 0, upper: 0});
+  }
+});
+
+test("a shared deadline preserves the decimal room for a reversal even after omission", () => {
+  const rows = [1, 2, 3].map(i => ({...receipt("archive", true, true), id: "audit-" + i}));
+  const [anchor, pass, joint] = rows;
+  const start = 3 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  joint.verifiedAt = new Date(start + 20).toISOString();
+  pass.evidence.archive.elapsedMs = 0.4;
+  pass.evidence.boot.elapsedMs = 0.6;
+  joint.evidence.archive = {ok: false};
+  joint.evidence.boot = {ok: false, elapsedMs: 10};
+  const raw = JSON.stringify({schema: 1, generation: 3, lastSlot: 3, receipts: rows});
+  const snapshot = parseReplaySource(raw.replace('"elapsedMs":10}', '"elapsedMs":9.9999999999999999}'));
+  // 21 ms minus the passing pair leaves less than 20 ms for both failures.
+  // The known boot can tie the archive with 0.0000000000000002 ms left.
+  for (const score of [() => replay(snapshot), () => replayWindow([snapshot], 2, 3)]) {
+    assert.throws(score, error => {
+      assert.equal(error.fixedOrderCrossover.tiePossible, true);
+      assert.equal(error.fixedDurationBootFirstMinusArchiveFirstMs.lower, -2e-16);
+      assert.equal(error.fixedDurationOrderLeaveOneOut.minimumLowerMs, -2e-16);
+      return true;
+    });
+  }
+});
+
+test("a zero timing floor at the next slot opening cannot duplicate a deadline", () => {
+  const anchor = receipt("boot", true, true);
+  const first = {...receipt("archive", true, false), id: "audit-2"};
+  const last = {...receipt("boot", false, false), id: "audit-3"};
+  const start = 3 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  last.verifiedAt = new Date(start + 13).toISOString();
+  delete first.evidence.archive.elapsedMs;
+  delete first.evidence.boot.elapsedMs;
+  delete last.evidence.archive.elapsedMs;
+  last.evidence.boot.elapsedMs = 9.7;
+  const snapshot = parseReplaySource(JSON.stringify({
+    schema: 1, generation: 3, lastSlot: 3, receipts: [anchor, first, last]
+  }));
+  // Both archives draw on the same 14 - 9.7 = 4.3 ms, including when
+  // the zero floor leaves the earliest start of the last audit unchanged.
+  assert.throws(() => replay(snapshot), error => {
+    assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, {lower: 5.4, upper: 9.7});
+    assert.deepEqual(error.fixedDurationOrderLeaveOneOut.lostStrictPreferenceByOmitting, [last.id]);
+    return true;
+  });
+});
+
+test("tied timestamp limits share one fractional millisecond in both directions", () => {
+  const start = 3 * 21600000;
+  for (const extra of [0, 0.5]) {
+    const rows = [0, 10 + extra, 10].map((ms, i) => {
+      const row = {...receipt("archive", true, i === 0), id: "audit-" + (i + 1),
+        verifiedAt: new Date(start + i * 10).toISOString()};
+      if (i) delete row.evidence.archive.elapsedMs;
+      row.evidence.boot.elapsedMs = ms;
+      return row;
+    });
+    const snapshot = {schema: 1, generation: 3, lastSlot: 3, receipts: rows};
+    // The final boot occupies all 10 ms between timestamp floors. The
+    // unknown archives together fit in the remaining fraction of 21 ms.
+    assert.throws(() => replay(snapshot), error => {
+      assert.deepEqual(error.fixedDurationBootFirstMinusArchiveFirstMs, {lower: extra - 1, upper: 0});
+      assert.equal(error.fixedDurationOrderLeaveOneOut.minimumLowerMs, extra - 1);
+      return true;
+    });
+  }
+});
