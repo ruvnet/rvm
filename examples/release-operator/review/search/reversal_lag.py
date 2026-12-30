@@ -432,7 +432,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     All newly scored receipts must have complete pairs and a recorded order.
     In failure_pairs mode, passing outcomes supply context only.
     Timing requests include archiveOk and bootOk and preserve verifiedAt,
-    order and bootMs when present.
+    order, bootMs and the recorded delivery identity when present.
     Match them against the measurement's audit attempt before filling
     in elapsed times. Guest startup is never a full boot duration.
     request_failures lists missing measurements on scored failures only.
@@ -578,7 +578,7 @@ def timing_bindings(receipt):
     """Use the same optional attempt identifiers on requests and replies."""
     evidence = receipt["evidence"]
     return (("verifiedAt", receipt, "verifiedAt"), ("order", evidence, "order"),
-            ("bootMs", evidence["boot"], "bootMs"),
+            ("delivery", evidence, "delivery"), ("bootMs", evidence["boot"], "bootMs"),
             ("archiveOk", evidence["archive"], "ok"), ("bootOk", evidence["boot"], "ok"))
 
 
@@ -627,11 +627,13 @@ def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0):
 
         # Legacy rows omit these bindings. If supplied, match the recorded
         # attempt before attaching even a partial or redundant measurement.
-        # JSON true compares equal to 1 in Python but is not a startup time.
+        # Python also equates true with 1 inside dictionaries. Compare
+        # delivery recursively so candidate IDs cannot be booleans.
         for field, recorded, key in timing_bindings(receipt):
             if field not in row:
                 continue
             if (key not in recorded or row[field] != recorded[key]
+                    or (field == "delivery" and not same_receipt(row[field], recorded[key]))
                     or (key == "ok" and type(row[field]) is not bool)
                     or (field == "bootMs" and type(row[field]) not in (int, Decimal))):
                 raise ValueError(f"Source mismatch in timing row {row_number}")
