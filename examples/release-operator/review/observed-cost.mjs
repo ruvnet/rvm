@@ -1284,6 +1284,43 @@ function fixedOrderLeaveOneOut(rows, count, full, interval) {
   return {remainingCases: count - 1, minimumLowerMs, maximumUpperMs, lostStrictPreferenceByOmitting: lost};
 }
 
+// Stress test repeated failures of one check separated by exactly one
+// observed double pass. This pattern alone does not establish a common cause.
+// Keep every receipt in the original clock and omit only score contributions.
+function alternatingFailureOmissions(receipts, failures, full) {
+  const results = [];
+  function samePlan(a, b) {
+    return a.order[0] === b.order[0] && a.delivery?.status === b.delivery?.status &&
+      a.delivery?.digest === b.delivery?.digest && a.delivery?.candidate === b.delivery?.candidate;
+  }
+  for (let start = 0; start + 2 < receipts.length; start++) {
+    const {id, evidence: first} = receipts[start];
+    if (first.archive.ok === first.boot.ok) continue;
+    const diagnostic = first.archive.ok ? "boot" : "archive";
+    const omitted = new Set([id]);
+    let end = start;
+    while (end + 2 < receipts.length) {
+      const pass = receipts[end + 1].evidence;
+      const {id: nextId, evidence: next} = receipts[end + 2];
+      if (Number(nextId.slice(6)) - Number(receipts[end].id.slice(6)) !== 2 ||
+          !pass.archive.ok || !pass.boot.ok || !samePlan(first, pass) || !samePlan(first, next) ||
+          next.archive.ok !== first.archive.ok || next.boot.ok !== first.boot.ok) break;
+      omitted.add(nextId);
+      end += 2;
+    }
+    if (omitted.size < 2) continue;
+    const remaining = failures.filter(row => !omitted.has(row.id));
+    const {lower, upper, sign} = fixedOrderIntervals(remaining)();
+    results.push({
+      diagnostic, omittedIds: [...omitted], remainingCases: receipts.length - omitted.size,
+      bootFirstMinusArchiveFirstMs: {lower, upper},
+      lostStrictPreference: full.sign ? sign !== full.sign : null
+    });
+    start = end; // Count each maximal sequence once.
+  }
+  return results;
+}
+
 // Unknown durations can close a shortfall against v1 by at most the
 // remaining time in their common ledger interval. Keep this constraint
 // separate from individual errors used for ranking and attribution.
@@ -2036,6 +2073,8 @@ function replayReceipts(receipts, previousSlot = -1,
   const fixedDurationOrderLeaveOneOut = fixedOrderLeaveOneOut(
     fixedOrderFailures, receipts.length, full, interval
   );
+  const omissions = alternatingFailureOmissions(receipts, fixedOrderFailures, full);
+  const sensitivity = omissions.length ? {fixedDurationAlternatingFailureOmissions: omissions} : {};
   const {missing: missingRegressionTimingIds, penalty: fixedDurationSwapPenalty} = swapPenalties(receipts, ledgerLimits);
   // Compare source durations before rounding gains. For incomplete pairs
   // these are one-sided exclusions. With complete pairs they identify
@@ -2117,6 +2156,7 @@ function replayReceipts(receipts, previousSlot = -1,
     };
     error.fixedDurationBootFirstMinusArchiveFirstMs = fixedDurationBootFirstMinusArchiveFirstMs;
     error.fixedDurationOrderLeaveOneOut = fixedDurationOrderLeaveOneOut;
+    Object.assign(error, sensitivity);
     error.fixedOrderCrossover = fixedOrderCrossover(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderScreens = fixedOrderScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
     error.fixedOrderSumScreens = fixedOrderSumScreens(fixedOrderFailures, missingOrderDifferenceTimingIds);
@@ -2197,6 +2237,7 @@ function replayReceipts(receipts, previousSlot = -1,
     v1ReportingDelayAbsoluteErrorP95Ms: absoluteErrorP95LowerMs,
     failureReportingDelayP95, v1FailureDelayAbsoluteErrorP95, elapsedAfterFirstFailure,
     fixedDurationBootFirstMinusArchiveFirstMs, fixedDurationOrderLeaveOneOut, fixedDurationSwapPenalty,
+    ...sensitivity,
     // A zero recorded delay has no defined percentage reduction.
     fixedDuration25PctExclusions: observedDelayMs > 0 ? exclusions : null,
     observedDelayMs, v1ModeledDelayMs, totalDiagnosticElapsed,
@@ -2698,6 +2739,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
         fixedDurationBootFirstMinusArchiveFirstMs: error.fixedDurationBootFirstMinusArchiveFirstMs,
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
+        fixedDurationAlternatingFailureOmissions: error.fixedDurationAlternatingFailureOmissions,
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
         fixedOrderSumScreens: error.fixedOrderSumScreens,
