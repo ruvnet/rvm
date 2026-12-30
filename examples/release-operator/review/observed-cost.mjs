@@ -1392,24 +1392,46 @@ function disjointFollowupBounds(rows, complete, span) {
       {lower: best.min.value.milliseconds(), upper: best.max.value.milliseconds()} : null};
 }
 
+// Count every exclusive failure before selecting comparable outcomes.
+// A window boundary says nothing about events beyond the scored sample.
+function immediateFailureFollowups(receipts) {
+  const groups = {archive: [], boot: []};
+  const coverage = [];
+  for (const previousFailure of ["archive", "boot"]) {
+    const gapIds = [], planChangeIds = [], windowEndIds = [];
+    const rows = groups[previousFailure];
+    let exclusiveFailures = 0;
+    for (const [i, {id, evidence: first}] of receipts.entries()) {
+      if (first[previousFailure].ok || first.archive.ok === first.boot.ok) continue;
+      exclusiveFailures++;
+      const next = receipts[i + 1];
+      if (!next) windowEndIds.push(id);
+      else if (Number(next.id.slice(6)) - Number(id.slice(6)) !== 1) gapIds.push(id);
+      else if (!samePlan(first, next.evidence)) planChangeIds.push(id);
+      else rows.push(next);
+    }
+    if (exclusiveFailures > rows.length) {
+      coverage.push({previousFailure, exclusiveFailures, comparable: rows.length,
+        gapIds, planChangeIds, windowEndIds});
+    }
+  }
+  return {coverage, outcomes: summarizeFollowups(groups, 1)};
+}
+
+function recoveryFollowups(receipts) {
+  const groups = {archive: [], boot: []};
+  for (let i = 0; i + 2 < receipts.length; i++) {
+    if (!isRecoveryWindow(receipts, i)) continue;
+    const failed = receipts[i].evidence.archive.ok ? "boot" : "archive";
+    groups[failed].push(receipts[i + 2]);
+  }
+  return summarizeFollowups(groups, 2);
+}
+
 // Descriptive only. Windows may overlap. Positive total differences favor
 // archive first, assuming the same durations in both orders. Never select a
 // measured subset when only part of a followup group has both durations.
-function failureFollowups(receipts, span) {
-  const groups = {archive: [], boot: []};
-  for (let i = 0; i + span < receipts.length; i++) {
-    const {id, evidence: first} = receipts[i];
-    const next = receipts[i + span];
-    if (span === 2) {
-      if (!isRecoveryWindow(receipts, i)) continue;
-    } else {
-      // Include every next outcome, including switches and joint failures.
-      // Never bridge a missing slot or a change of plan.
-      if (first.archive.ok === first.boot.ok || !samePlan(first, next.evidence) ||
-          Number(next.id.slice(6)) - Number(id.slice(6)) !== 1) continue;
-    }
-    groups[first.archive.ok ? "boot" : "archive"].push(next);
-  }
+function summarizeFollowups(groups, span) {
   const results = [];
   for (const [previousFailure, rows] of Object.entries(groups)) {
     if (!rows.length) continue;
@@ -2252,9 +2274,10 @@ function replayReceipts(receipts, previousSlot = -1,
   const sensitivity = omissions.length ? {fixedDurationAlternatingFailureOmissions: omissions} : {};
   const clusters = failureOmissions(receipts, fixedOrderFailures, full, ledgerLimits, true);
   if (clusters.length) sensitivity.fixedDurationFailureClusterOmissions = clusters;
-  const immediate = failureFollowups(receipts, 1);
-  if (immediate.length) sensitivity.immediateFollowups = immediate;
-  const followups = failureFollowups(receipts, 2);
+  const immediate = immediateFailureFollowups(receipts);
+  if (immediate.coverage.length) sensitivity.immediateFollowupCoverage = immediate.coverage;
+  if (immediate.outcomes.length) sensitivity.immediateFollowups = immediate.outcomes;
+  const followups = recoveryFollowups(receipts);
   if (followups.length) sensitivity.recoveryFollowups = followups;
   const {missing: missingRegressionTimingIds, penalty: fixedDurationSwapPenalty} = swapPenalties(receipts, ledgerLimits);
   // Compare source durations before rounding gains. For incomplete pairs
@@ -2922,6 +2945,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedDurationAlternatingFailureOmissions: error.fixedDurationAlternatingFailureOmissions,
         fixedDurationFailureClusterOmissions: error.fixedDurationFailureClusterOmissions,
+        immediateFollowupCoverage: error.immediateFollowupCoverage,
         immediateFollowups: error.immediateFollowups,
         recoveryFollowups: error.recoveryFollowups,
         fixedOrderCrossover: error.fixedOrderCrossover,
