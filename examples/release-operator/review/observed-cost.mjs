@@ -1374,24 +1374,36 @@ function recoveryFollowups(receipts) {
   return results;
 }
 
-// Stress test repeated failures of one check separated by exactly one
-// observed double pass. This pattern alone does not establish a common cause.
-// Keep every receipt in the original clock and omit only score contributions.
-function alternatingFailureOmissions(receipts, failures, full) {
+// The original stress test requires one double pass between repeats.
+// The cluster test also allows adjacent failures and reports only groups
+// containing at least one adjacent pair, to avoid duplicating the original.
+// Neither pattern establishes a shared cause. Keep all work in the clock.
+function failureOmissions(receipts, failures, full, allowAdjacent) {
   const results = [];
-  for (let start = 0; start + 2 < receipts.length; start++) {
+  for (let start = 0; start + 1 < receipts.length; start++) {
     const {id, evidence: first} = receipts[start];
     if (first.archive.ok === first.boot.ok) continue;
     const diagnostic = first.archive.ok ? "boot" : "archive";
     const omitted = new Set([id]);
     let end = start;
-    while (end + 2 < receipts.length && isRecoveryWindow(receipts, end)) {
-      const {id: nextId, evidence: next} = receipts[end + 2];
+    let hasAdjacent = false;
+    while (end + 1 < receipts.length) {
+      const current = receipts[end];
+      const following = receipts[end + 1];
+      const adjacent = allowAdjacent && !following.evidence[diagnostic].ok &&
+        Number(following.id.slice(6)) - Number(current.id.slice(6)) === 1 &&
+        samePlan(current.evidence, following.evidence);
+      if (!adjacent && (end + 2 >= receipts.length || !isRecoveryWindow(receipts, end))) break;
+      const index = end + (adjacent ? 1 : 2);
+      const {id: nextId, evidence: next} = receipts[index];
       if (next.archive.ok !== first.archive.ok || next.boot.ok !== first.boot.ok) break;
       omitted.add(nextId);
-      end += 2;
+      hasAdjacent ||= adjacent;
+      end = index;
     }
-    if (omitted.size < 2) continue;
+    start = end; // Count each maximal sequence once.
+    // Removing the entire sample leaves no comparison.
+    if (omitted.size < 2 || omitted.size === receipts.length || (allowAdjacent && !hasAdjacent)) continue;
     const remaining = failures.filter(row => !omitted.has(row.id));
     const {lower, upper, sign} = fixedOrderIntervals(remaining)();
     results.push({
@@ -1399,7 +1411,6 @@ function alternatingFailureOmissions(receipts, failures, full) {
       bootFirstMinusArchiveFirstMs: {lower, upper},
       lostStrictPreference: full.sign ? sign !== full.sign : null
     });
-    start = end; // Count each maximal sequence once.
   }
   return results;
 }
@@ -2156,8 +2167,10 @@ function replayReceipts(receipts, previousSlot = -1,
   const fixedDurationOrderLeaveOneOut = fixedOrderLeaveOneOut(
     fixedOrderFailures, receipts.length, full, interval
   );
-  const omissions = alternatingFailureOmissions(receipts, fixedOrderFailures, full);
+  const omissions = failureOmissions(receipts, fixedOrderFailures, full, false);
   const sensitivity = omissions.length ? {fixedDurationAlternatingFailureOmissions: omissions} : {};
+  const clusters = failureOmissions(receipts, fixedOrderFailures, full, true);
+  if (clusters.length) sensitivity.fixedDurationFailureClusterOmissions = clusters;
   const followups = recoveryFollowups(receipts);
   if (followups.length) sensitivity.recoveryFollowups = followups;
   const {missing: missingRegressionTimingIds, penalty: fixedDurationSwapPenalty} = swapPenalties(receipts, ledgerLimits);
@@ -2825,6 +2838,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDurationBootFirstMinusArchiveFirstMs: error.fixedDurationBootFirstMinusArchiveFirstMs,
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedDurationAlternatingFailureOmissions: error.fixedDurationAlternatingFailureOmissions,
+        fixedDurationFailureClusterOmissions: error.fixedDurationFailureClusterOmissions,
         recoveryFollowups: error.recoveryFollowups,
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
