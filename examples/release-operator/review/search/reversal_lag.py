@@ -433,6 +433,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     In failure_pairs mode, passing outcomes supply context only.
     Timing requests include archiveOk and bootOk and preserve verifiedAt,
     order, bootMs and the recorded delivery identity when present.
+    Preserve archiveSha256 and debianVersion for successful probes only.
     Match them against the measurement's audit attempt before filling
     in elapsed times. Guest startup is never a full boot duration.
     request_failures lists missing measurements on scored failures only.
@@ -577,7 +578,13 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
 def timing_bindings(receipt):
     """Use the same optional attempt identifiers on requests and replies."""
     evidence = receipt["evidence"]
+    # A partial timing reply still describes one entire audit. A failed
+    # probe or a legacy outcome without artifact evidence cannot back a
+    # supplied identity, even when the duration is for the other probe.
+    archive, boot = evidence["archive"], evidence["boot"]
     return (("verifiedAt", receipt, "verifiedAt"), ("order", evidence, "order"),
+            ("archiveSha256", archive if archive.get("ok") is True else {}, "sha256"),
+            ("debianVersion", boot if boot.get("ok") is True else {}, "debianVersion"),
             ("delivery", evidence, "delivery"), ("bootMs", evidence["boot"], "bootMs"),
             ("archiveOk", evidence["archive"], "ok"), ("bootOk", evidence["boot"], "ok"))
 
