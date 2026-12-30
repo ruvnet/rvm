@@ -440,6 +440,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDuration25PctExclusions: error.fixedDuration25PctExclusions,
         fixedOrder25PctRequirements: error.fixedOrder25PctRequirements,
         fixedOrder25PctOmissions: error.fixedOrder25PctOmissions,
+        fixedOrder25PctOmissionBounds: error.fixedOrder25PctOmissionBounds,
         fixedOrder25PctSumRequirements: error.fixedOrder25PctSumRequirements,
         anyOrder25PctRequirement: error.anyOrder25PctRequirement,
         anyOrder25PctSumRequirement: error.anyOrder25PctSumRequirement,
