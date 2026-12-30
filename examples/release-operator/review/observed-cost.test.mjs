@@ -3959,7 +3959,9 @@ test("all recovery followups count even when the next failure switches or disapp
       {...expected[1], pairedCases: 1, fixedDurationBootFirstMinusArchiveFirstMs: null,
         bootFirstMinusArchiveFirstBounds: {lowerMs: 25.5, upperMs: 86399997,
           missingTimingIds: {archive: [], boot: ["audit-5"]}},
-        disjoint: {...expected[1].disjoint, fixedDurationBootFirstMinusArchiveFirstMs: null}}]);
+        disjoint: {...expected[1].disjoint, fixedDurationBootFirstMinusArchiveFirstMs: null,
+          bootFirstMinusArchiveFirstBounds: {lowerMs: -3, upperMs: 86400000,
+            missingTimingIds: {archive: [], boot: ["audit-5"]}}}}]);
     return true;
   });
 });
@@ -6243,7 +6245,9 @@ test("the next slot after a failure can reverse the v1 preference without an int
       {...expected[1], pairedCases: 1, fixedDurationBootFirstMinusArchiveFirstMs: null,
         bootFirstMinusArchiveFirstBounds: {lowerMs: 7.5, upperMs: 86399998,
           missingTimingIds: {archive: [], boot: ["audit-3"]}},
-        disjoint: {...expected[1].disjoint, fixedDurationBootFirstMinusArchiveFirstMs: null}}]);
+        disjoint: {...expected[1].disjoint, fixedDurationBootFirstMinusArchiveFirstMs: null,
+          bootFirstMinusArchiveFirstBounds: {lowerMs: -2, upperMs: 86400000,
+            missingTimingIds: {archive: [], boot: ["audit-3"]}}}}]);
     return true;
   });
 });
@@ -6359,6 +6363,60 @@ test("both durations affect the difference on a joint failure", () => {
       lowerMs: -86400000, upperMs: 86400000,
       missingTimingIds: {archive: [joint.id], boot: [joint.id]}
     });
+    return true;
+  });
+});
+
+test("a missing middle duration cannot influence the only largest set of separate windows", () => {
+  const rows = ["boot", "boot", "boot", "archive"].map((failure, i) => ({
+    ...receipt("archive", failure !== "archive", failure !== "boot"), id: "audit-" + (i + 1)
+  }));
+  rows[1].evidence.archive.elapsedMs = 2;
+  rows[3].evidence.boot.elapsedMs = 11;
+  delete rows[2].evidence.archive.elapsedMs;
+  assert.throws(() => run(...rows), error => {
+    const [group] = error.immediateFollowups;
+    assert.deepEqual(group.bootFirstMinusArchiveFirstBounds.missingTimingIds.archive, ["audit-3"]);
+    assert.equal(group.disjoint.maxWindows, 2);
+    assert.equal(group.disjoint.fixedDurationBootFirstMinusArchiveFirstMs, null);
+    assert.deepEqual(group.disjoint.bootFirstMinusArchiveFirstBounds,
+      {lowerMs: 9, upperMs: 9, missingTimingIds: {archive: [], boot: []}});
+    return true;
+  });
+});
+
+test("separate windows cannot spend the same ledger slack twice", () => {
+  const rows = Array.from({length: 4}, (_, i) => ({
+    ...receipt("archive", true, false), id: "audit-" + (i + 1)
+  }));
+  const start = 4 * 21600000;
+  rows[0].verifiedAt = new Date(start).toISOString();
+  rows[3].verifiedAt = new Date(start + 18).toISOString();
+  for (const row of rows.slice(1)) {
+    delete row.evidence.archive.elapsedMs;
+    row.evidence.boot.elapsedMs = 3;
+  }
+  assert.throws(() => replay({schema: 1, generation: 4, lastSlot: 4, receipts: rows}), error => {
+    const [group] = error.immediateFollowups;
+    // The middle window is excluded, but its 3 ms of work still counts.
+    assert.deepEqual(group.disjoint.bootFirstMinusArchiveFirstBounds, {
+      lowerMs: -10, upperMs: 0, missingTimingIds: {archive: ["audit-2", "audit-4"], boot: []}
+    });
+    return true;
+  });
+});
+
+test("a missing duration cap cancels a source decimal before rounding", () => {
+  const rows = ["boot", "boot", "boot", "archive"].map((failure, i) => ({
+    ...receipt("archive", failure !== "archive", failure !== "boot"), id: "audit-" + (i + 1)
+  }));
+  rows[1].evidence.archive.elapsedMs = 12345;
+  delete rows[3].evidence.boot.elapsedMs;
+  const source = parseReplaySource(JSON.stringify({schema: 1, receipts: rows})
+    .replace("12345", "86399999.999999999"));
+  assert.throws(() => replay(source), error => {
+    const [group] = error.immediateFollowups;
+    assert.equal(group.disjoint.bootFirstMinusArchiveFirstBounds.upperMs, 1e-9);
     return true;
   });
 });
