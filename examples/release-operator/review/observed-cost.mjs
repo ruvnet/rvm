@@ -2014,6 +2014,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const incompleteReportingUpper = elapsedUpperBound();
   const incompleteLowerSavings = [];
   const incompleteUpperSavings = [];
+  const savingProbeTime = elapsedUpperBound();
   const timedSavings = [];
   const bounds = sharedTimeBounds();
   const fixedOrderFailures = [];
@@ -2400,6 +2401,9 @@ function replayReceipts(receipts, previousSlot = -1,
             [Math.min(firstLower, secondUpper), -secondLower], [], -1);
         } else incompleteLowerSavings.push(lower);
         timingPriorityIds.push(receipt.id);
+        // Even with a different order per case, savings cannot exceed
+        // the time spent on the first checks that could be skipped.
+        savingProbeTime.add(row, [first], [upperSaving]);
         bounds.add(limit?.budget, incompleteUpperSavings, [upperSaving], [Math.max(0, firstLower - secondLower)]);
       }
       continue;
@@ -2605,9 +2609,14 @@ function replayReceipts(receipts, previousSlot = -1,
     error.fixedDurationSwapPenalty = fixedDurationSwapPenalty;
     error.retainedReportingDelayLowerMs = sumPairedDeltas([...reportingDurations, ...incompleteReportingLowerTerms]);
     error.retainedReportingDelayUpperMs = incompleteReportingUpper.sum(reportingDurations);
-    error.incompleteFixedDurationSavingsUpperMs = sumPairedDeltas(incompleteUpperSavings);
+    // The first probe bound accounts for overlapping deadlines. The
+    // separate savings bound also deducts the cost of a second failure.
+    const savingsCeiling = measured => Math.min(
+      savingProbeTime.sum(measured), sumPairedDeltas([...measured, ...incompleteUpperSavings])
+    );
+    error.incompleteFixedDurationSavingsUpperMs = savingsCeiling([]);
     error.retainedFixedDurationSavingsLowerMs = sumPairedDeltas([...timedSavings, ...incompleteLowerSavings]);
-    error.retainedFixedDurationSavingsUpperMs = sumPairedDeltas([...timedSavings, ...incompleteUpperSavings]);
+    error.retainedFixedDurationSavingsUpperMs = savingsCeiling(timedSavings);
     // Recorded delay equals oracle savings plus the unavoidable reporting delay.
     // Bounding the latter separately avoids counting a longer saved check against its own gain.
     const savingsLower = error.retainedFixedDurationSavingsLowerMs;
