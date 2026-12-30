@@ -6741,3 +6741,61 @@ test("hindsight savings share overlapping time even when the recorded order chan
     }
   }
 });
+
+test("staggered joint failures share the time available to avoid swap penalties", () => {
+  for (const first of ["archive", "boot"]) {
+    const other = first === "archive" ? "boot" : "archive";
+    for (const last of [first, other]) {
+      const receipts = [first, first, last].map((check, i) => {
+        const row = receipt(check, i === 0, i === 0);
+        row.id = "audit-" + (i + 1);
+        row.verifiedAt = new Date(3 * 21600000 + i * 4).toISOString();
+        if (i) {
+          delete row.evidence[check].elapsedMs;
+          row.evidence[row.evidence.order[1]].elapsedMs = 3.6;
+        }
+        return row;
+      });
+      const snapshot = (token = "3.6") => parseReplaySource(JSON.stringify({
+        schema: 1, generation: 3, lastSlot: 3, receipts
+      }).replaceAll('"elapsedMs":3.6', '"elapsedMs":' + token));
+      const check = lowerMs => error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.observedDelayMs, undefined);
+        assert.equal(error.fixedDurationSwapPenalty.extraMs, null);
+        assert.equal(error.fixedDurationSwapPenalty.lowerMs, lowerMs);
+        return true;
+      };
+      // Each missing first check has 1.4 ms alone, but together they
+      // have less than 9 - 7.2 = 1.8 ms to offset the second checks.
+      assert.throws(() => replay(snapshot()), check(5.4));
+      assert.throws(() => replayHistory([snapshot(), snapshot()]), check(5.4));
+      assert.throws(() => replayWindow([snapshot()], 2, 3), check(5.4));
+      assert.throws(() => replayWindow([snapshot()], 2, 2), check(2.2));
+      assert.throws(() => replay(snapshot("3.6000000000000002")), check(5.4000000000000008));
+      receipts[1].evidence[first].elapsedMs = 0.9;
+      receipts[2].evidence[last].elapsedMs = 0.89;
+      assert.equal(replayWindow([snapshot()], 2, 3).fixedDurationSwapPenalty.extraMs, 5.41);
+      receipts[2].evidence[last].elapsedMs = 0.9;
+      assert.throws(() => replay(snapshot()), /Sequential audit work/);
+    }
+  }
+});
+
+test("review and probe totals can conceal decimal precision in the penalty", () => {
+  const row = receipt("archive", false, false);
+  row.verifiedAt = new Date(21600000 + 4).toISOString();
+  delete row.evidence.archive.elapsedMs;
+  row.evidence.boot.elapsedMs = 3.25;
+  row.evidence.review = fixtureReview(row, "release.boot", true, 0, "deterministic",
+    {archive: 0.25, boot: 0.5});
+  // Exactly 4 ms reserved. The missing first check must take less than
+  // 1 ms, even though the ledger's minimum work has no fractional part.
+  for (const meta of [{}, {generation: 1, lastSlot: 1}]) {
+    assert.throws(() => replay({schema: 1, receipts: [row], ...meta}), error => {
+      assert.equal(error.fixedDurationSwapPenalty.lowerMs, 2.25);
+      assert.equal(error.fixedDurationSwapPenalty.extraMs, null);
+      return true;
+    });
+  }
+});
