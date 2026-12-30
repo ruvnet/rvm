@@ -3957,6 +3957,8 @@ test("all recovery followups count even when the next failure switches or disapp
     assert.equal(error.observedDelayMs, undefined);
     assert.deepEqual(error.recoveryFollowups, [expected[0],
       {...expected[1], pairedCases: 1, fixedDurationBootFirstMinusArchiveFirstMs: null,
+        bootFirstMinusArchiveFirstBounds: {lowerMs: 25.5, upperMs: 86399997,
+          missingTimingIds: {archive: [], boot: ["audit-5"]}},
         disjoint: {...expected[1].disjoint, fixedDurationBootFirstMinusArchiveFirstMs: null}}]);
     return true;
   });
@@ -6239,6 +6241,8 @@ test("the next slot after a failure can reverse the v1 preference without an int
     assert.equal(error.message, "Full paired check durations required");
     assert.deepEqual(error.immediateFollowups, [expected[0],
       {...expected[1], pairedCases: 1, fixedDurationBootFirstMinusArchiveFirstMs: null,
+        bootFirstMinusArchiveFirstBounds: {lowerMs: 7.5, upperMs: 86399998,
+          missingTimingIds: {archive: [], boot: ["audit-3"]}},
         disjoint: {...expected[1].disjoint, fixedDurationBootFirstMinusArchiveFirstMs: null}}]);
     return true;
   });
@@ -6301,4 +6305,60 @@ test("a later receipt outside the scoring window cannot complete the last failur
   const full = replayWindow(history, 1, 2);
   assert.equal(full.immediateFollowupCoverage, undefined);
   assert.deepEqual(full.immediateFollowups[0].followupIds, ["audit-2"]);
+});
+
+test("followup bounds reserve shared time once and only request durations that affect order", () => {
+  const rows = [1, 2, 3, 4].map(slot => ({
+    ...receipt("archive", true, slot === 4), id: "audit-" + slot
+  }));
+  const [anchor, a, b, pass] = rows;
+  const start = 4 * 21600000;
+  anchor.verifiedAt = new Date(start).toISOString();
+  for (const row of [a, b]) {
+    delete row.evidence.archive.elapsedMs;
+    row.evidence.boot.elapsedMs = 3;
+  }
+  pass.verifiedAt = new Date(start + 25).toISOString();
+  pass.evidence.archive.elapsedMs = 4;
+  pass.evidence.boot.elapsedMs = 6;
+  const score = () => replay({schema: 1, generation: 4, lastSlot: 4, receipts: rows});
+  function bounds() {
+    let result;
+    assert.throws(score, error => {
+      assert.equal(error.message, "Full paired check durations required");
+      const [group] = error.immediateFollowups;
+      assert.equal(group.fixedDurationBootFirstMinusArchiveFirstMs, null);
+      result = group.bootFirstMinusArchiveFirstBounds;
+      return true;
+    });
+    return result;
+  }
+  // Both archives together have less than 26 - 6 - 10 = 10 ms.
+  assert.deepEqual(bounds(), {lowerMs: -10, upperMs: 0,
+    missingTimingIds: {archive: [a.id, b.id], boot: []}});
+  a.evidence.archive.elapsedMs = 2;
+  b.evidence.archive.elapsedMs = 5;
+  delete pass.evidence.boot.elapsedMs;
+  // The untimed double pass adds the same delay in either order.
+  assert.deepEqual(bounds(), {lowerMs: -7, upperMs: -7,
+    missingTimingIds: {archive: [], boot: []}});
+  pass.evidence.boot.elapsedMs = 6;
+  const [complete] = score().immediateFollowups;
+  assert.equal(complete.fixedDurationBootFirstMinusArchiveFirstMs, -7);
+  assert.equal(complete.bootFirstMinusArchiveFirstBounds, undefined);
+});
+
+test("both durations affect the difference on a joint failure", () => {
+  const first = receipt("boot", false, true);
+  const joint = {...receipt("boot", false, false), id: "audit-2"};
+  delete joint.evidence.boot.elapsedMs;
+  delete joint.evidence.archive.elapsedMs;
+  assert.throws(() => run(first, joint), error => {
+    const [group] = error.immediateFollowups;
+    assert.deepEqual(group.bootFirstMinusArchiveFirstBounds, {
+      lowerMs: -86400000, upperMs: 86400000,
+      missingTimingIds: {archive: [joint.id], boot: [joint.id]}
+    });
+    return true;
+  });
 });
