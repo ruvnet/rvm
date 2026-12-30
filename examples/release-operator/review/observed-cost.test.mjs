@@ -4156,6 +4156,51 @@ test("one alternating failure sequence can explain a preference that survives ev
   }
 });
 
+test("omitting a cluster leaves no percentage when the recorded delay is exactly zero", () => {
+  for (const first of ["archive", "boot"]) {
+    const rows = [1, 2, 3].map(i => {
+      const row = {...receipt(first, true, true), id: "audit-" + i};
+      const failed = i < 3 ? row.evidence.order[1] : first;
+      row.evidence[failed].ok = false;
+      return row;
+    });
+    const e = rows[2].evidence;
+    const second = e.order[1];
+    // The retained first check failed immediately. The second duration
+    // never contributes to reporting delay, even when missing.
+    e[first].elapsedMs = 0;
+    const [group] = run(...rows).fixedDurationFailureClusterOmissions;
+    assert.equal(group.anyOrder25PctRuledOut, null);
+    assert.equal(run(rows[2]).fixedDuration25PctExclusions, null);
+    delete e[second].elapsedMs;
+    assert.throws(() => run(...rows), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      assert.equal(error.fixedDurationFailureClusterOmissions[0].anyOrder25PctRuledOut, null);
+      return true;
+    });
+  }
+});
+
+test("a zero floor after omission still distinguishes a possible saving from a forced tie", () => {
+  const rows = [1, 2, 3].map(i => ({...receipt("archive", true, false), id: "audit-" + i}));
+  rows[2].id = "audit-5";
+  const e = rows[2].evidence;
+  delete e.boot.elapsedMs;
+  function check(expected) {
+    assert.throws(() => run(...rows), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      assert.equal(error.fixedDurationFailureClusterOmissions[0].anyOrder25PctRuledOut, expected);
+      return true;
+    });
+  }
+  e.archive.elapsedMs = 0;
+  check(true); // A free passing first check cannot delay the second failure.
+  delete e.archive.elapsedMs;
+  check(false); // That check could have taken time.
+  e.boot.ok = true;
+  check(true); // Both orders take the sum on a double pass.
+});
+
 test("alternating omissions keep guest startup floors without manufacturing a field score", () => {
   const rows = [[false, true], [true, false], [true, true], [true, false]].map(([a, b], i) => {
     const row = {...receipt("archive", a, b), id: "audit-" + (i + 1)};
@@ -4169,9 +4214,9 @@ test("alternating omissions keep guest startup floors without manufacturing a fi
     assert.deepEqual(error.fixedDurationAlternatingFailureOmissions, [{
       diagnostic: "boot", omittedIds: ["audit-2", "audit-4"], remainingCases: 2,
       bootFirstMinusArchiveFirstMs: {lower: 2315.5, upper: 86400000},
-      // Both retained reporting delays have zero floors. The guest
-      // startup belongs to the second check after an archive failure.
-      anyOrder25PctRuledOut: false,
+      // Neither a double pass nor an already first failure can save
+      // time by swapping, regardless of the missing durations.
+      anyOrder25PctRuledOut: true,
       lostStrictPreference: null
     }]);
     return true;
