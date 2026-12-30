@@ -1406,8 +1406,16 @@ function failureOmissions(receipts, failures, full, allowAdjacent) {
     if (omitted.size < 2 || omitted.size === receipts.length || (allowAdjacent && !hasAdjacent)) continue;
     const remaining = failures.filter(row => !omitted.has(row.id));
     const {lower, upper, sign} = fixedOrderIntervals(remaining)();
+    // A fixed order comparison can miss gains from switching between
+    // audits. Keep passing rows in the denominator and the original
+    // timing budgets on failures. A missing exclusion is not a pass.
+    const retained = receipts.filter(row => !omitted.has(row.id));
+    const exclusions = [];
+    const requirements = anyOrder25PctRequirements(retained, remaining, exclusions);
     results.push({
-      diagnostic, omittedIds: [...omitted], remainingCases: receipts.length - omitted.size,
+      diagnostic, omittedIds: [...omitted], remainingCases: retained.length,
+      anyOrder25PctRuledOut: exclusions.includes("anyOrder"),
+      ...requirements,
       bootFirstMinusArchiveFirstMs: {lower, upper},
       lostStrictPreference: full.sign ? sign !== full.sign : null
     });
