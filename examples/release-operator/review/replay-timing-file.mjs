@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {orderHeadroomHistory} from "./order-headroom.mjs";
-import {attachDuration, durationKey, sameEmbeddedDurations, indexTimingSources, missingTimingRequests, parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
+import {attachDuration, durationKey, sameEmbeddedDurations, indexTimingSources, timingDelivery, missingTimingRequests, parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 function digest(bytes) {
   // Node replaces unpaired surrogates with U+FFFD when hashing a string.
@@ -139,6 +139,13 @@ function attachTimings(checkpoint, {rows, source, roundedBootRows, roundedReceip
         error.timingSourceMismatch = {...source, field, rowIndex, receiptIndex};
         throw error;
       }
+    }
+    // Older rows omit these bindings. A supplied identity must match in
+    // full, even when a partial reply returns just one duration.
+    if (Object.hasOwn(row, "delivery") && !isDeepStrictEqual(row.delivery, timingDelivery(receipt.evidence))) {
+      const error = Error("Timing row disagrees with the recorded policy delivery");
+      error.timingSourceMismatch = {...source, field: "delivery", rowIndex, receiptIndex};
+      throw error;
     }
     // A duration measured under a different order cannot establish the
     // recorded failure delay. Older rows omit the order and use the receipt.
