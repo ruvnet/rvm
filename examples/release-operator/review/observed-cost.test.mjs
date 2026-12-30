@@ -6583,3 +6583,43 @@ test("omitting a middle joint failure keeps the outer windows' overlap and the m
     return true;
   });
 });
+
+test("25% timing requirements share elapsed time across staggered deadlines", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const rows = [0, 1, 2].map(i => {
+      const row = receipt(first, !i || first === "archive", !i || first === "boot");
+      row.id = "audit-" + (i + 1);
+      row.verifiedAt = new Date(3 * 21600000 + 4 * i).toISOString();
+      row.evidence[second].elapsedMs = 0;
+      row.evidence[first].elapsedMs = 0;
+      // The guest startup floor belongs to the missing full check.
+      if (i && first === "boot") row.evidence.boot.bootMs = 1;
+      if (i) delete row.evidence[first].elapsedMs;
+      return row;
+    });
+    const source = () => parseReplaySource(JSON.stringify({
+      schema: 1, generation: 3, lastSlot: 3, receipts: rows
+    }));
+    // A saving of 25% needs x1 + x2 >= 2d / 3. Both checks must
+    // finish before 9 ms, so x1 + x2 < 9 - 2d. Equality is too late.
+    for (const [d, excluded] of [[3.6, true], [3.375, true], [3.37, false]]) {
+      for (const row of rows.slice(1)) row.evidence[second].elapsedMs = d;
+      const check = error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.observedDelayMs, undefined);
+        assert.equal(error.fixedOrder25PctSumRequirements[0].ruledOut, excluded);
+        assert.equal(error.anyOrder25PctSumRequirement.ruledOut, excluded);
+        assert.equal(error.fixedOrder25PctOmissionBounds[0].ruledOut, excluded);
+        assert.equal(error.fixedDuration25PctExclusions.includes(second + "First"), excluded);
+        assert.equal(error.fixedDuration25PctExclusions.includes("anyOrder"), excluded);
+        return true;
+      };
+      assert.throws(() => replay(source()), check);
+      assert.throws(() => replayWindow([source()], 2, 3), check);
+    }
+    // A concrete completion just inside the last deadline.
+    for (const row of rows.slice(1)) row.evidence[first].elapsedMs = 1.125;
+    assert.equal(replay(source()).observedDelayMs, 8.99);
+  }
+});
