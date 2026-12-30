@@ -112,6 +112,8 @@ test("a rolling history can span the full 90 day trial", () => {
   assert.throws(() => replay(snapshot(rows.slice(0, 65))), /64/);
   assert.deepEqual(replayHistory(history), {
     model: "observed-cost-replay-v1", cases: 360,
+    immediateFollowupCoverage: [{previousFailure: "archive", exclusiveFailures: 360, comparable: 359,
+      gapIds: [], planChangeIds: [], windowEndIds: ["audit-359"]}],
     immediateFollowups: [{
       previousFailure: "archive", followupIds: rows.slice(1, 360).map(row => row.id), pairedCases: 359,
       outcomes: {bothPassed: 0, archiveFailedOnly: 359, bootFailedOnly: 0, bothFailed: 0},
@@ -233,6 +235,8 @@ test("all eight recorded outcomes reproduce the v1 score alongside measured dela
     const extraMs = Math.max(0, first === "archive" ? difference : -difference);
     assert.deepEqual(run(row), {
       model: "observed-cost-replay-v1", cases: 1, observedDelayMs: observed, v1ModeledDelayMs: model,
+      ...(a !== b && {immediateFollowupCoverage: [{previousFailure: a ? "boot" : "archive",
+        exclusiveFailures: 1, comparable: 0, gapIds: [], planChangeIds: [], windowEndIds: ["audit-1"]}]}),
       fixedDuration25PctExclusions: first === "boot" && !a
         ? ["bootFirst"] : ["archiveFirst", "bootFirst", "anyOrder"],
       fixedDurationSwapPenalty: {
@@ -6262,4 +6266,39 @@ test("immediate followups two slots apart share no receipt", () => {
   assert.deepEqual(summary.followupIds, ["audit-2", "audit-4"]);
   assert.equal(summary.disjoint, undefined);
   assert.equal(summary.outcomes.bothPassed, 2);
+});
+
+test("immediate followup coverage accounts for missing slots, plan changes and the sample boundary", () => {
+  const rows = [1, 3, 4, 5, 6, 7].map((slot, i) => ({
+    ...receipt(i < 2 ? "archive" : "boot", true, i === 3), id: "audit-" + slot
+  }));
+  // Joint failures can be outcomes but cannot identify a single trigger.
+  rows[4].evidence.archive.ok = false;
+  const expected = [{previousFailure: "boot", exclusiveFailures: 4, comparable: 1,
+    gapIds: ["audit-1"], planChangeIds: ["audit-3"], windowEndIds: ["audit-7"]}];
+  const history = [rows.slice(0, 3), rows.slice(2)].map(receipts => ({schema: 1, receipts}));
+  const score = replayHistory(history);
+  assert.deepEqual(score.immediateFollowupCoverage, expected);
+  assert.deepEqual(score.immediateFollowups[0].followupIds, ["audit-5"]);
+  assert.equal(score.immediateFollowups[0].outcomes.bothPassed, 1);
+  assert.deepEqual(orderHeadroomHistory(history).immediateFollowupCoverage, expected);
+  delete rows[3].evidence.boot.elapsedMs;
+  assert.throws(() => run(...rows), error => {
+    assert.equal(error.message, "Full paired check durations required");
+    assert.deepEqual(error.immediateFollowupCoverage, expected);
+    assert.equal(error.immediateFollowups[0].fixedDurationBootFirstMinusArchiveFirstMs, null);
+    return true;
+  });
+});
+
+test("a later receipt outside the scoring window cannot complete the last failure", () => {
+  const rows = [receipt("archive", false, true), {...receipt("archive", true, true), id: "audit-2"}];
+  const history = [{schema: 1, receipts: rows}];
+  const partial = replayWindow(history, 1, 1);
+  assert.equal(partial.immediateFollowups, undefined);
+  assert.deepEqual(partial.immediateFollowupCoverage, [{previousFailure: "archive", exclusiveFailures: 1,
+    comparable: 0, gapIds: [], planChangeIds: [], windowEndIds: ["audit-1"]}]);
+  const full = replayWindow(history, 1, 2);
+  assert.equal(full.immediateFollowupCoverage, undefined);
+  assert.deepEqual(full.immediateFollowups[0].followupIds, ["audit-2"]);
 });
