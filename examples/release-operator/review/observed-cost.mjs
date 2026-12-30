@@ -1354,42 +1354,103 @@ function isRecoveryWindow(receipts, start) {
 // Immediate windows span one slot. Recovery windows span two and
 // cannot start on consecutive slots because their middle slot passes.
 // In either case only the preceding window can overlap the current one.
-function disjointFollowupBounds(rows, complete, span) {
+function disjointFollowupBounds(rows, complete, span, fixedOrderFailures) {
   const slot = row => Number(row.id.slice(6));
   const overlaps = i => i > 0 && slot(rows[i]) - slot(rows[i - 1]) === span;
   if (!rows.some((_, i) => overlaps(i))) return;
 
-  function extend(pair, e) {
+  const failures = complete ? null : new Map(fixedOrderFailures.map(row => [row.id, row]));
+  // Replace the missing checks' floors with the lesser of their combined
+  // cap and available time. Keep both clocks exact through cancellation.
+  function spend(a, b, group, check) {
+    const sign = check === "archive" ? -1 : 1;
+    const cap = group.length * maxDurationMs;
+    const {end, reserved} = timingRoom(group, check);
+    const {whole, digits} = reserved.parts();
+    const room = reserved.compare(end - cap) > 0
+      ? [decimalKey(String(end)), decimalKey(whole + "." + digits)]
+      : [decimalKey(String(cap)), null];
+    a.gap(room, sign);
+    b.gap(room, -sign);
+    for (const {evidence} of group) {
+      a.chargeCheck(evidence, check, -sign);
+      b.chargeCheck(evidence, check, sign);
+    }
+  }
+
+  // First optimize with each missing duration at its floor. Also optimize
+  // with each adverse duration at its individual cap. Neither calculation
+  // allows a smaller set of windows to win by selecting favorable outcomes.
+  function extend(pair, e, failure, check) {
     const a = pair.a.copy(), b = pair.b.copy();
     applyOrderDifference(e, a, b, -1); // boot first minus archive first
+    if (check && failure && e[check].elapsedMs === undefined &&
+        !(check === "archive" ? e.boot.ok : e.archive.ok)) {
+      spend(a, b, [failure], check);
+    }
     return {a, b, value: readDifference(a, b)};
   }
   const zero = {a: workClock(), b: workClock()};
-  let best = {count: 0, low: 0, high: 0, min: zero, max: zero};
+  let best = {count: 0, low: 0, high: 0, min: zero, max: zero, lower: zero, upper: zero};
   let prior = best;
   for (const [i, {evidence: e}] of rows.entries()) {
     const base = overlaps(i) ? prior : best;
     const delta = v1ReportingDelayMs(e, "boot") - v1ReportingDelayMs(e, "archive");
     const take = {count: base.count + 1, low: base.low + delta, high: base.high + delta};
-    if (complete) {
-      take.min = extend(base.min, e);
-      take.max = extend(base.max, e);
+    take.min = extend(base.min, e);
+    take.max = extend(base.max, e);
+    if (!complete) {
+      const failure = failures.get(rows[i].id);
+      take.lower = extend(base.lower, e, failure, "archive");
+      take.upper = extend(base.upper, e, failure, "boot");
     }
     // Adding one window can increase the prefix maximum by at most one.
     // On equal coverage include both skipping and taking this window.
     if (take.count === best.count) {
       take.low = Math.min(take.low, best.low);
       take.high = Math.max(take.high, best.high);
-      if (complete && best.min.value.compare(take.min.value) < 0) take.min = best.min;
-      if (complete && best.max.value.compare(take.max.value) > 0) take.max = best.max;
+      if (best.min.value.compare(take.min.value) < 0) take.min = best.min;
+      if (best.max.value.compare(take.max.value) > 0) take.max = best.max;
+      if (!complete && best.lower.value.compare(take.lower.value) < 0) take.lower = best.lower;
+      if (!complete && best.upper.value.compare(take.upper.value) > 0) take.upper = best.upper;
     }
     prior = best;
     best = take;
   }
-  return {maxWindows: best.count,
+  const result = {maxWindows: best.count,
     v1BootFirstMinusArchiveFirstMs: {lower: best.low, upper: best.high},
     fixedDurationBootFirstMinusArchiveFirstMs: complete ?
       {lower: best.min.value.milliseconds(), upper: best.max.value.milliseconds()} : null};
+  if (complete) return result;
+
+  // A chain of 2k+1 overlapping windows has one largest selection (even
+  // indices). In a chain of 2k, both alternating selections are largest.
+  // Only ask for timings that can affect at least one such selection.
+  const missingTimingIds = {archive: [], boot: []};
+  for (let start = 0, end; start < rows.length; start = end) {
+    end = start + 1;
+    while (end < rows.length && overlaps(end)) end++;
+    const stride = (end - start) % 2 ? 2 : 1;
+    for (let i = start; i < end; i += stride) {
+      const {id, evidence} = rows[i];
+      recordMissingOrderTimings(missingTimingIds, id, evidence);
+    }
+  }
+  // The individual caps can spend one shared budget multiple times.
+  // Intersect with the floor extrema plus all available slack, counted
+  // once per budget. The resulting envelope need not be attainable.
+  function pooled(pair, check) {
+    const a = pair.a.copy(), b = pair.b.copy();
+    const targets = missingTimingIds[check].map(id => failures.get(id));
+    for (const group of timingGroups(targets)) spend(a, b, group, check);
+    return readDifference(a, b).milliseconds();
+  }
+  result.bootFirstMinusArchiveFirstBounds = {
+    lowerMs: Math.max(best.lower.value.milliseconds(), pooled(best.min, "archive")),
+    upperMs: Math.min(best.upper.value.milliseconds(), pooled(best.max, "boot")),
+    missingTimingIds
+  };
+  return result;
 }
 
 // Count every exclusive failure before selecting comparable outcomes.
@@ -1459,7 +1520,7 @@ function summarizeFollowups(groups, span, fixedOrderFailures) {
     }
     // Match the sign of the whole sample comparison.
     const delta = pairedCases === rows.length ? trainingDifference(rows) : null;
-    const disjoint = disjointFollowupBounds(rows, delta !== null, span);
+    const disjoint = disjointFollowupBounds(rows, delta !== null, span, fixedOrderFailures);
     results.push({previousFailure, followupIds: rows.map(row => row.id), pairedCases, outcomes,
       ...(disjoint && {disjoint}),
       ...(delta === null && {bootFirstMinusArchiveFirstBounds: followupBounds(rows, fixedOrderFailures)}),
