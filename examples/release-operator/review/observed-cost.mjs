@@ -1284,27 +1284,65 @@ function fixedOrderLeaveOneOut(rows, count, full, interval) {
   return {remainingCases: count - 1, minimumLowerMs, maximumUpperMs, lostStrictPreferenceByOmitting: lost};
 }
 
+function samePlan(a, b) {
+  return a.order[0] === b.order[0] && a.delivery?.status === b.delivery?.status &&
+    a.delivery?.digest === b.delivery?.digest && a.delivery?.candidate === b.delivery?.candidate;
+}
+
+// Receipt slots are strictly increasing. A span of two guarantees no gaps.
+// Condition on the first failure and recovery, never the followup outcome.
+function isRecoveryWindow(receipts, start) {
+  const {id, evidence: first} = receipts[start];
+  const pass = receipts[start + 1].evidence;
+  const next = receipts[start + 2];
+  return first.archive.ok !== first.boot.ok && pass.archive.ok && pass.boot.ok &&
+    Number(next.id.slice(6)) - Number(id.slice(6)) === 2 &&
+    samePlan(first, pass) && samePlan(first, next.evidence);
+}
+
+// Descriptive only. Windows may overlap. Positive total differences favor
+// archive first, assuming the same durations in both orders. Never select a
+// measured subset when only part of a followup group has both durations.
+function recoveryFollowups(receipts) {
+  const groups = {archive: [], boot: []};
+  for (let i = 0; i + 2 < receipts.length; i++) {
+    if (!isRecoveryWindow(receipts, i)) continue;
+    const failed = receipts[i].evidence.archive.ok ? "boot" : "archive";
+    groups[failed].push(receipts[i + 2]);
+  }
+  const results = [];
+  for (const [previousFailure, rows] of Object.entries(groups)) {
+    if (!rows.length) continue;
+    const outcomes = {bothPassed: 0, archiveFailedOnly: 0, bootFailedOnly: 0, bothFailed: 0};
+    let pairedCases = 0, v1BootFirstMinusArchiveFirstMs = 0;
+    for (const {evidence: e} of rows) {
+      outcomes[diagnosticOutcome(e)]++;
+      if (e.archive.elapsedMs !== undefined && e.boot.elapsedMs !== undefined) pairedCases++;
+      v1BootFirstMinusArchiveFirstMs += v1ReportingDelayMs(e, "boot") - v1ReportingDelayMs(e, "archive");
+    }
+    // Match the sign of the whole sample comparison.
+    const delta = pairedCases === rows.length ? trainingDifference(rows) : null;
+    results.push({previousFailure, followupIds: rows.map(row => row.id), pairedCases, outcomes,
+      v1BootFirstMinusArchiveFirstMs,
+      fixedDurationBootFirstMinusArchiveFirstMs: delta ? 0 - delta.milliseconds() : null});
+  }
+  return results;
+}
+
 // Stress test repeated failures of one check separated by exactly one
 // observed double pass. This pattern alone does not establish a common cause.
 // Keep every receipt in the original clock and omit only score contributions.
 function alternatingFailureOmissions(receipts, failures, full) {
   const results = [];
-  function samePlan(a, b) {
-    return a.order[0] === b.order[0] && a.delivery?.status === b.delivery?.status &&
-      a.delivery?.digest === b.delivery?.digest && a.delivery?.candidate === b.delivery?.candidate;
-  }
   for (let start = 0; start + 2 < receipts.length; start++) {
     const {id, evidence: first} = receipts[start];
     if (first.archive.ok === first.boot.ok) continue;
     const diagnostic = first.archive.ok ? "boot" : "archive";
     const omitted = new Set([id]);
     let end = start;
-    while (end + 2 < receipts.length) {
-      const pass = receipts[end + 1].evidence;
+    while (end + 2 < receipts.length && isRecoveryWindow(receipts, end)) {
       const {id: nextId, evidence: next} = receipts[end + 2];
-      if (Number(nextId.slice(6)) - Number(receipts[end].id.slice(6)) !== 2 ||
-          !pass.archive.ok || !pass.boot.ok || !samePlan(first, pass) || !samePlan(first, next) ||
-          next.archive.ok !== first.archive.ok || next.boot.ok !== first.boot.ok) break;
+      if (next.archive.ok !== first.archive.ok || next.boot.ok !== first.boot.ok) break;
       omitted.add(nextId);
       end += 2;
     }
@@ -2075,6 +2113,8 @@ function replayReceipts(receipts, previousSlot = -1,
   );
   const omissions = alternatingFailureOmissions(receipts, fixedOrderFailures, full);
   const sensitivity = omissions.length ? {fixedDurationAlternatingFailureOmissions: omissions} : {};
+  const followups = recoveryFollowups(receipts);
+  if (followups.length) sensitivity.recoveryFollowups = followups;
   const {missing: missingRegressionTimingIds, penalty: fixedDurationSwapPenalty} = swapPenalties(receipts, ledgerLimits);
   // Compare source durations before rounding gains. For incomplete pairs
   // these are one-sided exclusions. With complete pairs they identify
@@ -2740,6 +2780,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDurationBootFirstMinusArchiveFirstMs: error.fixedDurationBootFirstMinusArchiveFirstMs,
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedDurationAlternatingFailureOmissions: error.fixedDurationAlternatingFailureOmissions,
+        recoveryFollowups: error.recoveryFollowups,
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
         fixedOrderSumScreens: error.fixedOrderSumScreens,
