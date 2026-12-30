@@ -441,6 +441,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         retainedFixedDurationSavingsLowerMs: error.retainedFixedDurationSavingsLowerMs,
         fixedDurationBootFirstMinusArchiveFirstMs: error.fixedDurationBootFirstMinusArchiveFirstMs,
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
+        fixedDurationAlternatingFailureOmissions: error.fixedDurationAlternatingFailureOmissions,
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
         fixedOrderSumScreens: error.fixedOrderSumScreens,
