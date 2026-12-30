@@ -6702,3 +6702,42 @@ test("overlapping completion windows share time across both diagnostic phases", 
     assert.throws(() => replayWindow([snapshot()], 2, 3), /Sequential audit work/);
   }
 });
+
+test("hindsight savings share overlapping time even when the recorded order changes", () => {
+  for (const first of ["archive", "boot"]) {
+    const other = first === "archive" ? "boot" : "archive";
+    for (const last of [first, other]) {
+      const rows = [first, first, last].map((check, i) => {
+        const row = receipt(check, true, true);
+        const second = row.evidence.order[1];
+        row.id = "audit-" + (i + 1);
+        row.verifiedAt = new Date(3 * 21600000 + i * 4).toISOString();
+        row.evidence[check] = i ? {ok: true} : {ok: true, elapsedMs: 2};
+        row.evidence[second] = {ok: false, elapsedMs: i ? 3.6 : 1};
+        if (i && check === "boot") row.evidence.boot.bootMs = 1;
+        return row;
+      });
+      const snapshot = () => parseReplaySource(JSON.stringify({
+        schema: 1, generation: 3, lastSlot: 3, receipts: rows
+      }));
+      // Each first check fits separately in 1.4 ms. Even choosing the
+      // order per case cannot save more than 9 - 7.2 = 1.8 ms in total.
+      const check = includeAnchor => error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.observedDelayMs, undefined);
+        assert.equal(error.incompleteFixedDurationSavingsUpperMs, 1.8);
+        assert.equal(error.retainedFixedDurationSavingsUpperMs, includeAnchor ? 3.8 : 1.8);
+        assert.equal(error.retainedFixedDurationGainUpperFraction, includeAnchor ? 3.8 / 12 : 1.8 / 9);
+        if (last === first)
+          assert.equal(error.fixedOrderSavingsUpperMs[other + "First"], error.retainedFixedDurationSavingsUpperMs);
+        return true;
+      };
+      assert.throws(() => replay(snapshot()), check(true));
+      assert.throws(() => replayHistory([snapshot(), snapshot()]), check(true));
+      assert.throws(() => replayWindow([snapshot()], 2, 3), check(false));
+      rows[1].evidence[first].elapsedMs = 0.9;
+      rows[2].evidence[last].elapsedMs = 0.89;
+      assert.equal(replayWindow([snapshot()], 2, 3).observedDelayMs, 8.99);
+    }
+  }
+});
