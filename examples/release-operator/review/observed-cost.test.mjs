@@ -4266,6 +4266,73 @@ test("omission cutoffs match direct replays for mixed failures in either order",
   }
 });
 
+test("the joint bound counts only missing timings and clips negative deficits before adding", () => {
+  const [known, a, b] = [1, 2, 3].map(i => ({...receipt("archive", true, false), id: "audit-" + i}));
+  known.evidence.archive.elapsedMs = 1;
+  known.evidence.boot.elapsedMs = 1;
+  a.evidence.archive = {ok: true};
+  a.evidence.boot.elapsedMs = 0.1;
+  b.evidence.archive = {ok: false};
+  b.evidence.boot.elapsedMs = 1.1;
+  // Without a, the joint failure needs 4*1.1 + 1 - 3 = 2.4 thirds.
+  // Without b, 0.1 + 1 - 3 is negative and cannot offset that debt.
+  // Without known, both missing checks remain, so its constraint is separate.
+  const read = () => replay(parseReplaySource(JSON.stringify({schema: 1, receipts: [known, a, b]})));
+  assert.throws(read, error => {
+    assert.deepEqual(error.fixedOrder25PctOmissionBounds, [{
+      fixedOrder: "bootFirst", timings: [a, b].map(({id}) => ({id, diagnostic: "archive"})),
+      minimumTotalElapsedMs: {numerator: "2.4", denominator: 3}, ruledOut: false
+    }]);
+    assert.equal(error.fixedOrder25PctOmissions[0].minimumRemainingTotalMs.numerator, "4.5");
+    return true;
+  });
+  b.evidence.archive.elapsedMs = 0.8;
+  assert.throws(read, error =>
+    error.message === "Full paired check durations required" && error.fixedOrder25PctOmissionBounds === undefined);
+});
+
+test("three individually possible omissions can be impossible under one deadline", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const receipts = Array.from({length: 6}, (_, i) => ({...receipt(first, true, true), id: "audit-" + (i + 1)}));
+    const [anchor, pass, a, b, c, tail] = receipts;
+    const start = 6 * 21600000;
+    anchor.verifiedAt = new Date(start).toISOString();
+    pass.evidence[first].elapsedMs = pass.evidence[second].elapsedMs = 3;
+    for (const row of [a, b, c]) {
+      row.evidence[first] = {ok: true};
+      row.evidence[second] = {ok: false, elapsedMs: 3};
+    }
+    tail.verifiedAt = new Date(start + 21).toISOString();
+    tail.evidence[first].elapsedMs = "token";
+    tail.evidence[second].elapsedMs = 0;
+    const raw = JSON.stringify({schema: 1, generation: 6, lastSlot: 6, receipts});
+    // Each pair must reach 4 ms, so their three durations must sum to
+    // at least 6 ms. The clock requires 15 + sum + tail < 22 ms.
+    for (const token of ["0.99999999999999999", "1", "1.00000000000000001"]) {
+      const snapshot = parseReplaySource(raw.replace('"token"', token));
+      assert.throws(() => replayWindow([snapshot], 2, 5), error => {
+        assert.equal(error.message, "Full paired check durations required");
+        assert.equal(error.fixedOrder25PctSumRequirements[0].ruledOut, false);
+        assert.deepEqual(error.fixedOrder25PctOmissions.map(x => x.ruledOut), [false, false, false]);
+        assert.deepEqual(error.fixedOrder25PctOmissionBounds, [{
+          fixedOrder: second + "First", timings: [a, b, c].map(({id}) => ({id, diagnostic: first})),
+          minimumTotalElapsedMs: {numerator: "36", denominator: 6},
+          ruledOut: token !== "0.99999999999999999"
+        }]);
+        assert.equal(error.observedDelayMs, undefined);
+        return true;
+      });
+    }
+    // A concrete witness at equality without the tight clock.
+    for (const row of [a, b, c]) row.evidence[first].elapsedMs = 2;
+    for (const omit of [a, b, c]) {
+      const score = run(pass, ...[a, b, c].filter(row => row !== omit));
+      assert.ok(!score.fixedDuration25PctExclusions.includes(second + "First"));
+    }
+  }
+});
+
 test("omitting a joint failure keeps its work in the shared timing budget", () => {
   const rows = [1, 2, 3, 4].map(i => ({...receipt("boot", true, true), id: "audit-" + i}));
   const [anchor, joint, single, tail] = rows;
