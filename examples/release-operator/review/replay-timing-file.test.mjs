@@ -607,6 +607,8 @@ test("window command counts complementary timing files without scoring untimed a
   assert.equal(scored.status, 0, scored.stderr);
   assert.deepEqual(JSON.parse(scored.stdout), {
     firstSlot: 2, lastSlot: 2, model: "observed-cost-replay-v1",
+    immediateFollowupCoverage: [{previousFailure: "archive", exclusiveFailures: 1, comparable: 0,
+      gapIds: [], planChangeIds: [], windowEndIds: ["audit-2"]}],
     fixedDuration25PctExclusions: ["archiveFirst", "bootFirst", "anyOrder"],
     fixedDurationSwapPenalty: {lowerMs: 7, extraMs: 7, v1ExtraMs: 5},
     reportingDelayP95: {rank: 1, observedMs: 5, v1ModeledMs: 24},
