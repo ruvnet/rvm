@@ -591,7 +591,9 @@ function recordLedgerLimits(receipts, ledgerLimits) {
   let clock = workClock();
   for (const [index, {id, verifiedAt, evidence}] of receipts.entries()) {
     const start = Number(id.slice(6)) * 21600000;
-    if (!anchor || clock.compare(start - anchor.time) <= 0) {
+    // On equality the preceding work reaches the slot opening exactly.
+    // Any extra duration still delays this audit, so keep the same pool.
+    if (!anchor || clock.compare(start - anchor.time) < 0) {
       anchor = {id, time: start};
       begin = index;
       work.length = 0;
@@ -615,7 +617,7 @@ function recordLedgerLimits(receipts, ledgerLimits) {
       throw error;
     }
     previous = {id, time};
-    if (clock.compare(time - anchor.time) <= 0) {
+    if (clock.compare(time - anchor.time) < 0) {
       anchor = previous;
       begin = index + 1;
       work.length = 0;
@@ -632,7 +634,9 @@ function recordLedgerLimits(receipts, ledgerLimits) {
     const {id, verifiedAt, evidence} = receipts[index];
     if (verifiedAt !== undefined) {
       const time = Date.parse(verifiedAt);
-      if (deadline === undefined || laterClock.compare(deadline - time) <= 0) {
+      // A tied earlier deadline is already implied by the later one.
+      // Splitting here would spend the same fractional millisecond twice.
+      if (deadline === undefined || laterClock.compare(deadline - time) < 0) {
         deadline = time;
         endIndex = index;
         budget = undefined;
@@ -896,44 +900,74 @@ function swapPenalties(receipts, ledgerLimits) {
   return {missing, penalty: {lowerMs, extraMs, v1ExtraMs}};
 }
 
-// Boot first minus archive first. A duration cancels unless the other
-// check fails. Pool both recorded orders before charging shared slack.
-function fixedOrderIntervals(rows) {
-  const difference = orderDifferenceTotals(rows);
-  const unknownArchive = new Set(rows.filter(row => row.bootFailed && row.evidence.archive.elapsedMs === undefined));
-  const unknownBoot = new Set(rows.filter(row => row.archiveFailed && row.evidence.boot.elapsedMs === undefined));
-  return omitted => {
-    // The report uses the opposite sign from training. A missing archive
-    // can only lower this difference, a missing boot can only raise it.
-    const delta = difference(omitted);
-    const atFloors = delta.sign === 0 ? 0 : -delta.milliseconds();
-    const varyLower = unknownArchive.size > Number(unknownArchive.has(omitted));
-    const varyUpper = unknownBoot.size > Number(unknownBoot.has(omitted));
-    const bounds = varyLower || varyUpper ? sharedOrderInterval(rows, omitted) : null;
-    const lower = varyLower ? Math.min(bounds.lower, atFloors) : atFloors;
-    const upper = varyUpper ? Math.max(bounds.upper, atFloors) : atFloors;
-    const sign = (varyLower ? lower : -delta.sign) > 0 ? 1 :
-      (varyUpper ? upper : -delta.sign) < 0 ? -1 : 0;
-    return {lower, upper, sign};
+// Additional time above the missing probes' floors, in exact decimal
+// units. Omitting a contribution removes its cap but still reserves its
+// floor. Keep the shared deadline and all other work in the ledger.
+function orderTimingRoom(group, check) {
+  const {end, reserved} = timingRoom(group, check);
+  const floors = workClock();
+  for (const {evidence} of group) floors.chargeCheck(evidence, check);
+  const key = clock => {
+    const {whole, digits} = clock.parts();
+    return whole || digits ? decimalKey(whole + "." + digits) : null;
   };
+  const used = reserved.copy();
+  used.gap([key(floors), null]);
+  const deadlineRoom = Number.isFinite(end) ? [decimalKey(String(end)), key(used)] : null;
+  function room(omitted) {
+    const cap = (group.length - (omitted ? 1 : 0)) * maxDurationMs;
+    if (!cap) return [null, null];
+    const other = reserved.copy(), active = floors.copy();
+    if (omitted) {
+      other.chargeCheck(omitted.evidence, check);
+      active.chargeCheck(omitted.evidence, check, -1);
+    }
+    return other.compare(end - cap) > 0 ? deadlineRoom : [decimalKey(String(cap)), key(active)];
+  }
+  return {full: room(), without: room};
 }
 
-function sharedOrderInterval(rows, omitted) {
-  const lower = [], upper = [];
-  const bounds = sharedTimeBounds();
-  for (const row of rows) {
-    if (row === omitted) continue;
-    if (row.archiveFailed) {
-      lower.push(row.bootLower);
-      bounds.add(row.budget, upper, [row.bootUpper], [row.bootLower]);
+function applyOrderRoom(a, b, room, check) {
+  const sign = check === "archive" ? -1 : 1;
+  a.gap(room, sign);
+  b.gap(room, -sign);
+}
+
+// Boot first minus archive first. A missing archive can only lower the
+// difference, a missing boot can only raise it. Compare the exact endpoints
+// before converting to milliseconds, including in leave one out results.
+function fixedOrderIntervals(rows) {
+  const forward = workClock(), reverse = workClock();
+  for (const {evidence} of rows) applyOrderDifference(evidence, forward, reverse, -1);
+  function endpoint(check, counterpart) {
+    const a = forward.copy(), b = reverse.copy();
+    const adjustments = new Map();
+    const missing = rows.filter(row => row[counterpart + "Failed"] && row.evidence[check].elapsedMs === undefined);
+    for (const group of timingGroups(missing)) {
+      const room = orderTimingRoom(group, check);
+      applyOrderRoom(a, b, room.full, check);
+      // Only the omitted row's own pool can change. All other pools keep
+      // their contribution, even when they share a diagnostic.
+      for (const row of group) adjustments.set(row, room);
     }
-    if (row.bootFailed) {
-      bounds.add(row.budget, lower, [row.archiveUpper], [row.archiveLower], -1);
-      upper.push(-row.archiveLower);
-    }
+    return omitted => {
+      if (!omitted) return readDifference(a, b);
+      const left = a.copy(), right = b.copy();
+      applyOrderDifference(omitted.evidence, left, right, 1);
+      const adjustment = adjustments.get(omitted);
+      if (adjustment) {
+        applyOrderRoom(right, left, adjustment.full, check);
+        applyOrderRoom(left, right, adjustment.without(omitted), check);
+      }
+      return readDifference(left, right);
+    };
   }
-  bounds.flush();
-  return {lower: sumPairedDeltas(lower), upper: sumPairedDeltas(upper)};
+  const minimum = endpoint("archive", "boot"), maximum = endpoint("boot", "archive");
+  return omitted => {
+    const low = minimum(omitted), high = maximum(omitted);
+    return {lower: low.milliseconds(), upper: high.milliseconds(),
+      sign: low.sign > 0 ? 1 : high.sign < 0 ? -1 : 0};
+  };
 }
 
 // Only a check whose counterpart failed affects the fixed order difference.
@@ -1360,24 +1394,6 @@ function disjointFollowupBounds(rows, complete, span, fixedOrderFailures) {
   if (!rows.some((_, i) => overlaps(i))) return;
 
   const failures = complete ? null : new Map(fixedOrderFailures.map(row => [row.id, row]));
-  // Replace the missing checks' floors with the lesser of their combined
-  // cap and available time. Keep both clocks exact through cancellation.
-  function spend(a, b, group, check) {
-    const sign = check === "archive" ? -1 : 1;
-    const cap = group.length * maxDurationMs;
-    const {end, reserved} = timingRoom(group, check);
-    const {whole, digits} = reserved.parts();
-    const room = reserved.compare(end - cap) > 0
-      ? [decimalKey(String(end)), decimalKey(whole + "." + digits)]
-      : [decimalKey(String(cap)), null];
-    a.gap(room, sign);
-    b.gap(room, -sign);
-    for (const {evidence} of group) {
-      a.chargeCheck(evidence, check, -sign);
-      b.chargeCheck(evidence, check, sign);
-    }
-  }
-
   // First optimize with each missing duration at its floor. Also optimize
   // with each adverse duration at its individual cap. Neither calculation
   // allows a smaller set of windows to win by selecting favorable outcomes.
@@ -1386,7 +1402,7 @@ function disjointFollowupBounds(rows, complete, span, fixedOrderFailures) {
     applyOrderDifference(e, a, b, -1); // boot first minus archive first
     if (check && failure && e[check].elapsedMs === undefined &&
         !(check === "archive" ? e.boot.ok : e.archive.ok)) {
-      spend(a, b, [failure], check);
+      applyOrderRoom(a, b, orderTimingRoom([failure], check).full, check);
     }
     return {a, b, value: readDifference(a, b)};
   }
@@ -1442,7 +1458,7 @@ function disjointFollowupBounds(rows, complete, span, fixedOrderFailures) {
   function pooled(pair, check) {
     const a = pair.a.copy(), b = pair.b.copy();
     const targets = missingTimingIds[check].map(id => failures.get(id));
-    for (const group of timingGroups(targets)) spend(a, b, group, check);
+    for (const group of timingGroups(targets)) applyOrderRoom(a, b, orderTimingRoom(group, check).full, check);
     return readDifference(a, b).milliseconds();
   }
   result.bootFirstMinusArchiveFirstBounds = {
