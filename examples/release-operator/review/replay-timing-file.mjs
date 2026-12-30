@@ -443,6 +443,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         fixedDurationOrderLeaveOneOut: error.fixedDurationOrderLeaveOneOut,
         fixedDurationAlternatingFailureOmissions: error.fixedDurationAlternatingFailureOmissions,
         fixedDurationFailureClusterOmissions: error.fixedDurationFailureClusterOmissions,
+        immediateFollowups: error.immediateFollowups,
         recoveryFollowups: error.recoveryFollowups,
         fixedOrderCrossover: error.fixedOrderCrossover,
         fixedOrderScreens: error.fixedOrderScreens,
