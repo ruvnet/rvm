@@ -2222,6 +2222,20 @@ function replayReceipts(receipts, previousSlot = -1,
     const {receipt, complete, archiveLower, bootLower, reviewTerms} = row;
     const e = receipt.evidence;
     const [first, second] = e.order;
+    row.window = orderWindowsByLedger.get(ledgerLimits)?.get(receipt.id);
+    // A ledger window has already reserved the minimum work of both
+    // checks and the review. Only the additional time to reach v1
+    // competes with other receipts, separately for each statistic.
+    function countPossible(bounds, cost, checks, fitsAlone) {
+      if (!row.window && !fitsAlone) return;
+      bounds.upper++;
+      if (!row.window) return;
+      const gap = workClock(cost);
+      for (const check of checks) gap.chargeCheck(e, check, -1);
+      if (gap.compare(0) <= 0) return;
+      if (!underestimateGroups.has(bounds)) underestimateGroups.set(bounds, []);
+      underestimateGroups.get(bounds).push({window: row.window, ...gap.parts()});
+    }
     const limit = ledgerLimits.get(receipt.id);
     const slotElapsedMs = limit?.elapsedMs ?? row.slotElapsedMs;
     const occupiedTerms = limit ? [...limit.reserved, ...reviewTerms] : reviewTerms;
@@ -2266,14 +2280,8 @@ function replayReceipts(receipts, previousSlot = -1,
         modeledDelay, -(slotElapsedMs + 1), ...occupiedTerms, e[first].ok ? 0 : nextLower
       ];
       const overestimateLower = sumPairedDeltas(deadlineTerms);
-      if (slotElapsedMs === undefined || overestimateLower < 0) {
-        reportingUnderestimates.upper++;
-        // The shared budget already reserves each minimum duration.
-        // Only the remaining gap to v1 competes with other receipts.
-        if (limit?.budget && delayDeltaLower < 0)
-          countGaps(underestimateGroups, limit.budget, reportingUnderestimates)
-            .achieve.push(delayTerms.map(ms => -ms));
-      }
+      countPossible(reportingUnderestimates, modeledDelay, e[first].ok ? e.order : [first],
+        slotElapsedMs === undefined || overestimateLower < 0);
       if (delayDeltaLower <= 0) errorTerms = overestimateLower > 0 ? deadlineTerms : [];
     }
     const absoluteErrorLowerMs = sumPairedDeltas(errorTerms);
@@ -2297,7 +2305,6 @@ function replayReceipts(receipts, previousSlot = -1,
     const nextUpper = e[second].elapsedMs ?? remainingProbeMs(firstLower);
     // An isolated pair can use at most its own deadline or the sum
     // of its probe caps. Ledger windows also constrain adjacent pairs.
-    row.window = orderWindowsByLedger.get(ledgerLimits)?.get(receipt.id);
     diagnosticLower.push(archiveLower, bootLower);
     const caps = [e.archive.elapsedMs ?? maxDurationMs, e.boot.elapsedMs ?? maxDurationMs];
     const limited = !complete && !row.window && availableTerms.length > 0 &&
@@ -2328,7 +2335,7 @@ function replayReceipts(receipts, previousSlot = -1,
       ]);
     // Both checks run even after a first failure. Count each separately
     // from reporting delay and exclude ties with the fixed v1 cost.
-    function countUnderestimates(bounds, check, minimum, measured, upperDelta) {
+    function countUnderestimates(bounds, check, measured, upperDelta) {
       if (e[check].elapsedMs !== undefined) {
         if (v1UnderestimatesCheck(e, check)) {
           bounds.lower++;
@@ -2338,15 +2345,12 @@ function replayReceipts(receipts, previousSlot = -1,
       }
       const cost = v1Costs[check];
       if (measured > cost) bounds.lower++;
-      if (upperDelta <= 0) return;
-      bounds.upper++;
-      if (limit?.budget && minimum < cost)
-        countGaps(underestimateGroups, limit.budget, bounds).achieve.push([cost, -minimum]);
+      countPossible(bounds, cost, [check], upperDelta > 0);
     }
     const archiveUpperMinusV1 = upperMinusV1("archive", bootLower);
     const bootUpperMinusV1 = upperMinusV1("boot", archiveLower);
-    countUnderestimates(v1ArchiveUnderestimatedCases, "archive", archiveLower, archiveLower, archiveUpperMinusV1);
-    countUnderestimates(v1BootUnderestimatedCases, "boot", bootLower, measuredBootLower, bootUpperMinusV1);
+    countUnderestimates(v1ArchiveUnderestimatedCases, "archive", archiveLower, archiveUpperMinusV1);
+    countUnderestimates(v1BootUnderestimatedCases, "boot", measuredBootLower, bootUpperMinusV1);
     archiveErrorLower.add(limit?.budget, e.archive.elapsedMs !== undefined, [archiveLower, -v1Costs.archive],
       Math.max(0, archiveLower - v1Costs.archive, -archiveUpperMinusV1));
     bootErrorLower.add(limit?.budget, e.boot.elapsedMs !== undefined, [bootLower, -v1Costs.boot],
@@ -2436,7 +2440,7 @@ function replayReceipts(receipts, previousSlot = -1,
     if (e[first].ok) reportingDurations.push(e[second].elapsedMs);
   }
   bounds.flush();
-  constrainCounts(underestimateGroups);
+  for (const [counts, rows] of underestimateGroups) counts.upper -= excludedThresholds(rows);
   const observedDelayMs = sumPairedDeltas(reportingDurations);
   const diagnosticFloor = sumPairedDeltas(diagnosticLower);
   const totalDiagnosticElapsed = {
@@ -2845,14 +2849,13 @@ function countSwaps(bounds, swap, window, groups) {
   rows.push({window, ...clock.parts()});
 }
 
-// Keep the earliest possible finish for each attainable tie count.
-// Skipping a tie leaves its measured work reserved by the ledger.
+// Keep the earliest possible finish for each attainable threshold count.
+// Skipping a threshold leaves its measured work reserved by the ledger.
 // Iterate backwards so a receipt contributes once. Strict deadlines
 // leave room for an arbitrarily small improvement beyond a feasible tie.
-function excludedTies(rows) {
+function excludedThresholds(rows) {
   let excluded = 0;
   for (const group of orderGroups(rows)) {
-    if (group.length < 2) continue;
     const {scaled} = scaleOrderWindows(group);
     const earliest = [scaled[0].window.start];
     for (const {window, capacity} of scaled) {
@@ -2866,32 +2869,6 @@ function excludedTies(rows) {
     excluded += group.length - (earliest.length - 1);
   }
   return excluded;
-}
-
-function countGaps(groups, budget, bounds) {
-  if (!groups.has(budget)) groups.set(budget, new Map());
-  const counts = groups.get(budget);
-  if (!counts.has(bounds)) counts.set(bounds, {avoid: [], achieve: []});
-  return counts.get(bounds);
-}
-
-function constrainCounts(groups) {
-  for (const [budget, counts] of groups) {
-    function excluded(gaps) {
-      if (gaps.length < 2) return 0;
-      gaps.sort((a, b) => sumPairedDeltas([...a, ...b.map(ms => -ms)]));
-      const used = [...budget.minimum, -budget.duration];
-      for (const [index, gap] of gaps.entries()) {
-        used.push(...gap);
-        if (sumPairedDeltas(used) >= 0) return gaps.length - index;
-      }
-      return 0;
-    }
-    for (const [bounds, {avoid, achieve}] of counts) {
-      bounds.lower += excluded(avoid);
-      bounds.upper -= excluded(achieve);
-    }
-  }
 }
 
 function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerLimits) {
@@ -2990,8 +2967,8 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
     else timingPairs.neither++;
   }
   for (const [bounds, {avoid, achieve}] of swapGroups) {
-    bounds.lower += excludedTies(avoid);
-    bounds.upper -= excludedTies(achieve);
+    bounds.lower += excludedThresholds(avoid);
+    bounds.upper -= excludedThresholds(achieve);
   }
   // Unobserved slots may contain beneficial swaps, except where the ledger
   // proves no audit was committed. Neither bound estimates elapsed time.
