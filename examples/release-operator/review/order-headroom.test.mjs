@@ -1674,3 +1674,30 @@ test("slowest failure uses decimal report times and keeps the earliest exact tie
     }
   }
 });
+
+test("joint failure reversals pool the measured penalty before rounding", () => {
+  const rows = ["archive", "boot", "archive", "boot"].map((first, index) => {
+    const row = fixture(first, false, false).receipts[0];
+    row.id = "audit-" + (index + 1);
+    row.evidence.archive.elapsedMs = 1;
+    row.evidence.boot.elapsedMs = [1.1, 1.2, 0.5, 1][index];
+    return row;
+  });
+  const snapshot = {schema: 1, receipts: rows};
+  // A faster boot elsewhere must not offset the penalty on the two reversals.
+  const json = JSON.stringify(snapshot);
+  assert.deepEqual(orderHeadroom(parseReplaySource(json)).jointFailureV1Order,
+    {cases: 4, reversed: 2, agreed: 1, tied: 1, excessDelayMs: 0.3});
+  // Direct numeric inputs retain their original binary fractions.
+  assert.equal(orderHeadroom(snapshot).jointFailureV1Order.excessDelayMs, (1.1 - 1) + (1.2 - 1));
+
+  const source = json
+    .replace('"elapsedMs":1.1', '"elapsedMs":1.00000000000000001')
+    .replace('"elapsedMs":1.2', '"elapsedMs":1.00000000000000002');
+  const parsed = parseReplaySource(source);
+  for (const result of [orderHeadroom(parsed), orderHeadroomHistory([parsed, parsed])]) {
+    assert.deepEqual(result.jointFailureV1Order,
+      {cases: 4, reversed: 2, agreed: 1, tied: 1, excessDelayMs: 3e-17});
+    assert.equal(result.v1ModeledDelayMs, 58);
+  }
+});
