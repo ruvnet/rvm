@@ -6871,3 +6871,79 @@ test("joint swap counts agree with direct subset enumeration across four deadlin
     assert.equal(result.committedHarmfulSwapCountBounds.lower, 4 - maximum, times.join(","));
   }
 });
+
+test("staggered deadlines cap simultaneous v1 underestimates after a first failure", () => {
+  for (const first of ["archive", "boot"]) {
+    const cost = first === "boot" ? 5 : 24;
+    const key = first === "boot" ? "v1BootUnderestimatedCases" : "v1ArchiveUnderestimatedCases";
+    const receipts = [0, 1, 2].map(i => {
+      const row = receipt(first, true, true);
+      row.id = "audit-" + (i + 1);
+      row.verifiedAt = new Date(3 * 21600000 + cost * i).toISOString();
+      const second = row.evidence.order[1];
+      row.evidence[first] = i ? {ok: false} : {ok: true, elapsedMs: 0};
+      row.evidence[second].elapsedMs = i ? "duration" : 0;
+      return row;
+    });
+    const raw = JSON.stringify({schema: 1, generation: 3, lastSlot: 3, receipts});
+    // Both checks run. Two half ms second checks leave strictly less
+    // than twice the first check cost, even though either can exceed it.
+    for (const [token, upper] of [["0.5", 1], ["0.49999999999999999", 2], ["0.50000000000000001", 1]]) {
+      const data = parseReplaySource(raw.replaceAll('"duration"', token));
+      const check = expected => error => {
+        assert.deepEqual(error[key], {lower: 0, upper: expected});
+        assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower: 0, upper: expected});
+        assert.equal(error.observedDelayMs, undefined);
+        return true;
+      };
+      assert.throws(() => replay(data), check(upper));
+      assert.throws(() => replayHistory([data, data]), check(upper));
+      assert.throws(() => replayWindow([data], 2, 3), check(upper));
+      for (const slot of [2, 3]) assert.throws(() => replayWindow([data], slot, slot), check(1));
+    }
+  }
+});
+
+test("v1 counts agree with exhaustive choices across four reviewed completion times", () => {
+  // Independent reference in quarter ms. Try every subset of boots
+  // above v1. A strict deadline at the tie leaves room to cross it.
+  const archives = [94, 96, 98, 95];
+  function maximum(reviews, reporting) {
+    let best = 0;
+    for (let mask = 0; mask < 16; mask++) {
+      let finish = 0, count = 0;
+      for (const [i, archive] of archives.entries()) {
+        const selected = (mask >> i) & 1;
+        const boot = selected * (reporting ? 116 - archive : 20);
+        const stamp = (i + 1) * 116;
+        finish = Math.max(stamp, finish + reviews[i] + archive + boot);
+        if (finish >= stamp + 4) break;
+        count += selected;
+        if (i === 3) best = Math.max(best, count);
+      }
+    }
+    return best;
+  }
+  const options = [1, 2, 3];
+  for (const a of options) for (const b of options) for (const c of options) for (const d of options) {
+    const reviews = [a, b, c, d];
+    const receipts = [0, ...archives].map((ticks, i) => {
+      const row = receipt("archive", true, true);
+      row.id = "audit-" + (i + 1);
+      row.verifiedAt = new Date(5 * 21600000 + i * 29).toISOString();
+      if (i) {
+        row.evidence.archive.elapsedMs = ticks / 4;
+        delete row.evidence.boot.elapsedMs;
+        row.evidence.review = fixtureReview(row, "release.boot", true, 0, "deterministic",
+          {archive: reviews[i - 1] / 4, boot: 0});
+      }
+      return row;
+    });
+    const snapshot = {schema: 1, generation: 5, lastSlot: 5, receipts};
+    assert.throws(() => replayWindow([snapshot], 2, 5), error => {
+      assert.deepEqual(error.v1BootUnderestimatedCases, {lower: 0, upper: maximum(reviews, false)});
+      assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower: 0, upper: maximum(reviews, true)});
+      return true;
+    });
+  }
+});
