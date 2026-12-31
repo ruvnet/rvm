@@ -649,7 +649,9 @@ test("historical replay accepts either pause state and rejects malformed declara
 test("declared checkpoint metadata detects lost receipts before scoring or pooling", () => {
   const row = receipt("archive", true, true);
   const checkpoint = {schema: 1, generation: 1, lastSlot: 1, receipts: [row]};
-  assert.deepEqual(replay(checkpoint), run(row));
+  assert.deepEqual(replay(checkpoint), {...run(row), ledgerCoverage: {
+    throughGeneration: 1, throughId: "audit-1", includedReceipts: 1, missingReceipts: 0, pairedReceipts: 1
+  }});
   for (const patch of [{generation: 2}, {lastSlot: 2}, {generation: "1"}, {lastSlot: "1"}]) {
     const incomplete = {...checkpoint, ...patch};
     assert.throws(() => replay(incomplete), /checkpoint history/);
@@ -7243,5 +7245,39 @@ test("a gain that survives every single omission needs two sufficiently slow che
     // Same total. Only the second allocation survives removing the outlier.
     verify([1, 1, 4.5], false);
     verify([1.5, 1.5, 3.5], true);
+  }
+});
+
+test("ledger coverage separates evicted receipts from missing pairs and skipped slots", () => {
+  const rows = Array.from({length: 66}, (_, i) => ({
+    ...receipt("archive", true, true), id: "audit-" + (10 + 2 * i)
+  }));
+  const early = {schema: 1, generation: 64, receipts: rows.slice(0, 64)};
+  const recent = {schema: 1, generation: 66, receipts: rows.slice(2)};
+  const retained = {throughGeneration: 66, throughId: "audit-140", includedReceipts: 64,
+    missingReceipts: 2, pairedReceipts: 64};
+  assert.deepEqual(replay(recent).ledgerCoverage, retained);
+  assert.deepEqual(orderHeadroomHistory([recent, recent]).ledgerCoverage, retained);
+  const history = [recent, early, recent];
+  const full = {...retained, includedReceipts: 66, missingReceipts: 0, pairedReceipts: 66};
+  assert.deepEqual(replayHistory(history).ledgerCoverage, full);
+  // Later rows without a declared generation cannot extend the known ledger.
+  const tail = {schema: 1, receipts: [{...receipt("archive", true, true), id: "audit-150"}]};
+  assert.deepEqual(replayHistory([...history, tail]).ledgerCoverage, full);
+  assert.equal(replay(tail).ledgerCoverage, undefined);
+
+  delete rows[0].evidence.boot.elapsedMs;
+  const pairs = history.map(snapshot => {
+    const bytes = JSON.stringify(snapshot);
+    return [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", rows: [],
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex")})];
+  });
+  for (const evaluate of [() => replayHistory(history), () => replayTimingHistory(pairs)]) {
+    assert.throws(evaluate, error => {
+      assert.deepEqual(error.ledgerCoverage, {...full, pairedReceipts: 65});
+      assert.equal(error.v1ModeledDelayMs, 66 * 29);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
   }
 });
