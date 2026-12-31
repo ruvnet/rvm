@@ -4735,7 +4735,8 @@ test("three individually possible omissions can be impossible under one deadline
         assert.deepEqual(error.fixedOrder25PctOmissionBounds, [{
           fixedOrder: second + "First", timings: [a, b, c].map(({id}) => ({id, diagnostic: first})),
           minimumTotalElapsedMs: {numerator: "36", denominator: 6},
-          ruledOut: token !== "0.99999999999999999"
+          ruledOut: token !== "0.99999999999999999",
+          ...(token === "0.99999999999999999" ? {minimumSecondLargestMs: {numerator: "12", denominator: 6}} : {})
         }]);
         assert.equal(error.observedDelayMs, undefined);
         return true;
@@ -7211,5 +7212,36 @@ test("a short first deadline forces another missing check above the pooled avera
     const score = run(...rows);
     assert.equal(score.observedDelayMs, 24);
     assert.ok(!score.fixedDuration25PctExclusions.includes(second + "First"));
+  }
+});
+
+test("a gain that survives every single omission needs two sufficiently slow checks", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const rows = [3, 6, 9].map((ms, i) => {
+      const row = receipt(first, first === "archive", first === "boot");
+      row.id = "audit-" + (i + 1);
+      delete row.evidence[first].elapsedMs;
+      row.evidence[second].elapsedMs = ms;
+      return row;
+    });
+    // Omitting the longest missing check leaves two whose sum must
+    // reach at least (3 + 6) / 3 ms, whichever receipt was omitted.
+    assert.throws(() => run(...rows), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      const [bound] = error.fixedOrder25PctOmissionBounds;
+      assert.deepEqual(bound.minimumSecondLargestMs, {numerator: "9", denominator: 6});
+      return true;
+    });
+
+    function verify(durations, survives) {
+      rows.forEach((row, i) => { row.evidence[first].elapsedMs = durations[i]; });
+      const meetsTarget = sample => !run(...sample).fixedDuration25PctExclusions.includes(second + "First");
+      assert.ok(meetsTarget(rows));
+      assert.equal(rows.every(omit => meetsTarget(rows.filter(row => row !== omit))), survives);
+    }
+    // Same total. Only the second allocation survives removing the outlier.
+    verify([1, 1, 4.5], false);
+    verify([1.5, 1.5, 3.5], true);
   }
 });
