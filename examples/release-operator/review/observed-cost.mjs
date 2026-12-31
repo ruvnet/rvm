@@ -772,7 +772,29 @@ function startupP95LeavePairOut(receipts, sorted) {
   return pairs ? {pairs, changedPairs, remainingCases, rank, minimum, maximum} : null;
 }
 
-function guestStartupChanges(receipts, generations) {
+// Consecutive observations can straddle empty slots or missing committed
+// receipts. Walk ledger intervals once without expanding the slots in a gap.
+// Bounds are per gap. Several gaps can share the same unseen generations.
+function receiptGaps(receipts, generations) {
+  const gaps = new Map();
+  const intervals = generationIntervals(receipts, generations);
+  let interval = intervals.next().value;
+  for (let i = 1; i < receipts.length; i++) {
+    const from = receipts[i - 1].id;
+    const toSlot = Number(receipts[i].id.slice(6));
+    const missingSlots = toSlot - Number(from.slice(6)) - 1;
+    if (!missingSlots) continue;
+    while (interval && interval.right < toSlot) interval = intervals.next().value;
+    const missingCommittedCountBounds = interval ? {
+      lower: Math.max(0, missingSlots - interval.skippedSlots),
+      upper: Math.min(missingSlots, interval.unseen)
+    } : {lower: 0, upper: missingSlots};
+    gaps.set(from, {missingSlots, missingCommittedCountBounds});
+  }
+  return gaps;
+}
+
+function guestStartupChanges(receipts, gaps) {
   const group = () => ({pairs: 0, largestIncrease: null, largestDecrease: null});
   const result = {adjacent: group(), acrossGaps: group()};
   for (const {from, to, adjacent, deltaMs} of guestStartupPairs(receipts)) {
@@ -783,22 +805,8 @@ function guestStartupChanges(receipts, generations) {
     if (deltaMs < (bucket.largestDecrease?.deltaMs ?? 0))
       bucket.largestDecrease = {from, to, deltaMs};
   }
-  // Only the extrema need context. Bound omitted commits from the enclosing
-  // ledger interval without enumerating slots or assigning them durations.
   for (const change of [result.acrossGaps.largestIncrease, result.acrossGaps.largestDecrease]) {
-    if (!change) continue;
-    const from = Number(change.from.slice(6)), to = Number(change.to.slice(6));
-    const missing = to - from - 1;
-    change.missingSlots = missing;
-    change.missingCommittedCountBounds = {lower: 0, upper: missing};
-    for (const {left, right, unseen, skippedSlots} of generationIntervals(receipts, generations)) {
-      if (left <= from && right >= to) {
-        change.missingCommittedCountBounds = {
-          lower: Math.max(0, missing - skippedSlots), upper: Math.min(missing, unseen)
-        };
-        break;
-      }
-    }
+    if (change) Object.assign(change, gaps.get(change.from));
   }
   return result;
 }
@@ -1646,11 +1654,11 @@ function disjointFollowupBounds(rows, complete, span, fixedOrderFailures) {
 
 // Count every exclusive failure before selecting comparable outcomes.
 // A window boundary says nothing about events beyond the scored sample.
-function immediateFailureFollowups(receipts, fixedOrderFailures) {
+function immediateFailureFollowups(receipts, fixedOrderFailures, gaps) {
   const groups = {archive: [], boot: []};
   const coverage = [];
   for (const previousFailure of ["archive", "boot"]) {
-    const gapIds = [], planChangeIds = [], windowEndIds = [];
+    const gapIds = [], planChangeIds = [], windowEndIds = [], gapEndpoints = [];
     const rows = groups[previousFailure];
     let exclusiveFailures = 0;
     for (const [i, {id, evidence: first}] of receipts.entries()) {
@@ -1658,13 +1666,19 @@ function immediateFailureFollowups(receipts, fixedOrderFailures) {
       exclusiveFailures++;
       const next = receipts[i + 1];
       if (!next) windowEndIds.push(id);
-      else if (Number(next.id.slice(6)) - Number(id.slice(6)) !== 1) gapIds.push(id);
-      else if (!samePlan(first, next.evidence)) planChangeIds.push(id);
+      else if (gaps.has(id)) {
+        // The later outcome describes only the endpoint. Never add it to
+        // the immediate followups, even when no committed receipt is missing.
+        gapIds.push(id);
+        gapEndpoints.push({failureId: id, nextObservedId: next.id,
+          nextObservedOutcome: diagnosticOutcome(next.evidence),
+          samePlanAtEndpoints: samePlan(first, next.evidence), ...gaps.get(id)});
+      } else if (!samePlan(first, next.evidence)) planChangeIds.push(id);
       else rows.push(next);
     }
     if (exclusiveFailures > rows.length) {
       coverage.push({previousFailure, exclusiveFailures, comparable: rows.length,
-        gapIds, planChangeIds, windowEndIds});
+        gapIds, planChangeIds, windowEndIds, ...(gapEndpoints.length ? {gapEndpoints} : {})});
     }
   }
   return {coverage, outcomes: summarizeFollowups(groups, 1, fixedOrderFailures)};
@@ -2644,7 +2658,8 @@ function replayReceipts(receipts, previousSlot = -1,
   const sensitivity = omissions.length ? {fixedDurationAlternatingFailureOmissions: omissions} : {};
   const clusters = failureOmissions(receipts, fixedOrderFailures, full, ledgerLimits, true);
   if (clusters.length) sensitivity.fixedDurationFailureClusterOmissions = clusters;
-  const immediate = immediateFailureFollowups(receipts, fixedOrderFailures);
+  const gaps = receiptGaps(receipts, startupGenerations);
+  const immediate = immediateFailureFollowups(receipts, fixedOrderFailures, gaps);
   if (immediate.coverage.length) sensitivity.immediateFollowupCoverage = immediate.coverage;
   if (immediate.outcomes.length) sensitivity.immediateFollowups = immediate.outcomes;
   const followups = recoveryFollowups(receipts, fixedOrderFailures);
@@ -2720,7 +2735,7 @@ function replayReceipts(receipts, previousSlot = -1,
     error.v1ArchiveMeanAbsoluteErrorLowerMs = archiveErrorLower.mean(receipts.length);
     error.v1BootMeanAbsoluteErrorLowerMs = bootErrorLower.mean(receipts.length);
     const count = startup.length;
-    error.guestStartupChanges = guestStartupChanges(receipts, startupGenerations);
+    error.guestStartupChanges = guestStartupChanges(receipts, gaps);
     error.guestStartupP95LeavePairOut = startupP95LeavePairOut(receipts, startup);
     error.guestStartupWithoutFullBoot = {
       cases: count,
