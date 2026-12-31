@@ -4261,6 +4261,46 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "audit-1"):
             replay_grid_orders(checkpoint, paired_costs=True)
 
+    def test_incomplete_audit_identifies_source_without_scoring(self):
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from reversal_lag import replay_grid_orders, replay_timing_files
+
+        rows = [probe_row(i) for i in range(1, 66)]
+        target = dict(schema=1, generation=65, lastSlot=65, receipts=rows[1:])
+        raw = json.dumps(target).encode()
+        earlier = dict(schema=1, generation=64, lastSlot=64, receipts=rows[:64])
+        del rows[0]["evidence"]["boot"]
+        prior = json.dumps(earlier).encode()
+        reason = "Invalid boot outcome at audit-1 in checkpoint 64, index 0"
+        with self.assertRaisesRegex(ValueError, reason):
+            replay_timing_files(raw, [], earlier_checkpoints=[prior],
+                                recover_warmup=True, request_pairs=True)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "history.json"
+            path.write_bytes(prior)
+            run = subprocess.run([sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                                  "--checkpoint", str(path), "--timing-bounds"],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertEqual(run.stdout, "")
+            self.assertEqual(run.stderr, reason + "\n")
+
+        for bad in (None, {}, dict(id=[]), dict(probe_row(2), evidence=None)):
+            target["receipts"][0] = bad
+            with self.assertRaisesRegex(ValueError, "checkpoint 65, index 0"):
+                replay_grid_orders(target, paired_costs=True)
+        for name in ("archive", "boot"):
+            for bad in (None, [], {}, {"ok": 1}):
+                target["receipts"][0] = row = probe_row(2)
+                row["evidence"][name] = bad
+                with self.assertRaisesRegex(ValueError, f"Invalid {name} outcome at audit-2"):
+                    replay_grid_orders(target, paired_costs=True)
+
     def test_checkpoint_cli_rejects_conflicting_outcomes(self):
         import subprocess
         import sys
