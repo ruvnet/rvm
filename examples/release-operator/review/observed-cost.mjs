@@ -510,16 +510,18 @@ function orderDifferenceTotals(receipts) {
   };
 }
 
+function compareClockParts({whole, digits}, other) {
+  return Math.sign(whole - other.whole) ||
+    (digits === other.digits ? 0 : digits < other.digits ? -1 : 1);
+}
+
 function readDifference(forward, reverse) {
   const sign = forward.compare(0);
   const {whole, digits} = forward.parts();
   return {
     whole, digits, sign,
     selected: sign <= 0 ? "archiveFirst" : "bootFirst",
-    compare(other) {
-      return Math.sign(whole - other.whole) ||
-        (digits === other.digits ? 0 : digits < other.digits ? -1 : 1);
-    },
+    compare: other => compareClockParts({whole, digits}, other),
     milliseconds() {
       const magnitude = sign < 0 ? reverse.parts() : {whole, digits};
       return sign * Number(magnitude.whole + "." + magnitude.digits);
@@ -1918,32 +1920,41 @@ export function v1UnderestimatesCheck(evidence, check) {
   return compareDurations(evidence[check], {elapsedMs: v1Costs[check]}) > 0;
 }
 
-export function v1UnderestimatesReportingDelay(evidence) {
-  const [first, second] = evidence.order;
-  if (!evidence[first].ok) return v1UnderestimatesCheck(evidence, first);
-  return sumExceedsCost(evidence[first], evidence[second], v1ReportingDelayMs(evidence, first));
+// Compare residuals before converting them to displayed milliseconds.
+// The clock already holds the original decimal digits, including borrows.
+function errorMagnitude(clock, offset = 0) {
+  const parts = clock.parts();
+  const whole = parts.whole + offset, digits = parts.digits;
+  return {
+    whole, digits, ms: Number(whole + "." + digits),
+    compare: other => compareClockParts({whole, digits}, other)
+  };
 }
 
-function sumExceedsCost(a, b, cost) {
-  if (a.elapsedMs === 0 || b.elapsedMs === 0)
-    return compareDurations(a.elapsedMs === 0 ? b : a, {elapsedMs: cost}) > 0;
+// A failed first check ends reporting even if the second timing is absent.
+// For unknown reporting times this compares only the minimum with v1.
+export function v1ReportingError(evidence) {
+  const [first] = evidence.order;
+  return costError(evidence, evidence[first].ok ? evidence.order : [first], v1ReportingDelayMs(evidence, first));
+}
 
-  // Two positive decimals can round in opposite directions. Add digits
-  // from the least significant place, retaining only the carry and whether
-  // any fractional remainder survives. Work is linear in the source length.
-  const [x, xe] = durationKey(a, "elapsedMs").split("e");
-  const [y, ye] = durationKey(b, "elapsedMs").split("e");
-  const xp = x.length + Number(xe), yp = y.length + Number(ye);
-  let carry = 0, fraction = false;
-  for (let place = Math.min(Number(xe), Number(ye)); place < 0; place++) {
-    const sum = carry + Number(x[xp - place - 1] ?? 0) + Number(y[yp - place - 1] ?? 0);
-    if (sum % 10) fraction = true;
-    carry = Math.floor(sum / 10);
+export function v1CheckError(evidence, check) {
+  return costError(evidence, [check], v1Costs[check]);
+}
+
+function costError(evidence, checks, cost) {
+  function residual(direction) {
+    const clock = workClock(-direction * cost);
+    for (const check of checks) clock.chargeCheck(evidence, check, direction);
+    return clock;
   }
-  // Validated durations are capped at one day, so integer parts fit exactly.
-  const whole = (digits, point) => point <= 0 ? 0 : Number(digits.slice(0, point).padEnd(point, "0"));
-  const total = whole(x, xp) + whole(y, yp) + carry;
-  return total > cost || (total === cost && fraction);
+  const delta = residual(1);
+  const sign = delta.compare(0);
+  return {sign, magnitude: errorMagnitude(sign < 0 ? residual(-1) : delta)};
+}
+
+export function v1UnderestimatesReportingDelay(evidence) {
+  return v1ReportingError(evidence).sign > 0;
 }
 
 function diagnosticCosts(receipts, complete) {
@@ -2023,7 +2034,7 @@ function replayReceipts(receipts, previousSlot = -1,
   const diagnosticLower = [], diagnosticUpper = elapsedUpperBound();
   let afterFailureMeasured = 0, afterFailureModeledMs = 0;
   const missingFailureDelayTimingIds = {archive: [], boot: []};
-  let largestErrorTerms = [];
+  let largestMagnitude = null;
   let largestErrorLower = null;
   const underestimateGroups = new Map();
   const reportingUnderestimates = {lower: 0, upper: 0};
@@ -2223,11 +2234,25 @@ function replayReceipts(receipts, previousSlot = -1,
     const e = receipt.evidence;
     const [first, second] = e.order;
     row.window = orderWindowsByLedger.get(ledgerLimits)?.get(receipt.id);
+    const limit = ledgerLimits.get(receipt.id);
+    const slotElapsedMs = limit?.elapsedMs ?? row.slotElapsedMs;
+    // Replace only the checks being compared with their v1 cost.
+    // Reserve the remaining ledger work, including review and any
+    // check after a failure. A zero shortfall at the exclusive end
+    // precludes a strict underestimate. Null means it still fits.
+    function deadlineShortfall(cost, checks) {
+      if (slotElapsedMs === undefined) return null;
+      const budget = limit?.budget;
+      const reserved = budget?.tieClock() ?? workClock();
+      if (!budget) reserved.charge(e);
+      for (const check of checks) reserved.chargeCheck(e, check, -1);
+      const available = (budget?.duration ?? slotElapsedMs + 1) - cost;
+      return reserved.compare(available) < 0 ? null : errorMagnitude(reserved, -available);
+    }
     // A ledger window has already reserved the minimum work of both
     // checks and the review. Only the additional time to reach v1
     // competes with other receipts, separately for each statistic.
-    function countPossible(bounds, cost, checks, fitsAlone) {
-      if (!row.window && !fitsAlone) return;
+    function countPossible(bounds, cost, checks) {
       bounds.upper++;
       if (!row.window) return;
       const gap = workClock(cost);
@@ -2236,8 +2261,6 @@ function replayReceipts(receipts, previousSlot = -1,
       if (!underestimateGroups.has(bounds)) underestimateGroups.set(bounds, []);
       underestimateGroups.get(bounds).push({window: row.window, ...gap.parts()});
     }
-    const limit = ledgerLimits.get(receipt.id);
-    const slotElapsedMs = limit?.elapsedMs ?? row.slotElapsedMs;
     const occupiedTerms = limit ? [...limit.reserved, ...reviewTerms] : reviewTerms;
     const availableTerms = slotElapsedMs === undefined ? [] :
       [slotElapsedMs + 1, ...occupiedTerms.map(ms => -ms)];
@@ -2255,36 +2278,19 @@ function replayReceipts(receipts, previousSlot = -1,
     const nextLower = second === "boot" ? bootLower : archiveLower;
     // A first failure fixes the reporting time even if the second timing is absent.
     const delayTerms = [firstLower, e[first].ok ? nextLower : 0, -modeledDelay];
-    const delayDeltaLower = sumPairedDeltas(delayTerms);
     const reportingTimeKnown = complete || (!e[first].ok && e[first].elapsedMs !== undefined);
-    let errorTerms = delayTerms;
-    // When only one check is measured, keep its original decimal token.
-    // A rounded tie with v1 can hide a strict underestimate even at the
-    // minimum possible duration of the missing check. Never score that floor.
-    let underestimated = delayDeltaLower > 0;
-    if (reportingTimeKnown) underestimated = v1UnderestimatesReportingDelay(e);
-    else if (e[first].ok && delayDeltaLower === 0) {
-      underestimated = sumExceedsCost(
-        e.archive.elapsedMs === undefined ? {elapsedMs: archiveLower} : e.archive,
-        e.boot.elapsedMs === undefined ? {elapsedMs: bootLower} : e.boot,
-        modeledDelay
-      );
-    }
-    if (underestimated) reportingUnderestimates.lower++;
+    const residual = v1ReportingError(e);
+    let magnitude = residual.magnitude;
+    if (residual.sign > 0) reportingUnderestimates.lower++;
     if (reportingTimeKnown) {
-      if (underestimated) reportingUnderestimates.upper++;
-      if (delayDeltaLower < 0) errorTerms = delayTerms.map(ms => -ms);
+      if (residual.sign > 0) reportingUnderestimates.upper++;
     } else {
-      // The exclusive deadline reserves the second probe even after a first failure.
-      const deadlineTerms = slotElapsedMs === undefined ? [] : [
-        modeledDelay, -(slotElapsedMs + 1), ...occupiedTerms, e[first].ok ? 0 : nextLower
-      ];
-      const overestimateLower = sumPairedDeltas(deadlineTerms);
-      countPossible(reportingUnderestimates, modeledDelay, e[first].ok ? e.order : [first],
-        slotElapsedMs === undefined || overestimateLower < 0);
-      if (delayDeltaLower <= 0) errorTerms = overestimateLower > 0 ? deadlineTerms : [];
+      const checks = e[first].ok ? e.order : [first];
+      const shortfall = deadlineShortfall(modeledDelay, checks);
+      if (!shortfall) countPossible(reportingUnderestimates, modeledDelay, checks);
+      if (residual.sign <= 0) magnitude = shortfall ?? errorMagnitude(workClock());
     }
-    const absoluteErrorLowerMs = sumPairedDeltas(errorTerms);
+    const absoluteErrorLowerMs = magnitude.ms;
     reportingErrorLower.push(absoluteErrorLowerMs);
     reportingMeanError.add(limit?.budget, reportingTimeKnown, delayTerms, absoluteErrorLowerMs);
     if (outcome !== "bothPassed") {
@@ -2293,9 +2299,8 @@ function replayReceipts(receipts, previousSlot = -1,
     }
     // Compare the original terms so display rounding cannot create a false tie.
     // Chronological order keeps the earliest witness on an exact positive tie.
-    if (absoluteErrorLowerMs > 0 &&
-        sumPairedDeltas([...errorTerms, ...largestErrorTerms.map(ms => -ms)]) > 0) {
-      largestErrorTerms = errorTerms;
+    if ((magnitude.whole || magnitude.digits) && (!largestMagnitude || magnitude.compare(largestMagnitude) > 0)) {
+      largestMagnitude = magnitude;
       largestErrorLower = {receiptId: receipt.id, absoluteErrorLowerMs};
     }
     // Subtract the other probe and review together before rounding the budget.
@@ -2325,36 +2330,29 @@ function replayReceipts(receipts, previousSlot = -1,
     const interval = {reportingLower, reportingUpper, modeledDelay, missingTimings, budget: limit?.budget};
     reportingIntervals.push(interval);
     if (outcome !== "bothPassed") failureIntervals.push(interval);
-    // Distance from the v1 cost to the feasible full boot duration interval.
-    const measuredBootLower = e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0);
-    // Compare the available time with v1 before rounding the remaining budget.
-    const upperMinusV1 = (check, otherLower) => e[check].elapsedMs !== undefined
-      ? e[check].elapsedMs - v1Costs[check]
-      : slotElapsedMs === undefined ? maxDurationMs - v1Costs[check] : sumPairedDeltas([
-        ...availableTerms, -otherLower, -v1Costs[check]
-      ]);
-    // Both checks run even after a first failure. Count each separately
-    // from reporting delay and exclude ties with the fixed v1 cost.
-    function countUnderestimates(bounds, check, measured, upperDelta) {
-      if (e[check].elapsedMs !== undefined) {
-        if (v1UnderestimatesCheck(e, check)) {
+    // Both probes run even on a first failure. Apply the same deadline
+    // comparison to each probe and to its reporting delay.
+    function recordCheckError(bounds, errors, check, minimum) {
+      const cost = v1Costs[check];
+      const known = e[check].elapsedMs !== undefined;
+      let floor;
+      if (known) {
+        const error = v1CheckError(e, check);
+        if (error.sign > 0) {
           bounds.lower++;
           bounds.upper++;
         }
-        return;
+        floor = error.magnitude.ms;
+      } else {
+        if (minimum > cost) bounds.lower++;
+        const shortfall = deadlineShortfall(cost, [check]);
+        if (!shortfall) countPossible(bounds, cost, [check]);
+        floor = Math.max(minimum - cost, shortfall?.ms ?? 0);
       }
-      const cost = v1Costs[check];
-      if (measured > cost) bounds.lower++;
-      countPossible(bounds, cost, [check], upperDelta > 0);
+      errors.add(limit?.budget, known, [minimum, -cost], floor);
     }
-    const archiveUpperMinusV1 = upperMinusV1("archive", bootLower);
-    const bootUpperMinusV1 = upperMinusV1("boot", archiveLower);
-    countUnderestimates(v1ArchiveUnderestimatedCases, "archive", archiveLower, archiveUpperMinusV1);
-    countUnderestimates(v1BootUnderestimatedCases, "boot", measuredBootLower, bootUpperMinusV1);
-    archiveErrorLower.add(limit?.budget, e.archive.elapsedMs !== undefined, [archiveLower, -v1Costs.archive],
-      Math.max(0, archiveLower - v1Costs.archive, -archiveUpperMinusV1));
-    bootErrorLower.add(limit?.budget, e.boot.elapsedMs !== undefined, [bootLower, -v1Costs.boot],
-      Math.max(0, measuredBootLower - v1Costs.boot, -bootUpperMinusV1));
+    recordCheckError(v1ArchiveUnderestimatedCases, archiveErrorLower, "archive", archiveLower);
+    recordCheckError(v1BootUnderestimatedCases, bootErrorLower, "boot", e.boot.ok ? bootLower : (e.boot.elapsedMs ?? 0));
     if (!e.archive.ok || !e.boot.ok) fixedOrderFailures.push({
       window: row.window,
       id: receipt.id, evidence: e, slotElapsedMs, budget: limit?.budget, archiveFailed: !e.archive.ok, bootFailed: !e.boot.ok,
