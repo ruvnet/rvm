@@ -67,7 +67,7 @@ function summarize({ receipts, score }) {
   const measuredDurations = [];
   const absoluteReportingErrors = [];
   const jointFailureV1Order = {cases: 0, agreed: 0, reversed: 0, tied: 0};
-  const jointFailurePenalties = [];
+  const reversedJointFailures = [];
   let largestV1ReportingDelayError = null;
   let largestMagnitude = null;
   let underestimatedReportingDelays = 0;
@@ -80,7 +80,8 @@ function summarize({ receipts, score }) {
   let failingCases = 0;
   const slowestFailureByFirstCheck = {archive: null, boot: null};
   const slowestDelay = {archive: null, boot: null};
-  for (const { id, evidence } of receipts) {
+  for (const row of receipts) {
+    const {id, evidence} = row;
     const {archive, boot, order: [first, second]} = evidence;
     if (!archive.ok && !boot.ok) {
       // Either check reports a failure immediately upon completion.
@@ -89,8 +90,9 @@ function summarize({ receipts, score }) {
       jointFailureV1Order.cases++;
       if (comparison > 0) {
         jointFailureV1Order.reversed++;
-        // Count using source precision, but report milliseconds at replay precision.
-        jointFailurePenalties.push(Math.abs(archive.elapsedMs - boot.elapsedMs));
+        // v1 favors the same check on every joint failure. All reversals
+        // have the same sign, so pool their source decimals before rounding.
+        reversedJointFailures.push(row);
       } else if (comparison < 0) jointFailureV1Order.agreed++;
       else jointFailureV1Order.tied++;
     }
@@ -173,7 +175,8 @@ function summarize({ receipts, score }) {
       bootFirstMs: failureMeans.bootFirst.reportingDelay
     } : null,
     jointFailureV1Order: jointFailureV1Order.cases
-      ? {...jointFailureV1Order, excessDelayMs: sumPairedDeltas(jointFailurePenalties)} : null,
+      ? {...jointFailureV1Order, excessDelayMs: Math.abs(trainingDifference(reversedJointFailures).milliseconds())}
+      : null,
     model: "fixed-duration-order-headroom-v1", cases, failingCases,
     failureReportingDelay: failingCases ? {
       cases: failingCases, observedMs: sumPairedDeltas(failureReportingTerms), v1ModeledMs: failureModeledMs
