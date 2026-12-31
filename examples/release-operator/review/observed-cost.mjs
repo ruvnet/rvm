@@ -2130,6 +2130,21 @@ function diagnosticCosts(receipts, complete) {
   return {measuredDiagnosticCosts, pairedArchiveMinusBoot, pairedDurationByFirstCheck, pairedGapMeanAbsoluteErrorMs};
 }
 
+// Count committed audits, not elapsed slots. Only the prefix through the last
+// declared generation has a known denominator. Overlapping rows are already deduplicated.
+function ledgerCoverageThroughLastGeneration(rows, generations) {
+  if (!generations?.size) return;
+  const last = rows.findLastIndex(({receipt}) => generations.has(receipt.id));
+  if (last < 0) return;
+  const throughId = rows[last].receipt.id;
+  const throughGeneration = generations.get(throughId);
+  const includedReceipts = last + 1;
+  let pairedReceipts = 0;
+  for (let i = 0; i <= last; i++) if (rows[i].complete) pairedReceipts++;
+  return {throughGeneration, throughId, includedReceipts,
+    missingReceipts: throughGeneration - includedReceipts, pairedReceipts};
+}
+
 function replayReceipts(receipts, previousSlot = -1,
     {singleRetainedHistory = false, generationById, startupGenerations = generationById, ledgerLimits = new Map()} = {}) {
   const validated = [];
@@ -2584,6 +2599,9 @@ function replayReceipts(receipts, previousSlot = -1,
     v1ModeledMs: afterFailureModeledMs
   } : null;
   validateDeliveryHistory(receipts, singleRetainedHistory, generationById);
+  // A holdout intentionally excludes training receipts.
+  const ledgerCoverage = previousSlot < 0
+    ? ledgerCoverageThroughLastGeneration(validated, startupGenerations) : undefined;
   // Rank the same receipts independently for each metric. The v1 percentile
   // need not come from the audit that determines the observed percentile.
   const rank = Math.ceil(95 * receipts.length / 100);
@@ -2641,6 +2659,7 @@ function replayReceipts(receipts, previousSlot = -1,
   if (coverage.complete !== coverage.total) {
     const error = new Error("Full paired check durations required");
     error.coverage = coverage;
+    if (ledgerCoverage) error.ledgerCoverage = ledgerCoverage;
     // Keep independent endpoints for the separate recovery scenarios.
     const upperBounds = ranked("reportingUpper");
     const upperMs = sharedReportingUpper(reportingIntervals, rank);
@@ -2791,6 +2810,7 @@ function replayReceipts(receipts, previousSlot = -1,
     throw error;
   }
   return {model:"observed-cost-replay-v1", cases:receipts.length,
+    ...(ledgerCoverage ? {ledgerCoverage} : {}),
     ...diagnosticCosts(receipts, coverage.complete),
     // With both full durations present every lower endpoint is exact.
     reportingDelayP95: {rank, observedMs: lowerMs, v1ModeledMs},
@@ -3272,6 +3292,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, ...provenance()}));
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds,
+        ledgerCoverage: error.ledgerCoverage,
         missingTimingRequests: missingTimingRequests(error.missingTimingIds, timingSources),
         failureDelayTimingRequests: missingTimingRequests(error.missingFailureDelayTimingIds, timingSources),
         orderDifferenceTimingRequests: missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources),
