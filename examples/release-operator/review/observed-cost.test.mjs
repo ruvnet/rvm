@@ -7044,6 +7044,11 @@ test("prior day controls include failed audits and expose overlapping recovery c
       {priorDayId: "audit-5", priorDayOutcome: "bootFailedOnly", followupId: "audit-9", followupOutcome: "bootFailedOnly"}
     ],
     maxDisjointComparisons: 1, fullyTimedComparisons: 2,
+    // Either window alone covers the maximum. The measured change
+    // reverses sign depending on which of the two we keep.
+    disjointBootFirstAdvantageChangeMs: {
+      v1: {lower: 0, upper: 24}, fixedDuration: {lower: -40, upper: 10}
+    },
     v1BootFirstMinusArchiveFirstMs: {priorDay: -24, afterRecovery: -48},
     fixedDurationBootFirstMinusArchiveFirstMs: {priorDay: -50, afterRecovery: -20}
   };
@@ -7052,7 +7057,8 @@ test("prior day controls include failed audits and expose overlapping recovery c
   assert.deepEqual(read(run(...rows)), expected);
   assert.deepEqual(read(replayHistory(history)), expected);
   assert.deepEqual(read(orderHeadroomHistory(history)), expected);
-  const partial = {...expected, fullyTimedComparisons: 1, fixedDurationBootFirstMinusArchiveFirstMs: null};
+  const partial = {...expected, fullyTimedComparisons: 1, fixedDurationBootFirstMinusArchiveFirstMs: null,
+    disjointBootFirstAdvantageChangeMs: {v1: {lower: 0, upper: 24}, fixedDuration: null}};
   delete rows[4].evidence.archive.elapsedMs;
   const incomplete = error => {
     assert.deepEqual(read(error), partial);
@@ -7106,6 +7112,75 @@ test("prior day comparisons preserve every outcome in both orders across separat
     for (const modeled of [true, false]) {
       const key = modeled ? "v1BootFirstMinusArchiveFirstMs" : "fixedDurationBootFirstMinusArchiveFirstMs";
       assert.deepEqual(comparison[key], {priorDay: 2 * difference(2, modeled), afterRecovery: 2 * difference(6, modeled)});
+      const change = 2 * (difference(2, modeled) - difference(6, modeled));
+      assert.deepEqual(comparison.disjointBootFirstAdvantageChangeMs[modeled ? "v1" : "fixedDuration"],
+        {lower: change, upper: change});
+    }
+  }
+});
+
+test("disjoint contrast prioritizes coverage over one extreme comparison", () => {
+  // Windows ending at 7 and 14 share nothing. The one ending at 9
+  // overlaps both. Its 100 ms control cannot enter a maximum set.
+  const rows = recoverySequence([null, null, null, null, "boot", null, "boot",
+    null, null, null, null, "boot", null, "archive"]);
+  rows[4].evidence.archive.elapsedMs = 100;
+  rows[6].evidence.archive.elapsedMs = 10;
+  rows[13].evidence.boot.elapsedMs = 12;
+  const result = run(...rows).recoveryFollowups[0].priorDayComparison;
+  assert.deepEqual(result.matches.map(m => m.followupId), ["audit-7", "audit-9", "audit-14"]);
+  assert.equal(result.maxDisjointComparisons, 2);
+  assert.deepEqual(result.disjointBootFirstAdvantageChangeMs,
+    {v1: {lower: 19, upper: 19}, fixedDuration: {lower: -2, upper: -2}});
+});
+
+test("disjoint contrast subtracts paired source decimals before rounding", () => {
+  const rows = recoverySequence([null, null, "boot", null, "boot", null, "boot"]);
+  rows[2].evidence.archive.elapsedMs = 10;
+  rows[6].evidence.archive.elapsedMs = "measured";
+  const raw = JSON.stringify({schema: 1, receipts: rows}).replace('"measured"', "10.0000000000000001");
+  const data = replay(parseReplaySource(raw)).recoveryFollowups[0].priorDayComparison;
+  assert.deepEqual(data.fixedDurationBootFirstMinusArchiveFirstMs, {priorDay: -10, afterRecovery: -10});
+  assert.deepEqual(data.disjointBootFirstAdvantageChangeMs,
+    {v1: {lower: 0, upper: 0}, fixedDuration: {lower: 1e-16, upper: 1e-16}});
+});
+
+test("disjoint contrast matches exhaustive subsets at six and seven slot boundaries", () => {
+  const gaps = [5, 6, 7, 8];
+  for (const a of gaps) for (const b of gaps) for (const c of gaps) {
+    // Each exclusive boot failure is followed by two passes. Vary the
+    // earlier control, always keeping the preceding two slots clean.
+    const ends = [6, 6 + a, 6 + a + b, 6 + a + b + c];
+    const failures = Array(ends.at(-1) + 1).fill(null);
+    for (const [i, end] of ends.entries()) {
+      failures[end - 2] = "boot";
+      failures[end - 4] = ["archive", "both", null, "archive"][i];
+    }
+    const rows = recoverySequence(failures);
+    for (const [i, row] of rows.entries()) {
+      row.evidence.archive.elapsedMs = i + 1;
+      row.evidence.boot.elapsedMs = 35 - i;
+    }
+    const result = run(...rows).recoveryFollowups.find(g => g.previousFailure === "boot").priorDayComparison;
+    assert.deepEqual(result.matches.map(m => m.followupId), ends.map(i => "audit-" + (i + 1)));
+    const feasible = [];
+    for (let mask = 0; mask < 16; mask++) {
+      const chosen = ends.filter((_, i) => mask & (1 << i));
+      const slots = chosen.flatMap(end => rows.slice(end - 6, end + 1).map(row => row.id));
+      if (new Set(slots).size === slots.length) feasible.push(chosen);
+    }
+    const largest = Math.max(...feasible.map(set => set.length));
+    assert.equal(result.maxDisjointComparisons, largest);
+    for (const key of ["v1", "fixedDuration"]) {
+      const score = i => {
+        const {archive, boot} = rows[i].evidence;
+        const am = key === "v1" ? 24 : archive.elapsedMs, bm = key === "v1" ? 5 : boot.elapsedMs;
+        return (archive.ok ? am + bm : am) - (boot.ok ? am + bm : bm);
+      };
+      const values = feasible.filter(set => set.length === largest)
+        .map(set => set.reduce((sum, end) => sum + score(end) - score(end - 4), 0));
+      assert.deepEqual(result.disjointBootFirstAdvantageChangeMs[key],
+        {lower: Math.min(...values), upper: Math.max(...values)});
     }
   }
 });
