@@ -6947,3 +6947,81 @@ test("v1 counts agree with exhaustive choices across four reviewed completion ti
     });
   }
 });
+
+test("decimal reporting errors agree across paired replay and incomplete histories", () => {
+  for (const first of ["archive", "boot"]) {
+    const row = receipt(first, first === "archive", first === "boot");
+    const raw = JSON.stringify({schema: 1, receipts: [row]});
+    const missing = {...receipt("archive", false, true), id: "audit-2"};
+    missing.evidence.archive.elapsedMs = 24;
+    delete missing.evidence.boot.elapsedMs;
+    for (const [token, delta] of [["28.9", 0], ["28.9000000000000001", 1e-16],
+                                   ["28.8999999999999999", -1e-16]]) {
+      const snapshot = parseReplaySource(raw.replace("13.25", "0.1").replace("45.75", token));
+      const score = replay(snapshot);
+      assert.equal(score.observedDelayMs, 29);
+      assert.equal(score.v1ModeledDelayMs, 29);
+      assert.equal(score.v1ReportingDelayAbsoluteErrorP95Ms, Math.abs(delta));
+      assert.equal(score.v1FailureDelayAbsoluteErrorP95.observedMs, Math.abs(delta));
+      const report = orderHeadroomHistory([snapshot, snapshot]);
+      assert.equal(report.v1ReportingDelayMeanAbsoluteErrorMs, Math.abs(delta));
+      assert.deepEqual(report.largestV1ReportingDelayError,
+        delta ? {receiptId: "audit-1", observedMinusV1Ms: delta} : null);
+      assert.throws(() => replayHistory([snapshot, {schema: 1, receipts: [missing]}]), error => {
+        assert.equal(error.observedDelayMs, undefined);
+        assert.equal(error.v1ReportingDelayAbsoluteErrorP95LowerMs, Math.abs(delta));
+        assert.equal(error.v1ReportingDelayMeanAbsoluteErrorLowerMs, Math.abs(delta) / 2);
+        assert.deepEqual(error.largestV1ReportingDelayErrorLower,
+          delta ? {receiptId: "audit-1", absoluteErrorLowerMs: Math.abs(delta)} : null);
+        return true;
+      });
+    }
+  }
+});
+
+test("decimal reporting errors retain the worst witness before and after a timing join", () => {
+  const sample = (slot, token) => {
+    const row = {...receipt("boot", true, false), id: "audit-" + slot};
+    delete row.evidence.archive.elapsedMs;
+    return parseReplaySource(JSON.stringify({schema: 1, receipts: [row]}).replace("45.75", token));
+  };
+  const earlier = sample(1, "4.9999999999999999");
+  for (const [token, receiptId, delta] of [
+    ["5.0000000000000001", "audit-1", -1e-16], ["5.0000000000000002", "audit-2", 2e-16]
+  ]) {
+    const later = sample(2, token);
+    const history = [later, earlier, later];
+    const mean = (1e-16 + Math.abs(delta)) / 2;
+    assert.throws(() => replayHistory(history), error => {
+      assert.equal(error.v1BootMeanAbsoluteErrorLowerMs, mean);
+      assert.deepEqual(error.largestV1ReportingDelayErrorLower, {receiptId, absoluteErrorLowerMs: Math.abs(delta)});
+      return true;
+    });
+    for (const data of history) data.receipts[0].evidence.archive.elapsedMs = 100;
+    const report = orderHeadroomHistory(history);
+    assert.equal(report.v1DiagnosticMeanAbsoluteErrorMs.boot, mean);
+    assert.deepEqual(report.largestV1ReportingDelayError, {receiptId, observedMinusV1Ms: delta});
+    delete earlier.receipts[0].evidence.archive.elapsedMs;
+  }
+});
+
+test("a reserved second diagnostic keeps the source precision of the first failure bound", () => {
+  const row = receipt("archive", false, true);
+  delete row.evidence.archive.elapsedMs;
+  row.verifiedAt = new Date(21600000 + 24).toISOString();
+  for (const [token, upper, floor] of [["0.99999999999999999", 1, 0], ["1", 0, 0],
+                                       ["1.00000000000000001", 0, 1e-17]]) {
+    for (const metadata of [{}, {generation: 1, lastSlot: 1}]) {
+      const raw = JSON.stringify({schema: 1, ...metadata, receipts: [row]}).replace("45.75", token);
+      assert.throws(() => replay(parseReplaySource(raw)), error => {
+        assert.deepEqual(error.v1ReportingDelayUnderestimatedCases, {lower: 0, upper});
+        assert.deepEqual(error.v1ArchiveUnderestimatedCases, {lower: 0, upper});
+        assert.equal(error.v1ArchiveMeanAbsoluteErrorLowerMs, floor);
+        assert.equal(error.v1ReportingDelayAbsoluteErrorP95LowerMs, floor);
+        assert.equal(error.v1ReportingDelayMeanAbsoluteErrorLowerMs, floor);
+        assert.equal(error.observedDelayMs, undefined);
+        return true;
+      });
+    }
+  }
+});
