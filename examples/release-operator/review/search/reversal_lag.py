@@ -530,6 +530,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     # timing claims. Otherwise keep the original unused source check.
     unused = {key for key, (_, shift) in windows.items() if not recover_warmup or not shift}
     hashes = set()
+    # Remember only the first file that supplied each missing measurement.
+    # A later agreement must not overwrite its provenance.
+    first_sources = {}
     for raw in sources:
         file_hash = hashlib.sha256(raw).hexdigest()
         if file_hash not in hashes:
@@ -537,11 +540,13 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
             origin = timing.get("checkpointSha256") if isinstance(timing, dict) else None
             if isinstance(origin, str) and origin in windows:
                 rows, shift = windows[origin]
-                merge_timing_rows(rows, origin, timing, target=receipts, shift=shift)
+                merge_timing_rows(rows, origin, timing, target=receipts, shift=shift,
+                                  first_sources=first_sources, target_hash=digest, file_hash=file_hash)
                 if timing["rows"]:
                     unused.discard(origin)
             else:
-                merge_timing_rows(receipts, digest, timing)
+                merge_timing_rows(receipts, digest, timing, first_sources=first_sources,
+                                  target_hash=digest, file_hash=file_hash)
             hashes.add(file_hash)
     if not (hashes or recover_warmup or requesting or bounds_only):
         raise ValueError("Missing timing file")
@@ -592,7 +597,12 @@ def timing_bindings(receipt):
             ("archiveOk", evidence["archive"], "ok"), ("bootOk", evidence["boot"], "ok"))
 
 
-def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0):
+class TimingConflict(ValueError):
+    """Disagreement between measured durations bound to a single audit."""
+
+
+def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0,
+                      first_sources=None, target_hash=None, file_hash=None):
     """IDs must be unique within a file. Across files, shared values must agree."""
     if not isinstance(timing, dict) or timing.get("model") != "full-check-elapsed-ms-v1":
         raise ValueError("Unsupported timing model")
@@ -647,15 +657,27 @@ def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0):
                     or (key == "ok" and type(row[field]) is not bool)
                     or (field == "bootMs" and type(row[field]) not in (int, Decimal))):
                 raise ValueError(f"Source mismatch in timing row {row_number}")
-        for key in supplied:
-            check = fields[key]
+        # Report simultaneous conflicts in a stable diagnostic order.
+        for key, check in fields.items():
+            if key not in supplied:
+                continue
             result = evidence[check]
             value = row[key]
             if type(value) not in (int, Decimal):
                 raise ValueError(f"Invalid {check} duration in timing row {row_number}")
-            if "elapsedMs" in result and result["elapsedMs"] != value:
-                raise ValueError(f"Conflicting {check} duration in timing row {row_number}")
-            result.setdefault("elapsedMs", value)
+            # The same receipt can move between indices in overlapping files.
+            coordinate = (index - shift, check)
+            if "elapsedMs" not in result:
+                result["elapsedMs"] = value
+                if first_sources is not None:
+                    first_sources[coordinate] = f"timing row {row_number} of {file_hash}"
+            elif result["elapsedMs"] != value:
+                message = f"Conflicting {check} duration in timing row {row_number}"
+                if first_sources is not None:
+                    prior = first_sources.get(coordinate, "embedded checkpoint duration")
+                    message += (f" of {file_hash} at target index {index - shift} in checkpoint "
+                                f"{target_hash}. First source was {prior}")
+                raise TimingConflict(message)
 
 
 def guest_startup_lower_ms(boot):
@@ -2717,7 +2739,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except InvalidAuditRecord as exc:
+    except (InvalidAuditRecord, TimingConflict) as exc:
         import sys
         print(exc, file=sys.stderr)
         raise SystemExit(2) from None
