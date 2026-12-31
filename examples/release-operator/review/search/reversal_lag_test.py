@@ -2585,6 +2585,40 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(joint["dominated_by"], {})
         self.assertEqual(joint["timing_request"], replay(request_baseline_deltas=True)["timing_request"])
         self.assertEqual(joint["timing_request"]["rows"][-1]["fields"], ["archiveElapsedMs", "bootElapsedMs"])
+        # Equal costs with different decisions must keep at least
+        # one baseline. Here each grid rule chooses boot on all three
+        # failures. Full pairs still require both checks on each row.
+        tied = json.loads(json.dumps(joint["timing_request"]))
+        for row in tied["rows"]:
+            for field in row["fields"]:
+                row[field] = 3
+        tie = replay([json.dumps(tied).encode()], request_best_baseline_deltas=True)
+        self.assertEqual(tie["timing_request"]["rows"], [])
+        self.assertEqual(tie["excluded_by_timing"], {"legacy4": "cold64", "raw64": "cold64"})
+
+        # Synthetic partial replies. Raw costs 7 - 3 = 4 ms more than
+        # cold. Legacy can save at most the known joint boot time
+        # relative to raw, since the missing archive duration is >= 0.
+        partial = joint["timing_request"]
+        for row, field, value in zip(partial["rows"],
+                                     ("bootElapsedMs", "archiveElapsedMs", "bootElapsedMs"),
+                                     (3, 7, 2)):
+            row[field] = value
+        for boot in (2, 4, 4.0001):
+            partial["rows"][-1]["bootElapsedMs"] = boot
+            data = [json.dumps(partial).encode()]
+            narrowed = replay(data, request_best_baseline_deltas=True)
+            remaining = replay(data, request_baseline_deltas=True)["timing_request"]["rows"]
+            self.assertEqual([r["fields"] for r in remaining], [["archiveElapsedMs"]])
+            self.assertEqual(narrowed["timing_request"]["rows"], [] if boot <= 4 else remaining)
+            if boot <= 4:
+                self.assertIn("legacy4", narrowed["excluded_by_timing"])
+                group, = replay(data, bounds_only=True)["failure_order_groups"]
+                self.assertEqual(group["best_baseline_delta_bounds"],
+                                 dict(lower_us=0, upper_us=0, v1_delta_ms=0))
+            with self.assertRaisesRegex(ValueError, "elapsedMs"):
+                replay(data, failure_pairs=True)
+
         with self.assertRaisesRegex(ValueError, "one timing request scope"):
             replay(request_best_baseline_deltas=True, request_baseline_deltas=True)
 
