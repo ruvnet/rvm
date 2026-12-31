@@ -2017,11 +2017,23 @@ function errorMagnitude(clock, offset = 0) {
   };
 }
 
+function reportingChecks(evidence) {
+  const [first] = evidence.order;
+  return evidence[first].ok ? evidence.order : [first];
+}
+
+// Compare complete reports before rounding either measurement to binary64.
+export function measuredReportingDelay(evidence) {
+  const clock = workClock();
+  for (const check of reportingChecks(evidence)) clock.chargeCheck(evidence, check);
+  return errorMagnitude(clock);
+}
+
 // A failed first check ends reporting even if the second timing is absent.
 // For unknown reporting times this compares only the minimum with v1.
 export function v1ReportingError(evidence) {
   const [first] = evidence.order;
-  return costError(evidence, evidence[first].ok ? evidence.order : [first], v1ReportingDelayMs(evidence, first));
+  return costError(evidence, reportingChecks(evidence), v1ReportingDelayMs(evidence, first));
 }
 
 export function v1CheckError(evidence, check) {
