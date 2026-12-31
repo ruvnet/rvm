@@ -1184,6 +1184,7 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
     if (targets.length && opportunities.length > 1) {
       const pooled = required.copy();
       const combined = workClock();
+      let smallestDeficit;
       const byBudget = new Map();
       for (const row of targets) pooled.chargeCheck(row.evidence, diagnostic, 3);
       for (const row of opportunities) {
@@ -1197,7 +1198,10 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
         const positive = deficit.compare(0) > 0;
         // Sum only omissions of untimed checks. For n missing times each
         // occurs in n - 1 remaining sums, and each sum is nonnegative.
-        if (positive && targets.length > 1 && e[diagnostic].elapsedMs === undefined) {
+        const omittedUntimed = targets.length > 1 && e[diagnostic].elapsedMs === undefined;
+        if (omittedUntimed && (!smallestDeficit || compareClockParts(deficit.parts(), smallestDeficit.parts()) < 0))
+          smallestDeficit = deficit;
+        if (positive && omittedUntimed) {
           const {whole, digits} = deficit.parts();
           const term = [decimalKey(whole + "." + digits), null];
           combined.gap(term);
@@ -1232,6 +1236,11 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
             scale: 3 * group.length, omittedBudget: budget
           })) bound.ruledOut = true;
         }
+        // Omit the largest untimed check. Its n-1 peers are each at
+        // most the second largest and must cover at least the smallest
+        // deficit. A nonpositive minimum gives no positive lower bound.
+        if (!bound.ruledOut && smallestDeficit.compare(0) > 0)
+          bound.minimumSecondLargestMs = durationRatio(smallestDeficit, scale);
         omissionBounds.push({fixedOrder: fixed + "First", ...bound});
       }
     }
