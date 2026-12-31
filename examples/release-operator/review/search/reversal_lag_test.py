@@ -908,6 +908,68 @@ class ReversalTests(unittest.TestCase):
         boot = next(g for g in result["groups"] if "cost2p8" in g["settings"])
         self.assertGreater(boot["versus_best_baselines"]["elapsed_delta_ms"], 0)
 
+    def test_shared_prefix_excludes_impossible_baseline_loss(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [probe_row(i) for i in range(5, 69)]
+        rows[32]["evidence"].update(passed=False, archive=dict(
+            ok=False, elapsedMs=1, error="Archive verification failed"))
+        rows[32]["evidence"]["boot"]["elapsedMs"] = 2
+        rows[33]["evidence"].update(passed=False, boot=dict(
+            ok=False, elapsedMs=3, error="Guest boot verification failed"))
+        archive = rows[33]["evidence"]["archive"]
+        archive["elapsedMs"] = 7
+
+        def replay():
+            raw = json.dumps(dict(schema=1, generation=68, lastSlot=68, receipts=rows)).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            group = next(g for g in report["failure_order_groups"] if "cost16p1" in g["settings"])
+            self.assertIsNone(group["versus_cold64"])
+            return group["shared_history_delta"]["cold64"]
+
+        # If cold64 checks archive first at 37, it must do so at 38.
+        # The first loss alone (+5 v1, +2 measured) is impossible.
+        result = replay()
+        self.assertEqual(result["v1_ms"], [-24, 0])
+        self.assertEqual(result["fixed_duration_us"], [-7000, 0])
+        archive["elapsedMs"] = 1
+        self.assertEqual(replay()["fixed_duration_us"], [-1000, 1000])
+        del rows[33]["evidence"]["boot"]["elapsedMs"]
+        self.assertEqual(replay(), dict(v1_ms=[-24, 0], fixed_duration_us=None,
+                                        missing_pair_slots=[38]))
+
+    def test_delta_bounds_match_all_prefixes_as_hidden_history_expires(self):
+        from reversal_lag import baseline_failure_orders, shared_history_delta
+
+        slots = list(range(9, 137, 2))
+        outcomes = [(True, True)] * 64
+        failures = (32, 59, 60, 61, 62, 63)
+        for i in failures:
+            outcomes[i] = (False, i != 62)
+        outcomes[63] = (True, False)
+        durations = {(slots[i], c): value for i in failures
+                     for c, value in (("archive", 2), ("boot", 7))}
+        candidate = {slots[i] for i in failures if i % 2}
+        for name in ("cold64", "raw64"):
+            orders = baseline_failure_orders(slots, outcomes, 32, 4, name)
+            report = shared_history_delta(slots, outcomes, 4, name, orders, candidate, durations)
+            values = []
+            for prefix in product(list(product((True, False), repeat=2)), repeat=4):
+                initial = [(False, True)] * 23 if name == "raw64" else []
+                history = initial + list(prefix)
+                delta = [0, 0]
+                for i in failures:
+                    recent = (history + outcomes[:i])[-64:]
+                    first = 5 * (1 + sum(not a for a, _ in recent)) >= 24 * (1 + sum(not b for _, b in recent))
+                    sign = int(slots[i] in candidate) - int(first)
+                    a, b = outcomes[i]
+                    delta[0] += sign * (24 * (not b) - 5 * (not a))
+                    delta[1] += sign * (2000 * (not b) - 7000 * (not a))
+                values.append(delta)
+            for key, totals in zip(("v1_ms", "fixed_duration_us"), zip(*values)):
+                self.assertEqual(report[key], [min(totals), max(totals)])
+
     def test_unknown_comparator_prevents_naming_a_best_baseline(self):
         from reversal_lag import replay_grid_orders
 
