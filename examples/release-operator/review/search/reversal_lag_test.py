@@ -1569,6 +1569,41 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(scored["paired_costs"]["recorded"],
                              {"elapsed_ms": 2+7+62*2+4, "v1_ms": 63*29+24})
 
+    def test_fixture_sensitivity_separates_initial_padding_from_evidence(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        def sensitivity(rows, generation):
+            raw = json.dumps(dict(schema=1, generation=generation,
+                                  lastSlot=int(rows[-1]["id"][6:]), receipts=rows)).encode()
+            return replay_timing_files(raw, [], bounds_only=True)["fixture_sensitivity"]
+
+        fail = probe_row(9)
+        fail["evidence"].update(passed=False, boot=dict(
+            ok=False, error="Guest boot verification failed", elapsedMs=7))
+        result = sensitivity([probe_row(2), fail], 2)
+        self.assertNotIn("cost2p1", result)
+        self.assertEqual(result["cost4p1"]["changed_pass_slots"], [2])
+        self.assertEqual(result["cost4p1"]["changed_failure_slots"], [])
+        # At the second decision the failure is still unseen. The fixture
+        # adds a 1 ms archive check before the failure (24 ms under v1).
+        self.assertEqual(result["cost8p1"], dict(
+            changed_pass_slots=[2], changed_failure_slots=[9],
+            padded_minus_unpadded=dict(lower_us=1000, upper_us=1000, v1_delta_ms=24)))
+        del fail["evidence"]["archive"]["elapsedMs"]
+        self.assertIsNone(sensitivity([probe_row(2), fail], 2)["cost8p1"]
+                          ["padded_minus_unpadded"]["upper_us"])
+
+        # At width four the fifth decision already has four real failures.
+        rows = [probe_row(i) for i in range(1, 65)]
+        for row in rows[:4]:
+            row["evidence"].update(passed=False, archive=dict(
+                ok=False, error="Archive verification failed", elapsedMs=1))
+        self.assertEqual(sensitivity(rows, 64)["cost4p1"]["changed_failure_slots"], [1, 2, 3, 4])
+        self.assertEqual(sensitivity(rows, 64)["cost4p1"]["changed_pass_slots"], [])
+        # Missing context never justifies synthetic padding.
+        self.assertEqual(sensitivity([probe_row(i) for i in range(2, 66)], 65), {})
+
     def test_matching_failures_can_hide_opposite_pass_orders(self):
         import json
         from reversal_lag import replay_timing_files
