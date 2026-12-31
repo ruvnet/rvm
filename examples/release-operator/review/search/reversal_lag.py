@@ -419,6 +419,7 @@ def timing_windows(checkpoint, earlier):
 
 
 def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), recover_warmup=False,
+                        baseline_context_only=False,
                         failure_pairs=False, request_failures=False, request_pairs=False,
                         comparison_scope=None, bounds_only=False, request_deltas=False,
                         request_baseline_deltas=False):
@@ -428,7 +429,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     Every source receipt must record zero actualMoneyMovedCents, including
     untimed history used only to reconstruct an earlier decision.
     Only receipts retained by the target can contribute timing claims.
-    Opt in to recover_warmup to use earlier outcomes as policy context.
+    Use recover_warmup to expand scoring, or baseline_context_only
+    to restore longer baseline histories while keeping the target's
+    original scored slots. Both modes retain all clock constraints.
     All newly scored receipts must have complete pairs and a recorded order.
     In failure_pairs mode, passing outcomes supply context only.
     Timing requests include archiveOk and bootOk and preserve verifiedAt,
@@ -501,7 +504,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     supplies elapsed totals.
     baseline_context_recovery lists ambiguous decisions and the inclusive
     range of earlier checkpoints covering their full history. Each must
-    match the target overlap and be used with recover_warmup. None means
+    match the target overlap and be supplied as context. None means
     full coverage is impossible. Shorter histories can still prove order
     by margin. Resolving order alone need not settle the timing ranking.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
@@ -534,12 +537,17 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
             yield hashlib.sha256(raw).hexdigest(), parse_replay_json(raw)
 
     windows, history = timing_windows(checkpoint, snapshots())
-    prefix = history[:-len(receipts)] if recover_warmup else []
+    if recover_warmup and baseline_context_only:
+        raise ValueError("Warmup recovery and baseline context only are mutually exclusive")
+    use_context = recover_warmup or baseline_context_only
+    prefix = history[:-len(receipts)] if use_context else []
+    if baseline_context_only and not prefix:
+        raise ValueError("Baseline context requires earlier outcomes outside the target window")
     if recover_warmup and not prefix:
         raise ValueError("Warmup recovery requires earlier outcomes outside the target window")
     # A source extending the known history can supply context without
     # timing claims. Otherwise keep the original unused source check.
-    unused = {key for key, (_, shift) in windows.items() if not recover_warmup or not shift}
+    unused = {key for key, (_, shift) in windows.items() if not use_context or not shift}
     hashes = set()
     # Remember only the first file that supplied each missing measurement.
     # A later agreement must not overwrite its provenance.
@@ -559,7 +567,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
                 merge_timing_rows(receipts, digest, timing, first_sources=first_sources,
                                   target_hash=digest, file_hash=file_hash)
             hashes.add(file_hash)
-    if not (hashes or recover_warmup or requesting or bounds_only):
+    if not (hashes or use_context or requesting or bounds_only):
         raise ValueError("Missing timing file")
 
     if unused:
@@ -573,12 +581,15 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     full = not (failure_pairs or request_failures or bounds_only)
     report = _replay_grid_orders(checkpoint, paired_costs=full, require_amount=True,
                                  prefix=prefix, clock_prefix=clock_prefix, failure_pairs=failure_pairs,
+                                 baseline_context_only=baseline_context_only,
                                  request_digest=digest if requesting else None,
                                  comparison_scope=comparison_scope, request_deltas=request_deltas,
                                  request_baseline_deltas=request_baseline_deltas, include_direction=bounds_only)
     source = {"checkpointSha256": digest}
     if prefix:
         source["contextReceipts"] = len(prefix)
+        if baseline_context_only:
+            source["baselineContextOnly"] = True
         if failure_pairs or request_failures:
             warmup_ids = {row["id"] for row in receipts[:max(WIDTHS)]}
             source["recoveredCases"] = sum(f"audit-{slot}" in warmup_ids for slot in report["failed_slots"])
@@ -2357,6 +2368,7 @@ def last_grid_context_generation(generation):
 
 
 def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), failure_pairs=False,
+                        baseline_context_only=False,
                         request_digest=None, comparison_scope=None, require_amount=False,
                         request_deltas=False, request_baseline_deltas=False, include_direction=False):
     """Use only an overlap validated by timing_windows as extra context."""
@@ -2375,7 +2387,12 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
     # Otherwise every setting needs a full known window. Never score
     # context from outside the target, even when it has both durations.
     complete = checkpoint["generation"] == len(rows)
-    start = target_start if complete else max(target_start, max(WIDTHS))
+    if baseline_context_only:
+        # A nonempty prefix proves the original target had evictions.
+        # Its first full grid window still starts after 32 target rows.
+        start = target_start + max(WIDTHS)
+    else:
+        start = target_start if complete else max(target_start, max(WIDTHS))
     timeline = []
     # Build the clock once over the joined history. Resetting it at the
     # retention boundary would silently give later checks extra slack.
@@ -2879,25 +2896,31 @@ def main():
                         help="repeat for complementary full-check-elapsed-ms-v1 files")
     parser.add_argument("--earlier-checkpoint", type=Path, action="append", default=[],
                         help="allow timings bound to unchanged receipts in this older snapshot")
-    parser.add_argument("--recover-warmup", action="store_true",
-                        help="use earlier outcomes to score additional fully timed target receipts")
+    context = parser.add_mutually_exclusive_group()
+    context.add_argument("--recover-warmup", action="store_true",
+                         help="use earlier outcomes to score additional fully timed target receipts")
+    context.add_argument("--baseline-context-only", action="store_true",
+                         help="restore baseline history without expanding the original scored window")
     args = parser.parse_args()
     requesting = (args.failure_timing_request or args.paired_timing_request or args.delta_timing_request
                   or args.baseline_delta_request or args.comparison_timing_request is not None)
     replay = args.paired_costs or args.failure_pairs or requesting or args.timing_bounds
-    if args.recover_warmup and not (args.earlier_checkpoint and replay):
-        parser.error("--recover-warmup requires --earlier-checkpoint and a replay or request mode")
-    if args.earlier_checkpoint and not (args.timings or args.recover_warmup):
+    use_context = args.recover_warmup or args.baseline_context_only
+    if use_context and not (args.earlier_checkpoint and replay):
+        flag = "--recover-warmup" if args.recover_warmup else "--baseline-context-only"
+        parser.error(f"{flag} requires --earlier-checkpoint and a replay or request mode")
+    if args.earlier_checkpoint and not (args.timings or use_context):
         parser.error("--earlier-checkpoint requires --timings")
     if args.timings and not replay:
         parser.error("--timings requires a replay or request mode")
     if replay and not args.checkpoint:
         parser.error("Replay and timing requests require --checkpoint")
-    if args.timings or args.recover_warmup or requesting or args.timing_bounds:
+    if args.timings or use_context or requesting or args.timing_bounds:
         report = replay_timing_files(Path(args.checkpoint).read_bytes(),
                                      (path.read_bytes() for path in args.timings or ()),
                                      earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint),
                                      recover_warmup=args.recover_warmup, failure_pairs=args.failure_pairs,
+                                     baseline_context_only=args.baseline_context_only,
                                      request_failures=args.failure_timing_request,
                                      request_deltas=args.delta_timing_request,
                                      request_baseline_deltas=args.baseline_delta_request,
