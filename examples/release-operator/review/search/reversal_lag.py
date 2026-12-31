@@ -450,6 +450,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     When retained failures are excluded from grid comparison, warmup_failures
     gives the inclusive generation range of earlier checkpoints that can
     restore each failure via recover_warmup. Overlap must still match.
+    For request_pairs, warmup_pair_recovery gives the range for restoring
+    the entire retained grid window, including passes, and counts evidence
+    still missing there. Context alone cannot provide measurements or orders.
     A longer baseline window can require additional context.
     bounds_only uses partial evidence for fixed duration bounds, never
     for paired totals, even when all measurements become available.
@@ -2319,6 +2322,18 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         if paired_costs:
             report["compared_slots"] = slots[start:]
             report["warmup_receipts"] = start - target_start
+            if start > target_start:
+                # The first target row needs the oldest history. An earlier
+                # snapshot covering it also covers every later warmup row.
+                first_target = first_generation + target_start
+                skipped = slots[target_start:start]
+                report["warmup_pair_recovery"] = {
+                    "earliest_checkpoint_generation": first_target,
+                    "latest_checkpoint_generation": last_grid_context_generation(first_target),
+                    "missing_orders": sum(slot not in recorded_first for slot in skipped),
+                    "missing_durations": sum((slot, check) not in durations
+                                             for slot in skipped for check in ("archive", "boot")),
+                }
         return report
 
     # Keep failures visible even when they become warmup. Deadlines count
@@ -2632,7 +2647,8 @@ if __name__ == "__main__":
     mode.add_argument("--paired-timing-request", action="store_true",
                       help="list missing full durations for every scored receipt without scoring. "
                            "Fill timing_request rows from existing evidence and supply the object "
-                           "as an additional --timings file with --paired-costs")
+                           "as an additional --timings file with --paired-costs. "
+                           "For excluded rows, see warmup_pair_recovery before using --recover-warmup")
     mode.add_argument("--comparison-timing-request", choices=("within_grid", "versus_recorded"),
                       help="request the fewest missing durations for one more failure comparison. "
                            "An empty request does not imply complete replay coverage.")
