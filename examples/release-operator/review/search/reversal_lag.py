@@ -448,8 +448,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     recorded order is needed. Ambiguous baseline history blocks the request.
     request_best_baseline_deltas drops baselines that can never strictly
     beat a retained one under nonnegative fixed durations. The request
-    preserves differences from the minimum cost, not all names tied
-    for first. Use replies with bounds_only for best_baseline_delta_bounds.
+    uses pairwise delay bounds to narrow the next request after a
+    partial reply. excluded_by_timing maps each discarded baseline to
+    a comparator with equal or lower cost. This preserves the minimum
+    cost but may omit ties. Use bounds_only for best_baseline_delta_bounds.
     Filling a request need not determine totals or percentage savings.
     comparison_scope narrows a failure request to the smallest set of
     missing durations that would cover another order disagreement.
@@ -2376,6 +2378,32 @@ def last_grid_context_generation(generation):
     return first_needed + RETAINED_AUDITS - 1
 
 
+def _timing_exclusions(orders, dominated, outcomes, durations, startup, timeline):
+    """Remove redundant traces for the minimum fixed cost only.
+
+    Compare baselines directly so shared unknown durations cancel. A
+    nonnegative lower bound on X minus Y proves X cannot improve on Y,
+    even at equality. Remove one trace at a time so exact ties always
+    leave a representative. This does not determine the set of winners.
+    """
+    live = {name: set(row["archive_first_failed_slots"])
+            for name, row in orders.items() if name not in dominated}
+    excluded = {}
+    for name in reversed(list(live)):
+        left = live[name]
+        for peer, right in live.items():
+            if left == right:
+                continue
+            lower = failure_delta_bounds(left ^ right, left, outcomes, durations,
+                                         startup, timeline)["lower_us"]
+            if lower is not None and lower >= 0:
+                excluded[name] = peer
+                break
+        if name in excluded:
+            del live[name]
+    return excluded
+
+
 def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), failure_pairs=False,
                         baseline_context_only=False,
                         request_digest=None, comparison_scope=None, require_amount=False,
@@ -2481,11 +2509,19 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                 hint = ("no overlapping checkpoint covers the full history" if interval is None
                         else f"for full history use checkpoint generations {interval['earliest']} through {interval['latest']}")
                 raise ValueError(f"Unresolved {name} order at audit-{items[0]['slot']}: {hint}")
-            # A term cancels everywhere only if all grid and baseline
-            # traces choose the same first diagnostic on that failure.
+            # A term cancels when every grid trace and every retained
+            # baseline chooses the same first diagnostic on that failure.
+            omitted = set()
+            if request_best_baseline_deltas:
+                startup = {slot: guest_startup_lower_ms(row["evidence"]["boot"])
+                           for slot, row in zip(slots, rows)
+                           if slot in failed and row["evidence"]["boot"]["ok"]}
+                excluded = _timing_exclusions(baseline_orders, dominated_by, dict(zip(slots, outcomes)),
+                                              durations, startup, timeline)
+                omitted = dominated_by.keys() | excluded.keys()
             failure_traces = list(failure_groups)
             failure_traces.extend(o["archive_first_failed_slots"] for name, o in baseline_orders.items()
-                                  if not request_best_baseline_deltas or name not in dominated_by)
+                                  if name not in omitted)
         # Bind every requested field to the current snapshot. Earlier
         # sources may fill some durations but have different row indices.
         requests = {}
@@ -2519,6 +2555,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         report = {"failed_slots": sorted(failed)}
         if request_best_baseline_deltas:
             report["dominated_by"] = dominated_by
+            if excluded:
+                report["excluded_by_timing"] = excluded
         # A request can be empty because the failure is in warmup. The
         # earlier checkpoint must overlap the target by at least one row
         # and still contain the oldest required predecessor. Count ledger
