@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {orderHeadroomHistory} from "./order-headroom.mjs";
-import {attachDuration, durationKey, sameEmbeddedDurations, indexTimingSources, timingArtifacts, timingDelivery, missingTimingRequests, parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
+import {attachDuration, durationKey, sameEmbeddedDurations, createTimingRequestIndex, timingArtifacts, timingDelivery, parseReplaySource, parseWindowSlots, receiptWindowCoverage, recordSnapshotGenerations, replay, replayHistory, replayWindow, validateSnapshotForPooling} from "./observed-cost.mjs";
 
 function digest(bytes) {
   // Node replaces unpaired surrogates with U+FFFD when hashing a string.
@@ -229,14 +229,14 @@ function scoreWithSources(score, input, sources, byDigest, ...args) {
   } catch (error) {
     if (error.coverage || error.timingInterval || error.incompleteWindow) error.sources = sources;
     if (error.missingTimingIds) {
-      const timingSources = new Map();
-      for (const [digest, checkpoint] of byDigest) indexTimingSources(timingSources, digest, checkpoint);
-      error.missingTimingRequests = missingTimingRequests(error.missingTimingIds, timingSources);
-      error.failureDelayTimingRequests = missingTimingRequests(error.missingFailureDelayTimingIds, timingSources);
-      error.orderDifferenceTimingRequests = missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources);
-      error.savingsTimingRequests = missingTimingRequests(error.missingSavingsTimingIds, timingSources);
-      error.regressionTimingRequests = missingTimingRequests(error.missingRegressionTimingIds, timingSources);
-      error.p95RecoveryRequests = missingTimingRequests(error.p95RecoveryTimingIds, timingSources);
+      const timingSources = createTimingRequestIndex();
+      for (const [digest, checkpoint] of byDigest) timingSources.add(digest, checkpoint);
+      error.missingTimingRequests = timingSources.requests(error.missingTimingIds);
+      error.failureDelayTimingRequests = timingSources.requests(error.missingFailureDelayTimingIds);
+      error.orderDifferenceTimingRequests = timingSources.requests(error.missingOrderDifferenceTimingIds);
+      error.savingsTimingRequests = timingSources.requests(error.missingSavingsTimingIds);
+      error.regressionTimingRequests = timingSources.requests(error.missingRegressionTimingIds);
+      error.p95RecoveryRequests = timingSources.requests(error.p95RecoveryTimingIds);
     }
     throw error;
   }
