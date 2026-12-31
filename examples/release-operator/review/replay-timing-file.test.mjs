@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {joinTimingFile, joinTimingHistory, replayTimingFile, replayTimingHistory} from "./replay-timing-file.mjs";
-import {parseReplaySource, replayHistory} from "./observed-cost.mjs";
+import {createTimingRequestIndex, parseReplaySource, replayHistory} from "./observed-cost.mjs";
 import {freezeFixedOrder, fixedOrderHoldout, orderHeadroom} from "./order-headroom.mjs";
 
 test("partial timing joins can exclude 25 percent savings even when the displayed bound rounds to 25 percent", () => {
@@ -1779,4 +1779,76 @@ test("timing replies bind the verified archive and guest version across partial 
   const joined = replayTimingHistory([[bytes, first], [bytes, second]]);
   assert.equal(joined.observedDelayMs, before.observedDelayMs);
   assert.equal(joined.v1ModeledDelayMs, before.v1ModeledDelayMs);
+});
+
+test("numbered windows minimize checkpoint bindings separately for each timing request list", () => {
+  const rows = Array.from({length: 66}, (_, i) => ({
+    id: "audit-" + (i * 2 + 10), mode: "audit", actualMoneyMovedCents: 0,
+    evidence: {order: ["archive", "boot"], archive: {ok: true}, boot: {ok: i !== 2 && i !== 65}}
+  }));
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const snapshot = generation => JSON.stringify({schema: 1, generation,
+    receipts: rows.slice(generation - 64, generation)});
+  const pair = (bytes, entries = []) => [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: digest(bytes), rows: entries})];
+  const early = snapshot(64), middle = snapshot(65), latest = snapshot(66);
+  const inputs = [early, middle, latest];
+  const recover = pairs => {
+    let requests;
+    assert.throws(() => replayTimingHistory(pairs), error => {
+      assert.equal(error.observedDelayMs, undefined);
+      requests = error.missingTimingRequests;
+      assert.deepEqual(error.savingsTimingRequests.map(r => [r.id, r.checkpointSha256, r.receiptIndex, r.fields]), [
+        ["audit-14", digest(latest), 0, ["archiveElapsedMs"]],
+        ["audit-140", digest(latest), 63, ["archiveElapsedMs"]]
+      ]);
+      return error.v1ModeledDelayMs === 66 * 29;
+    });
+    return requests;
+  };
+  const pairs = inputs.map(bytes => pair(bytes));
+  const requests = recover(pairs);
+  assert.deepEqual(recover([...pairs].reverse().concat([pairs[1]])), requests);
+  assert.equal(requests.length, 66);
+  assert.deepEqual([...new Set(requests.map(r => r.checkpointSha256))], [digest(early), digest(latest)]);
+  const additions = [early, latest].map(bytes => pair(bytes, requests
+    .filter(r => r.checkpointSha256 === digest(bytes))
+    .map(r => ({...r, archiveElapsedMs: 7, bootElapsedMs: 4}))));
+  const score = replayTimingHistory([...pairs, ...additions]);
+  assert.equal(score.observedDelayMs, 66 * 11);
+  assert.equal(score.v1ModeledDelayMs, 66 * 29);
+});
+
+test("request bindings match exhaustive covers across disjoint and overlapping ledger windows", () => {
+  const index = createTimingRequestIndex();
+  const rows = Array.from({length: 162}, (_, i) => ({id: "audit-" + (2 * i + 1)}));
+  const sources = new Map();
+  for (const generation of [64, 96, 128, 162, 96]) {
+    const receipts = rows.slice(generation - 64, generation);
+    const snapshot = {schema: 1, generation, receipts};
+    const digest = createHash("sha256").update(JSON.stringify(snapshot) + " ".repeat(sources.size)).digest("hex");
+    index.add(digest, snapshot);
+    sources.set(digest, receipts);
+  }
+  function subsets(items) {
+    return items.reduce((sets, item) => sets.concat(sets.map(set => [...set, item])), [[]]);
+  }
+  const covers = subsets([...sources.values()]).sort((a, b) => a.length - b.length);
+  const boundaries = [0, 32, 63, 64, 95, 96, 98, 127, 161].map(i => rows[i]);
+  for (const needed of subsets(boundaries)) {
+    const best = covers.find(group => needed.every(row => group.some(window => window.includes(row))));
+    const requests = index.requests({archive: [], boot: needed.map(row => row.id).reverse()});
+    assert.equal(new Set(requests.map(r => r.checkpointSha256)).size, best.length);
+    assert.deepEqual(requests.map(r => sources.get(r.checkpointSha256)[r.receiptIndex]), needed);
+  }
+  // An unnumbered slice can skip arbitrary rows. Preserve per-row digest selection.
+  const partial = {schema: 1, receipts: [rows[0], rows.at(-1)]};
+  const digest = createHash("sha256").update(JSON.stringify(partial)).digest("hex");
+  index.add(digest, partial);
+  sources.set(digest, partial.receipts);
+  for (const r of index.requests({archive: boundaries.map(row => row.id), boot: []})) {
+    const matches = [...sources].filter(([, window]) => window.some(row => row.id === r.id));
+    assert.equal(r.checkpointSha256, matches.map(([sha]) => sha).sort()[0]);
+    assert.equal(sources.get(r.checkpointSha256)[r.receiptIndex].id, r.id);
+  }
 });
