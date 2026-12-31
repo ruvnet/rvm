@@ -528,6 +528,55 @@ class ReversalTests(unittest.TestCase):
                 self.assertEqual(counts[a][b], {"at_earliest": choices[0][0],
                                                 "minimum": minimum, "lag_at_minimum": lag})
 
+    def test_cold64_split_requires_real_history_and_a_common_suffix(self):
+        from reversal_lag import cold64_split_bounds
+
+        clear = [(True, True)] * 64
+        # With no history, the initial fixture alone would put archive
+        # first. Require the entire short window to be real observations.
+        for history in ([], clear):
+            result = cold64_split_bounds(history)["cost16p1"]
+            # Conversely, one boot failure outside the short window
+            # plus four recent archive failures reverses that split.
+            self.assertEqual(result["grid_archive_first"], dict(
+                earliest_lag=17, at_earliest=5, minimum=5, lag_at_minimum=17))
+            # Four archive failures are necessary. At least one must
+            # leave the short window before only cold64 sees four.
+            self.assertEqual(result["grid_boot_first"], dict(
+                earliest_lag=17, at_earliest=4, minimum=4, lag_at_minimum=17))
+
+        # One older boot failure raises only the cold64 threshold.
+        clear[-17] = (True, False)
+        split = cold64_split_bounds(clear)["cost16p1"]
+        self.assertEqual(split["grid_archive_first"], dict(
+            earliest_lag=4, at_earliest=4, minimum=4, lag_at_minimum=4))
+        self.assertIsNone(cold64_split_bounds(clear)["cost2p1"]["grid_archive_first"])
+
+    def test_cold64_split_matches_exhaustive_four_pair_continuations(self):
+        from reversal_lag import cold64_split_bounds
+
+        def first(history, width):
+            pairs = history[-width:]
+            return 5 * (1 + sum(not a for a, _ in pairs)) >= 24 * (1 + sum(not b for _, b in pairs))
+
+        for prefix in ([(True, False)], [(False, True)] * 4, [(False, False)]):
+            history = [(True, True)] * (58 - len(prefix)) + prefix + [(True, True)] * 6
+            bounds = cold64_split_bounds(history)["cost4p1"]
+            expected = {True: [], False: []}
+            for lag in range(5):
+                for suffix in product(list(product((True, False), repeat=2)), repeat=lag):
+                    pairs = history + list(suffix)
+                    archive = first(pairs, 4)
+                    if archive != first(pairs, 64):
+                        expected[archive].append((lag, sum(not all(pair) for pair in suffix)))
+            for archive, key in ((True, "grid_archive_first"), (False, "grid_boot_first")):
+                result = bounds[key]
+                if expected[archive]:
+                    self.assertEqual((result["earliest_lag"], result["at_earliest"]),
+                                     min(expected[archive]))
+                else:
+                    self.assertTrue(result is None or result["earliest_lag"] > 4)
+
     def test_disagreement_requires_one_common_continuation(self):
         from reversal_lag import earliest_order_disagreement, grid_archive_first
 
