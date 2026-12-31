@@ -161,6 +161,7 @@ function summarize({ receipts, score }) {
   const underestimatedArchives = receipts.filter(({evidence}) => v1UnderestimatesCheck(evidence, "archive")).length;
   const underestimatedBoots = receipts.filter(({evidence}) => v1UnderestimatesCheck(evidence, "boot")).length;
   return {
+    ...(score.ledgerCoverage ? {ledgerCoverage: score.ledgerCoverage} : {}),
     v1ArchiveUnderestimatedCases: {lower: underestimatedArchives, upper: underestimatedArchives},
     v1BootUnderestimatedCases: {lower: underestimatedBoots, upper: underestimatedBoots},
     v1DiagnosticMeanAbsoluteErrorMs,
