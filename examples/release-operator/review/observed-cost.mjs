@@ -1639,14 +1639,57 @@ function immediateFailureFollowups(receipts, fixedOrderFailures) {
   return {coverage, outcomes: summarizeFollowups(groups, 1, fixedOrderFailures)};
 }
 
+// Use the same UTC slot one day earlier after two passes as a
+// descriptive comparator. Require one uninterrupted plan across all
+// seven slots. Neither compared outcome nor its timing selects a match.
+function priorDayComparison(receipts, indices) {
+  const priorDay = [], afterRecovery = [], matches = [];
+  let lastEnd = -1, maxDisjointComparisons = 0, fullyTimedComparisons = 0;
+  const timed = ({evidence: e}) => e.archive.elapsedMs !== undefined && e.boot.elapsedMs !== undefined;
+  for (const end of indices) {
+    const start = end - 6;
+    if (start < 0) continue;
+    const followup = receipts[end], control = receipts[end - 4];
+    if (Number(followup.id.slice(6)) - Number(receipts[start].id.slice(6)) !== 6 ||
+        diagnosticOutcome(receipts[start].evidence) !== "bothPassed" ||
+        diagnosticOutcome(receipts[start + 1].evidence) !== "bothPassed" ||
+        !receipts.slice(start, end).every(row => samePlan(row.evidence, followup.evidence))) continue;
+    priorDay.push(control);
+    afterRecovery.push(followup);
+    matches.push({priorDayId: control.id, priorDayOutcome: diagnosticOutcome(control.evidence),
+      followupId: followup.id, followupOutcome: diagnosticOutcome(followup.evidence)});
+    if (timed(control) && timed(followup)) fullyTimedComparisons++;
+    // Earliest finish maximizes disjoint windows. This is a coverage
+    // count, not evidence that the underlying incidents are independent.
+    if (start > lastEnd) {
+      maxDisjointComparisons++;
+      lastEnd = end;
+    }
+  }
+  if (!matches.length) return;
+  const modeled = rows => rows.reduce((sum, {evidence: e}) =>
+    sum + v1ReportingDelayMs(e, "boot") - v1ReportingDelayMs(e, "archive"), 0);
+  const measured = rows => 0 - trainingDifference(rows).milliseconds();
+  return {matches, maxDisjointComparisons, fullyTimedComparisons,
+    v1BootFirstMinusArchiveFirstMs: {priorDay: modeled(priorDay), afterRecovery: modeled(afterRecovery)},
+    fixedDurationBootFirstMinusArchiveFirstMs: fullyTimedComparisons === matches.length
+      ? {priorDay: measured(priorDay), afterRecovery: measured(afterRecovery)} : null};
+}
+
 function recoveryFollowups(receipts, fixedOrderFailures) {
-  const groups = {archive: [], boot: []};
+  const indices = {archive: [], boot: []};
   for (let i = 0; i + 2 < receipts.length; i++) {
     if (!isRecoveryWindow(receipts, i)) continue;
     const failed = receipts[i].evidence.archive.ok ? "boot" : "archive";
-    groups[failed].push(receipts[i + 2]);
+    indices[failed].push(i + 2);
   }
-  return summarizeFollowups(groups, 2, fixedOrderFailures);
+  const groups = {archive: indices.archive.map(i => receipts[i]), boot: indices.boot.map(i => receipts[i])};
+  const results = summarizeFollowups(groups, 2, fixedOrderFailures);
+  for (const group of results) {
+    const comparison = priorDayComparison(receipts, indices[group.previousFailure]);
+    if (comparison) group.priorDayComparison = comparison;
+  }
+  return results;
 }
 
 // A failed counterpart determines which timing affects order. Preserve
