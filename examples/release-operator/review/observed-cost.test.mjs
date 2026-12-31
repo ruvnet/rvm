@@ -6294,7 +6294,9 @@ test("immediate followup coverage accounts for missing slots, plan changes and t
   // Joint failures can be outcomes but cannot identify a single trigger.
   rows[4].evidence.archive.ok = false;
   const expected = [{previousFailure: "boot", exclusiveFailures: 4, comparable: 1,
-    gapIds: ["audit-1"], planChangeIds: ["audit-3"], windowEndIds: ["audit-7"]}];
+    gapIds: ["audit-1"], planChangeIds: ["audit-3"], windowEndIds: ["audit-7"],
+    gapEndpoints: [{failureId: "audit-1", nextObservedId: "audit-3", nextObservedOutcome: "bootFailedOnly",
+      samePlanAtEndpoints: true, missingSlots: 1, missingCommittedCountBounds: {lower: 0, upper: 1}}]}];
   const history = [rows.slice(0, 3), rows.slice(2)].map(receipts => ({schema: 1, receipts}));
   const score = replayHistory(history);
   assert.deepEqual(score.immediateFollowupCoverage, expected);
@@ -7280,4 +7282,50 @@ test("ledger coverage separates evicted receipts from missing pairs and skipped 
       return true;
     });
   }
+});
+
+test("failure gap endpoints distinguish skipped slots from omitted audits without scoring a next-slot recovery", () => {
+  const first = {schema: 1, generation: 1, receipts: [receipt("archive", true, false)]};
+  const later = {schema: 1, generation: 65, receipts: Array.from({length: 64}, (_, i) =>
+    ({...receipt("archive", true, true), id: "audit-" + (6 + i)}))};
+  const expected = {failureId: "audit-1", nextObservedId: "audit-6", nextObservedOutcome: "bothPassed",
+    samePlanAtEndpoints: true, missingSlots: 4, missingCommittedCountBounds: {lower: 0, upper: 0}};
+  const history = [later, first, later];
+  for (const result of [replayHistory(history), orderHeadroomHistory(history)]) {
+    assert.deepEqual(result.immediateFollowupCoverage[0].gapEndpoints, [expected]);
+    assert.equal(result.immediateFollowupCoverage[0].comparable, 0);
+    assert.equal(result.immediateFollowups, undefined);
+    assert.equal(result.recoveryFollowups, undefined);
+  }
+  later.generation++;
+  later.receipts[0].evidence.order = ["boot", "archive"];
+  delete later.receipts[0].evidence.archive.elapsedMs;
+  const pairs = history.map(snapshot => {
+    const bytes = JSON.stringify(snapshot);
+    return [bytes, JSON.stringify({model: "full-check-elapsed-ms-v1", rows: [],
+      checkpointSha256: createHash("sha256").update(bytes).digest("hex")})];
+  });
+  for (const run of [() => replayHistory(history), () => replayTimingHistory(pairs)]) {
+    assert.throws(run, error => {
+      assert.deepEqual(error.immediateFollowupCoverage[0].gapEndpoints, [{...expected,
+        samePlanAtEndpoints: false, missingCommittedCountBounds: {lower: 1, upper: 1}}]);
+      assert.equal(error.observedDelayMs, undefined);
+      assert.equal(error.immediateFollowups, undefined);
+      return true;
+    });
+  }
+});
+
+test("partial receipts consume missing generations on either side of a failure gap", () => {
+  const first = {schema: 1, generation: 1, receipts: [receipt("archive", true, true)]};
+  const failure = {schema: 1, receipts: [{...receipt("boot", false, true), id: "audit-3"}]};
+  const later = {schema: 1, generation: 67, receipts: Array.from({length: 64}, (_, i) =>
+    ({...receipt("boot", i !== 0, i !== 0), id: "audit-" + (7 + i)}))};
+  // One unseen audit could be in slot 2 or in any of slots 4 through 6.
+  const history = [later, failure, first];
+  const [coverage] = replayHistory(history).immediateFollowupCoverage;
+  assert.equal(coverage.previousFailure, "archive");
+  assert.deepEqual(coverage.gapEndpoints, [{failureId: "audit-3", nextObservedId: "audit-7",
+    nextObservedOutcome: "bothFailed", samePlanAtEndpoints: true, missingSlots: 3,
+    missingCommittedCountBounds: {lower: 0, upper: 1}}]);
 });
