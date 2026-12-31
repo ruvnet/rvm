@@ -477,6 +477,12 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     double failures despite a strict overall saving against that same
     baseline. An unresolved comparison reports None. Runs describe
     outcomes, not independent incidents or proven shared causes.
+    In bounds mode each grid trace lists matching_failure_orders for
+    baselines whose entire order is known and agrees on all failures.
+    An empty changed_pass_slots means identical orders throughout.
+    Otherwise preserved_startup_25pct bounds the peak saving required on
+    changed passes alone, assuming logged durations apply to the baseline.
+    This sensitivity calculation does not change fixed duration scores.
     bounded_best_baselines lists all proven winners per metric or None
     when the winning set is uncertain. With missing order history, a
     winner must beat alternatives even at its worst placement against
@@ -2105,6 +2111,13 @@ def cold64_failure_orders(slots, outcomes, start, evicted):
 
 
 def baseline_failure_orders(slots, outcomes, start, evicted, baseline):
+    archive, boot, unresolved = _baseline_orders(slots, outcomes, start, evicted, baseline,
+                                                  failures_only=True)
+    return {"archive_first_failed_slots": archive, "boot_first_failed_slots": boot,
+            "unresolved_failed_slots": unresolved}
+
+
+def _baseline_orders(slots, outcomes, start, evicted, baseline, *, failures_only):
     """Replay one frozen batch.rs baseline using only prior outcomes.
 
     Hidden predecessors displace fixture rows even when their outcomes
@@ -2121,7 +2134,7 @@ def baseline_failure_orders(slots, outcomes, start, evicted, baseline):
 
     archive, boot, unresolved = [], [], []
     for i in range(start, len(slots)):
-        if all(outcomes[i]):
+        if failures_only and all(outcomes[i]):
             continue
         recent = outcomes[max(0, i - width):i]
         unknown = min(evicted, width - len(recent))
@@ -2136,8 +2149,7 @@ def baseline_failure_orders(slots, outcomes, start, evicted, baseline):
             boot.append(slots[i])
         else:
             unresolved.append(slots[i])
-    return {"archive_first_failed_slots": archive, "boot_first_failed_slots": boot,
-            "unresolved_failed_slots": unresolved}
+    return archive, boot, unresolved
 
 
 def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds, timeline,
@@ -2605,6 +2617,31 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
              "winners": winners_on(compared.difference(run))}
             for run, count, _ in omissions
         ]
+        # Identical failure orders tie under fixed durations. Separate exact
+        # order matches from ties that depend on order independent pass costs.
+        for trace in traces:
+            trace["matching_failure_orders"] = {}
+        if compared:
+            for name in baseline_orders:
+                archive, _, unknown = _baseline_orders(
+                    slots, outcomes, start, evicted, name, failures_only=False)
+                if unknown:
+                    continue
+                first = set(archive)
+                lower, _ = recorded_delay_floor(
+                    compared, first, outcomes_by_slot, durations, startup_bounds)
+                for trace in traces:
+                    changed = first.symmetric_difference(trace["archive_first_slots"])
+                    if not changed.isdisjoint(failed):
+                        continue
+                    # No failure savings. At the baseline floor the remaining
+                    # gap is exactly one quarter of total reporting delay.
+                    trace["matching_failure_orders"][name] = {
+                        "changed_pass_slots": sorted(changed),
+                        "preserved_startup_25pct": preserved_startup_target(
+                            changed, lower / 4, durations, startup_bounds, timeline),
+                    }
+
         joint_runs = consecutive_runs(sorted(joint))
 
         def joint_failure_runs(candidate, changed, pooled, run_floors):
