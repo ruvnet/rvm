@@ -2525,6 +2525,69 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-1"):
             replay_timing_files(raw, files)
 
+    def test_best_baseline_request_preserves_minimum_but_not_tie_membership(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=i != 39),
+                                   boot=dict(ok=i not in (61, 63)))) for i in range(1, 69)]
+
+        def replay(files=(), **options):
+            def snapshot(n):
+                return json.dumps(dict(schema=1, generation=n, lastSlot=n,
+                                       receipts=rows[n-64:n])).encode()
+            return replay_timing_files(snapshot(68), files, earlier_checkpoints=[snapshot(64)],
+                                       baseline_context_only=True, **options)
+
+        full = replay(request_baseline_deltas=True)["timing_request"]["rows"]
+        self.assertEqual(len(full), 3)
+        report = replay(request_best_baseline_deltas=True)
+        self.assertEqual(report["dominated_by"], {"legacy4": ["raw64"]})
+        request = report["timing_request"]
+        self.assertEqual(request["rows"], full[:2])
+        request["rows"][0]["bootElapsedMs"] = 7
+        request["rows"][1]["archiveElapsedMs"] = 3
+        files = [json.dumps(request).encode()]
+        result = replay(files, bounds_only=True)
+        group, = result["failure_order_groups"]
+        self.assertEqual(group["best_baseline_delta_bounds"],
+                         dict(lower_us=4000, upper_us=4000, v1_delta_ms=0))
+        self.assertIsNone(result["bounded_best_baselines"]["fixed_duration"])
+        self.assertNotIn("paired_costs", result)
+        self.assertEqual(replay(files, request_best_baseline_deltas=True)["timing_request"]["rows"], [])
+        with self.assertRaisesRegex(ValueError, "elapsedMs"):
+            replay(files, failure_pairs=True)
+
+        # Fill every duration and compare against the independent full
+        # replay, including a zero cost tie and a switch to cold64.
+        for boot, archive, last in ((7, 3, 0), (7, 3, 4), (3, 7, 1), (3, 3, 0)):
+            for row in rows:
+                for check in ("archive", "boot"):
+                    row["evidence"][check]["elapsedMs"] = 1
+            rows[38]["evidence"]["boot"]["elapsedMs"] = boot
+            rows[60]["evidence"]["archive"]["elapsedMs"] = archive
+            rows[62]["evidence"]["archive"]["elapsedMs"] = last
+            paired, = replay()["paired_costs"]["groups"]
+            bound, = replay(bounds_only=True)["failure_order_groups"]
+            delta = paired["versus_best_baselines"]
+            expected = 1000 * delta["elapsed_delta_ms"]
+            self.assertEqual(bound["best_baseline_delta_bounds"], dict(
+                lower_us=expected, upper_us=expected, v1_delta_ms=delta["v1_delta_ms"]))
+        for row in rows:
+            for check in ("archive", "boot"):
+                del row["evidence"][check]["elapsedMs"]
+
+        # A joint failure can favor either order, so legacy4 may now
+        # be strictly faster. Its two missing terms must both survive.
+        rows[62]["evidence"]["archive"]["ok"] = False
+        joint = replay(request_best_baseline_deltas=True)
+        self.assertEqual(joint["dominated_by"], {})
+        self.assertEqual(joint["timing_request"], replay(request_baseline_deltas=True)["timing_request"])
+        self.assertEqual(joint["timing_request"]["rows"][-1]["fields"], ["archiveElapsedMs", "bootElapsedMs"])
+        with self.assertRaisesRegex(ValueError, "one timing request scope"):
+            replay(request_best_baseline_deltas=True, request_baseline_deltas=True)
+
     def test_baseline_delta_request_finds_a_term_invisible_to_recorded_order(self):
         import hashlib
         import json
