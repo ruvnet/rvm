@@ -3234,13 +3234,51 @@ export function missingTimingRequests(missing, sources) {
   return [...requests.values()].sort((a, b) => Number(a.id.slice(6)) - Number(b.id.slice(6)));
 }
 
+// A numbered snapshot covers a contiguous interval of committed generations,
+// even across skipped UTC slots. Keep only the furthest reaching interval for
+// each receipt. Unnumbered slices may have holes, so retain the digest rule
+// for the entire input if any generation is absent.
+export function createTimingRequestIndex() {
+  const sources = new Map();
+  let windows = new Map();
+  function add(checkpointSha256, checkpoint) {
+    indexTimingSources(sources, checkpointSha256, checkpoint);
+    if (!Number.isSafeInteger(checkpoint?.generation)) windows = undefined;
+    if (!windows || !Array.isArray(checkpoint.receipts) || checkpoint.receipts.length > 64) return;
+    const end = checkpoint.generation;
+    const indices = new Map(checkpoint.receipts.map((row, i) => [row?.id, i]));
+    const window = {end, checkpointSha256, indices};
+    for (const id of indices.keys()) {
+      const previous = windows.get(id);
+      if (!previous || end > previous.end ||
+          (end === previous.end && checkpointSha256 < previous.checkpointSha256))
+        windows.set(id, window);
+    }
+  }
+  function requests(missing) {
+    const rows = missingTimingRequests(missing, sources);
+    if (!windows) return rows;
+    // Each list is a separate recovery task. For its earliest uncovered row
+    // any cover needs a window containing that row. Choosing the latest end
+    // covers at least as many later rows as any other such choice.
+    let selected;
+    for (const row of rows) {
+      if (!selected?.indices.has(row.id)) selected = windows.get(row.id);
+      row.checkpointSha256 = selected.checkpointSha256;
+      row.receiptIndex = selected.indices.get(row.id);
+    }
+    return rows;
+  }
+  return {add, requests};
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const scoreWindow = process.argv[2] === "--score-window";
   const slots = (scoreWindow || process.argv[2] === "--window") ? parseWindowSlots(process.argv[3], process.argv[4]) : null;
   const paths = process.argv.slice(slots ? 5 : 2);
   if (!paths.length) throw Error("Usage: node observed-cost.mjs [(--window | --score-window) FIRST_SLOT LAST_SLOT] CHECKPOINT.json [CHECKPOINT.json ...]");
   const hashes = [];
-  const timingSources = new Map();
+  const timingSources = createTimingRequestIndex();
   function* snapshots() {
     for (const path of paths) {
       let bytes;
@@ -3269,7 +3307,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
           inputIndex: hashes.length - 1, inputSha256: hashes.at(-1)};
         throw error;
       }
-      if (scoreWindow || !slots) indexTimingSources(timingSources, hashes.at(-1), snapshot);
+      if (scoreWindow || !slots) timingSources.add(hashes.at(-1), snapshot);
       yield snapshot;
     }
   }
@@ -3293,13 +3331,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck, missingTimingIds: error.missingTimingIds,
         ledgerCoverage: error.ledgerCoverage,
-        missingTimingRequests: missingTimingRequests(error.missingTimingIds, timingSources),
-        failureDelayTimingRequests: missingTimingRequests(error.missingFailureDelayTimingIds, timingSources),
-        orderDifferenceTimingRequests: missingTimingRequests(error.missingOrderDifferenceTimingIds, timingSources),
-        savingsTimingRequests: missingTimingRequests(error.missingSavingsTimingIds, timingSources),
-        regressionTimingRequests: missingTimingRequests(error.missingRegressionTimingIds, timingSources),
+        missingTimingRequests: timingSources.requests(error.missingTimingIds),
+        failureDelayTimingRequests: timingSources.requests(error.missingFailureDelayTimingIds),
+        orderDifferenceTimingRequests: timingSources.requests(error.missingOrderDifferenceTimingIds),
+        savingsTimingRequests: timingSources.requests(error.missingSavingsTimingIds),
+        regressionTimingRequests: timingSources.requests(error.missingRegressionTimingIds),
         fixedDurationSwapPenalty: error.fixedDurationSwapPenalty,
-        p95RecoveryRequests: missingTimingRequests(error.p95RecoveryTimingIds, timingSources),
+        p95RecoveryRequests: timingSources.requests(error.p95RecoveryTimingIds),
         outcomes: error.outcomes, timedOutcomes: error.timedOutcomes, timingPriorityIds: error.timingPriorityIds,
         timingCoverageByOutcome: error.timingCoverageByOutcome,
         orderComparisonRecovery: error.orderComparisonRecovery,
