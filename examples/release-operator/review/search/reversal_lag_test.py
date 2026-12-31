@@ -1188,6 +1188,50 @@ class ReversalTests(unittest.TestCase):
                     self.assertEqual(recovered["failed_slots"], [117] if g <= 102 else [])
                     self.assertEqual(recovered["failure_replay_window"], [entry] if g <= 102 else [])
 
+    def test_pair_request_recovers_passing_history_across_slot_gaps(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [probe_row(3 * i) for i in range(1, 101)]
+        for row in rows:
+            del row["evidence"]["archive"]["elapsedMs"]
+        del rows[3]["evidence"]["boot"]["elapsedMs"]
+
+        def snapshot(g):
+            return json.dumps(dict(schema=1, generation=g, lastSlot=3 * g,
+                                   receipts=rows[max(0, g - 64):g])).encode()
+
+        def request(g, context=None):
+            return replay_timing_files(snapshot(g), [], request_pairs=True,
+                recover_warmup=context is not None,
+                earlier_checkpoints=[] if context is None else [snapshot(context)])
+
+        self.assertNotIn("warmup_pair_recovery", request(64))
+        for g, earliest, latest, missing in ((67, 4, 64, 33), (100, 37, 68, 32)):
+            result = request(g)
+            self.assertNotIn("warmup_failures", result)
+            self.assertEqual(len(result["timing_request"]["rows"]), 32)
+            expected = dict(earliest_checkpoint_generation=earliest,
+                            latest_checkpoint_generation=latest,
+                            missing_orders=0, missing_durations=missing)
+            self.assertEqual(result["warmup_pair_recovery"], expected)
+            for context in (earliest, latest):
+                full = request(g, context)
+                self.assertNotIn("warmup_pair_recovery", full)
+                self.assertEqual([r["receiptIndex"] for r in full["timing_request"]["rows"]],
+                                 list(range(64)))
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                request(g, earliest - 1)
+            partial = request(g, latest + 1)
+            self.assertEqual(partial["warmup_receipts"], 30 if g == 67 else 1)
+            self.assertEqual(partial["warmup_pair_recovery"], dict(expected,
+                             missing_durations=31 if g == 67 else 1))
+
+        del rows[3]["evidence"]["order"]
+        self.assertEqual(request(67)["warmup_pair_recovery"]["missing_orders"], 1)
+        with self.assertRaisesRegex(ValueError, "Missing recorded order"):
+            request(67, 64)
+
     def test_empty_timing_request_identifies_recoverable_warmup_failure(self):
         import json
         from reversal_lag import replay_timing_files
