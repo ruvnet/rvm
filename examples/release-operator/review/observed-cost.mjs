@@ -1639,12 +1639,60 @@ function immediateFailureFollowups(receipts, fixedOrderFailures) {
   return {coverage, outcomes: summarizeFollowups(groups, 1, fixedOrderFailures)};
 }
 
+// Each comparison uses seven slots including both histories. First
+// maximize the number of disjoint comparisons, then retain both extrema
+// across all such selections. Disjoint windows need not be independent.
+// Positive means boot first saves more after recovery than the prior day.
+function disjointContrasts(priorDay, afterRecovery, complete) {
+  const slot = row => Number(row.id.slice(6));
+  const advantage = e => v1ReportingDelayMs(e, "archive") - v1ReportingDelayMs(e, "boot");
+  const zero = {a: workClock(), b: workClock()};
+  const best = [{count: 0, low: 0, high: 0, min: zero, max: zero}];
+  let compatible = 0;
+  for (const [i, row] of afterRecovery.entries()) {
+    // All earlier endpoints before the current window form a prefix.
+    while (compatible < i && slot(afterRecovery[compatible]) < slot(row) - 6) compatible++;
+    const skip = best[i], base = best[compatible];
+    const count = base.count + 1;
+    if (count < skip.count) {
+      best.push(skip);
+      continue;
+    }
+    const control = priorDay[i].evidence;
+    const change = advantage(row.evidence) - advantage(control);
+    const take = {count, low: base.low + change, high: base.high + change};
+    if (complete) {
+      // Keep both signs in source precision across the whole selection.
+      const extend = pair => {
+        const a = pair.a.copy(), b = pair.b.copy();
+        applyOrderDifference(row.evidence, a, b, 1);
+        applyOrderDifference(control, a, b, -1);
+        return {a, b, value: readDifference(a, b)};
+      };
+      take.min = extend(base.min);
+      take.max = extend(base.max);
+    }
+    if (count === skip.count) {
+      take.low = Math.min(take.low, skip.low);
+      take.high = Math.max(take.high, skip.high);
+      if (complete && skip.min.value.compare(take.min.value) < 0) take.min = skip.min;
+      if (complete && skip.max.value.compare(take.max.value) > 0) take.max = skip.max;
+    }
+    best.push(take);
+  }
+  const {count, low, high, min, max} = best.at(-1);
+  return {maxDisjointComparisons: count, disjointBootFirstAdvantageChangeMs: {
+    v1: {lower: low, upper: high},
+    fixedDuration: complete ? {lower: min.value.milliseconds(), upper: max.value.milliseconds()} : null
+  }};
+}
+
 // Use the same UTC slot one day earlier after two passes as a
 // descriptive comparator. Require one uninterrupted plan across all
 // seven slots. Neither compared outcome nor its timing selects a match.
 function priorDayComparison(receipts, indices) {
   const priorDay = [], afterRecovery = [], matches = [];
-  let lastEnd = -1, maxDisjointComparisons = 0, fullyTimedComparisons = 0;
+  let fullyTimedComparisons = 0;
   const timed = ({evidence: e}) => e.archive.elapsedMs !== undefined && e.boot.elapsedMs !== undefined;
   for (const end of indices) {
     const start = end - 6;
@@ -1659,20 +1707,15 @@ function priorDayComparison(receipts, indices) {
     matches.push({priorDayId: control.id, priorDayOutcome: diagnosticOutcome(control.evidence),
       followupId: followup.id, followupOutcome: diagnosticOutcome(followup.evidence)});
     if (timed(control) && timed(followup)) fullyTimedComparisons++;
-    // Earliest finish maximizes disjoint windows. This is a coverage
-    // count, not evidence that the underlying incidents are independent.
-    if (start > lastEnd) {
-      maxDisjointComparisons++;
-      lastEnd = end;
-    }
   }
   if (!matches.length) return;
   const modeled = rows => rows.reduce((sum, {evidence: e}) =>
     sum + v1ReportingDelayMs(e, "boot") - v1ReportingDelayMs(e, "archive"), 0);
   const measured = rows => 0 - trainingDifference(rows).milliseconds();
-  return {matches, maxDisjointComparisons, fullyTimedComparisons,
+  const complete = fullyTimedComparisons === matches.length;
+  return {matches, fullyTimedComparisons, ...disjointContrasts(priorDay, afterRecovery, complete),
     v1BootFirstMinusArchiveFirstMs: {priorDay: modeled(priorDay), afterRecovery: modeled(afterRecovery)},
-    fixedDurationBootFirstMinusArchiveFirstMs: fullyTimedComparisons === matches.length
+    fixedDurationBootFirstMinusArchiveFirstMs: complete
       ? {priorDay: measured(priorDay), afterRecovery: measured(afterRecovery)} : null};
 }
 
