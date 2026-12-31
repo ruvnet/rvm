@@ -959,9 +959,9 @@ function scaleOrderWindows(group) {
   return {scaled, places};
 }
 
-function extraCapacity(row, check) {
+function extraCapacity(row, check, limit = maxDurationMs) {
   const floor = (check ?? row.evidence.order[0]) === "boot" ? row.bootLower : row.archiveLower;
-  return BigInt(2 * (maxDurationMs - floor)) * (row.window.unit / 2n);
+  return BigInt(2 * (limit - floor)) * (row.window.unit / 2n);
 }
 
 // Releases and deadlines are both nondecreasing in ledger order. Fill
@@ -1245,7 +1245,7 @@ function fixedOrder25PctRequirements(receipts, failures, exclusions) {
       continue;
     }
     for (const target of targets) required.chargeCheck(target.evidence, diagnostic, 3);
-    const bound = timingRequirement(targets, required);
+    const bound = pooledTimingRequirement(targets, required);
     if (bound.ruledOut) exclusions.push(fixedOrder);
     if (targets.length === 1) requirements.push({fixedOrder, ...bound});
     else sums.push({fixedOrder, ...bound});
@@ -1337,9 +1337,29 @@ function anyOrder25PctRequirements(receipts, failures, exclusions) {
     const e = joints[0].evidence;
     required.chargeCheck(e, e.order[1], 4);
   }
-  const bound = timingRequirement(targets, required);
+  const bound = pooledTimingRequirement(targets, required);
   if (bound.ruledOut) exclusions.push("anyOrder");
   return targets.length === 1 ? {anyOrder25PctRequirement: bound} : {anyOrder25PctSumRequirement: bound};
+}
+
+// Find the largest whole millisecond cap that makes the pooled cutoff
+// impossible. This is a necessary condition, never an observed duration.
+// A tight deadline on one receipt can force another above the average.
+function pooledTimingRequirement(targets, required) {
+  const bound = timingRequirement(targets, required);
+  if (targets.length < 2 || bound.ruledOut) return bound;
+  let lower = 0;
+  for (const row of targets) {
+    const floor = row.evidence.order[0] === "boot" ? row.bootLower : row.archiveLower;
+    lower = Math.max(lower, Math.ceil(floor) - 1);
+  }
+  let upper = maxDurationMs;
+  while (upper - lower > 1) {
+    const limit = Math.floor((lower + upper) / 2);
+    if (exceedsTimingBudget(targets, required, {limit})) lower = limit;
+    else upper = limit;
+  }
+  return {...bound, oneTimingMustExceedMs: lower};
 }
 
 function timingRequirement(targets, required, scale = 3) {
@@ -1421,7 +1441,9 @@ function chooseJointSwaps(targets, required) {
 }
 
 // The 25% comparisons charge three units per ms. A tie uses one.
-function exceedsTimingBudget(targets, required, {diagnostic, scale = 3, omittedBudget, independentPools = false} = {}) {
+function exceedsTimingBudget(targets, required, {
+  diagnostic, scale = 3, omittedBudget, independentPools = false, limit = maxDurationMs
+} = {}) {
   const total = required.copy();
   let capacity = 0;
   let exclusive = false;
@@ -1430,7 +1452,7 @@ function exceedsTimingBudget(targets, required, {diagnostic, scale = 3, omittedB
   const sequential = !omittedBudget && !independentPools;
   for (const group of sequential ? orderGroups(targets) : timingGroups(targets)) {
     if (sequential && group.length > 1) {
-      const room = fillOrderWindows(group, row => extraCapacity(row, diagnostic));
+      const room = fillOrderWindows(group, row => extraCapacity(row, diagnostic, limit));
       // Windows already reserve every floor. The cutoff is in full
       // durations, so credit each target's floor once as well.
       for (const {evidence: e} of group) total.chargeCheck(e, diagnostic ?? e.order[0], -scale);
@@ -1439,7 +1461,7 @@ function exceedsTimingBudget(targets, required, {diagnostic, scale = 3, omittedB
       continue;
     }
     const weight = omittedBudget && group[0].budget === omittedBudget ? scale - 3 : scale;
-    const cap = group.length * maxDurationMs;
+    const cap = group.length * limit;
     const {end, reserved} = timingRoom(group, diagnostic);
     if (reserved.compare(end - cap) < 0) {
       capacity += weight * cap;
