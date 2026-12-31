@@ -7025,3 +7025,87 @@ test("a reserved second diagnostic keeps the source precision of the first failu
     }
   }
 });
+
+function recoverySequence(failures, first = "archive", start = 1) {
+  return failures.map((fail, index) => ({
+    ...receipt(first, fail !== "archive" && fail !== "both", fail !== "boot" && fail !== "both"),
+    id: "audit-" + (start + index)
+  }));
+}
+
+test("prior day controls include failed audits and expose overlapping recovery comparisons", () => {
+  // The same UTC phase already saw a boot failure after two passes.
+  // Audit 5 triggers the first window and is the second control.
+  const rows = recoverySequence([null, null, null, null, "boot", null, "boot", null, "boot"]);
+  for (const i of [4, 6, 8]) rows[i].evidence.archive.elapsedMs = i === 4 ? 50 : 10;
+  const expected = {
+    matches: [
+      {priorDayId: "audit-3", priorDayOutcome: "bothPassed", followupId: "audit-7", followupOutcome: "bootFailedOnly"},
+      {priorDayId: "audit-5", priorDayOutcome: "bootFailedOnly", followupId: "audit-9", followupOutcome: "bootFailedOnly"}
+    ],
+    maxDisjointComparisons: 1, fullyTimedComparisons: 2,
+    v1BootFirstMinusArchiveFirstMs: {priorDay: -24, afterRecovery: -48},
+    fixedDurationBootFirstMinusArchiveFirstMs: {priorDay: -50, afterRecovery: -20}
+  };
+  const history = [rows.slice(3), rows.slice(0, 6), rows.slice(3)].map(receipts => ({schema: 1, receipts}));
+  const read = result => result.recoveryFollowups[0].priorDayComparison;
+  assert.deepEqual(read(run(...rows)), expected);
+  assert.deepEqual(read(replayHistory(history)), expected);
+  assert.deepEqual(read(orderHeadroomHistory(history)), expected);
+  const partial = {...expected, fullyTimedComparisons: 1, fixedDurationBootFirstMinusArchiveFirstMs: null};
+  delete rows[4].evidence.archive.elapsedMs;
+  const incomplete = error => {
+    assert.deepEqual(read(error), partial);
+    assert.equal(error.observedDelayMs, undefined);
+    return true;
+  };
+  assert.throws(() => replayHistory(history), incomplete);
+  const bytes = JSON.stringify({schema: 1, receipts: rows});
+  const timing = rows => JSON.stringify({model: "full-check-elapsed-ms-v1",
+    checkpointSha256: createHash("sha256").update(bytes).digest("hex"), rows});
+  assert.throws(() => replayTimingFile(bytes, timing([])), incomplete);
+  assert.deepEqual(read(replayTimingFile(bytes, timing([{id: "audit-5", archiveElapsedMs: 50}]))), expected);
+});
+
+test("prior day matching requires consecutive slots under one plan and two preceding passes", () => {
+  const rows = recoverySequence([null, null, "both", null, "archive", null, "boot"], "boot");
+  const read = result => result.recoveryFollowups.find(group => group.previousFailure === "archive").priorDayComparison;
+  const match = read(run(...rows));
+  assert.equal(match.matches[0].priorDayOutcome, "bothFailed");
+  assert.equal(match.matches[0].followupOutcome, "bootFailedOnly");
+  assert.deepEqual(match.v1BootFirstMinusArchiveFirstMs, {priorDay: -19, afterRecovery: -24});
+  assert.equal(read(replayWindow([{schema: 1, receipts: rows}], 2, 7)), undefined);
+  for (const mutate of [
+    copy => { copy[0].evidence.boot.ok = false; },
+    copy => { copy[1].evidence.archive.ok = false; },
+    copy => { copy[3].evidence.order.reverse(); },
+    copy => { copy.splice(3, 1); },
+    copy => { copy[0].id = "audit-0"; }
+  ]) {
+    const copy = structuredClone(rows);
+    mutate(copy);
+    assert.equal(read(run(...copy)), undefined);
+  }
+});
+
+test("prior day comparisons preserve every outcome in both orders across separate windows", () => {
+  const outcomes = [null, "boot", "archive", "both"];
+  for (const first of ["boot", "archive"]) for (const control of outcomes) for (const next of outcomes) {
+    const sample = [null, null, control, null, "boot", null, next];
+    const rows = [...recoverySequence(sample, first), ...recoverySequence(sample, first, 9)];
+    // Evaluate both fixed orders directly, without using the replay comparator.
+    const difference = (i, modeled) => {
+      const {archive, boot} = rows[i].evidence;
+      const a = modeled ? 24 : archive.elapsedMs, b = modeled ? 5 : boot.elapsedMs;
+      return (b + (boot.ok ? a : 0)) - (a + (archive.ok ? b : 0));
+    };
+    const group = run(...rows).recoveryFollowups.find(group => group.previousFailure === "boot");
+    const comparison = group.priorDayComparison;
+    assert.equal(comparison.maxDisjointComparisons, 2);
+    assert.deepEqual(comparison.matches.map(m => m.followupId), ["audit-7", "audit-15"]);
+    for (const modeled of [true, false]) {
+      const key = modeled ? "v1BootFirstMinusArchiveFirstMs" : "fixedDurationBootFirstMinusArchiveFirstMs";
+      assert.deepEqual(comparison[key], {priorDay: 2 * difference(2, modeled), afterRecovery: 2 * difference(6, modeled)});
+    }
+  }
+});
