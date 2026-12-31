@@ -3238,6 +3238,36 @@ class ReversalTests(unittest.TestCase):
                 with self.subTest(invalid=invalid, paired=paired), self.assertRaisesRegex(ValueError, "audit-32"):
                     replay_grid_orders(checkpoint, paired_costs=paired)
 
+    def test_partial_envelope_cannot_bypass_internal_evidence_checks(self):
+        import json
+        from reversal_lag import replay_grid_orders, replay_timing_files
+
+        for omitted in ("provider", "version"):
+            row = probe_row(1)
+            del row[omitted]
+            state = dict(schema=1, generation=1, lastSlot=1, receipts=[row])
+            # Older records can omit either identifier if evidence is complete.
+            report = replay_grid_orders(state, paired_costs=True)
+            self.assertEqual(report["paired_costs"]["cases"], 1)
+            evidence = row["evidence"]
+            del evidence["passed"]
+            with self.assertRaisesRegex(ValueError, "audit-1"):
+                replay_grid_orders(state, paired_costs=True)
+            with self.assertRaisesRegex(ValueError, "audit-1"):
+                replay_timing_files(json.dumps(state).encode(), [], request_pairs=True)
+
+            # A startup bound and two elapsed times cannot replace probe results.
+            evidence.update(passed=True, archive=dict(ok=True, elapsedMs=1),
+                            boot=dict(ok=True, bootMs=1, elapsedMs=1))
+            with self.assertRaisesRegex(ValueError, "audit-1"):
+                replay_grid_orders(state, paired_costs=True)
+
+            # A partial receipt cannot pass through warmup without a zero amount.
+            rows = [probe_row(i) for i in range(1, 65)]
+            del rows[0][omitted], rows[0]["actualMoneyMovedCents"]
+            with self.assertRaisesRegex(ValueError, "audit-1$"):
+                replay_grid_orders(dict(schema=1, generation=65, lastSlot=64, receipts=rows))
+
     def test_internal_audit_history_requires_consistent_verdict_and_zero_amounts(self):
         from reversal_lag import replay_grid_orders
 
