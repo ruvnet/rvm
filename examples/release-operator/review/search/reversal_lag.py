@@ -461,6 +461,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     interval ends exactly there. versus_cold64, versus_raw64 and
     versus_legacy4 use the same history. Each returns None if missing
     history could change its failure order. Only strict opposite directions count as a v1 reversal.
+    For unresolved cold64 or raw64 orders, shared_history_delta bounds
+    group minus baseline over one common missing prefix. Each metric
+    reports [lower, upper]. Fixed durations require both measurements on
+    every potentially reordered failure and round outward to microseconds.
+    These bounds never replace a missing order or establish eligibility.
     single_timing_tie gives the exact tie in ms as a rational string
     when just one missing duration affects the difference. Check
     fits_timing_bounds before interpreting the faster side of the tie.
@@ -2192,6 +2197,71 @@ def _baseline_orders(slots, outcomes, start, evicted, baseline, *, failures_only
     return archive, boot, unresolved
 
 
+def _shared_extrema(decisions, weights):
+    """Extrema of the archive-first contributions from one hidden prefix.
+
+    Grow the missing suffix from newest to oldest. Every additional pair
+    contributes 0, 5, -24 or -19 to the v1 decision margin. Once the margin
+    is fixed, older decisions need only the two extreme accumulated costs.
+    """
+    states = {0: (0, 0)}
+    for count in range(1, max(decisions) + 1):
+        updated = {}
+        for margin, (lo, hi) in states.items():
+            for change in (0, 5, -24, -19):
+                key = margin + change
+                if key in updated:
+                    low, high = updated[key]
+                    updated[key] = min(lo, low), max(hi, high)
+                else:
+                    updated[key] = lo, hi
+        for threshold, slot in decisions.get(count, ()):
+            value = weights[slot]
+            for margin, (lo, hi) in updated.items():
+                if margin >= threshold:
+                    updated[margin] = lo + value, hi + value
+        states = updated
+    return min(lo for lo, _ in states.values()), max(hi for _, hi in states.values())
+
+
+def shared_history_delta(slots, outcomes, evicted, name, orders, candidate, durations):
+    """Bound candidate minus baseline over unconstrained missing outcomes.
+
+    These are outer bounds. Other receipt metadata may restrict the possible
+    histories further. Neither endpoint reconstructs a missing decision.
+    """
+    known = set(orders["archive_first_failed_slots"])
+    unknown = set(orders["unresolved_failed_slots"])
+    relevant = (known ^ candidate) | unknown
+    pairs = dict(zip(slots, outcomes, strict=True))
+    missing = sorted(s for s in relevant if any((s, c) not in durations for c in V1_MS))
+    decisions = {}
+    width = BASELINE_WIDTHS[name]
+    for i, slot in enumerate(slots):
+        if slot not in unknown:
+            continue
+        # Unresolved long-window failures always precede the 64th
+        # visible predecessor. Passes still displace hidden outcomes.
+        count = min(evicted, width - i)
+        pad = width - i - count if name == "raw64" else 0
+        archive = min(23, pad) + sum(not a for a, _ in outcomes[:i])
+        boot = max(0, pad - 40) + sum(not b for _, b in outcomes[:i])
+        decisions.setdefault(count, []).append((19 - 5 * archive + 24 * boot, slot))
+
+    def bounds(modeled):
+        weights = dict.fromkeys(relevant, 0)
+        for slot, check, sign in _delay_terms(relevant, relevant, pairs):
+            weights[slot] += sign * (V1_MS[check] if modeled else durations[slot, check])
+        fixed = sum(weights[s] if s in candidate else -weights[s] for s in known ^ candidate)
+        low, high = _shared_extrema(decisions, weights)
+        if modeled:
+            return [fixed - high, fixed - low]
+        return [floor(1000 * (fixed - high)), ceil(1000 * (fixed - low))]
+
+    return {"v1_ms": bounds(True), "fixed_duration_us": None if missing else bounds(False),
+            "missing_pair_slots": missing}
+
+
 def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds, timeline,
                            *, shared_64=frozenset()):
     """Identify the complete set of winners only when pairwise bounds prove it.
@@ -2740,6 +2810,10 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
             for group in ranked_groups:
                 key = "versus_" + baseline
                 group[key] = None
+                if baseline in ("cold64", "raw64") and orders["unresolved_failed_slots"]:
+                    group.setdefault("shared_history_delta", {})[baseline] = shared_history_delta(
+                        slots, outcomes, evicted, baseline, orders,
+                        set(group["archive_first_failed_slots"]), durations)
                 if floor is not None:
                     candidate = set(group["archive_first_failed_slots"])
                     changed = candidate ^ first
