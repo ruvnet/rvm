@@ -1569,6 +1569,50 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(scored["paired_costs"]["recorded"],
                              {"elapsed_ms": 2+7+62*2+4, "v1_ms": 63*29+24})
 
+    def test_matching_failures_can_hide_opposite_pass_orders(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        def groups(rows, generation):
+            raw = json.dumps(dict(schema=1, generation=generation, lastSlot=generation,
+                                  receipts=rows)).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            return {name: trace["matching_failure_orders"]
+                    for trace in report["groups"] for name in trace["settings"]}
+
+        row = probe_row(1)
+        row["evidence"]["boot"]["elapsedMs"] = 3
+        # Both settings tie cold64 under fixed durations. Only cost4p1
+        # changes the order, so it would need to save 1 ms on this pass.
+        traces = groups([row], 1)
+        self.assertEqual(traces["cost2p1"]["cold64"],
+                         dict(changed_pass_slots=[], preserved_startup_25pct=None))
+        self.assertEqual(traces["cost4p1"]["cold64"],
+                         dict(changed_pass_slots=[1], preserved_startup_25pct=dict(
+                              ruled_out=False, peak_saving_lower_us=1000)))
+
+        # Add an unchanged 16 ms failure. The single pass cannot save
+        # the 5 ms now required, even at its startup floor.
+        failure = probe_row(2)
+        failure["evidence"].update(passed=False, boot=dict(
+            ok=False, error="Guest boot verification failed", elapsedMs=16))
+        traces = groups([row, failure], 2)
+        self.assertTrue(traces["cost4p1"]["cold64"]["preserved_startup_25pct"]["ruled_out"])
+        self.assertNotIn("legacy4", traces["cost4p1"])
+
+        # With unknown durations and a 12 ms rounded startup, this pass
+        # costs at least 11.5 + s ms to allow a saving s. For 25% we
+        # need 3s >= 11.5 ms. The bound rounds down to microseconds.
+        row = probe_row(1)
+        del row["evidence"]["archive"]["elapsedMs"], row["evidence"]["boot"]["elapsedMs"]
+        row["evidence"]["boot"]["bootMs"] = 12
+        bound = groups([row], 1)["cost4p1"]["cold64"]["preserved_startup_25pct"]
+        self.assertEqual(bound, dict(ruled_out=False, peak_saving_lower_us=3833))
+
+        # No failures does not establish the missing baseline pass orders.
+        traces = groups([probe_row(i) for i in range(37, 101)], 100)
+        self.assertNotIn("cold64", traces["cost2p1"])
+
     def test_recorded_savings_can_miss_the_best_baseline_target(self):
         import json
         from reversal_lag import replay_timing_files
