@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { v1UnderestimatesCheck, v1UnderestimatesReportingDelay, compareDurations, boundDuration, trainingDifference, sameEmbeddedDurations, trainingCutoff, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1Costs, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { v1UnderestimatesCheck, v1ReportingError, compareDurations, boundDuration, trainingDifference, sameEmbeddedDurations, trainingCutoff, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1CheckError, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -69,7 +69,7 @@ function summarize({ receipts, score }) {
   const jointFailureV1Order = {cases: 0, agreed: 0, reversed: 0, tied: 0};
   const jointFailurePenalties = [];
   let largestV1ReportingDelayError = null;
-  let largestMagnitudeTerms = [];
+  let largestMagnitude = null;
   let underestimatedReportingDelays = 0;
   const durationsAfterFirstFailure = [];
   const hindsightPenalties = {archive: [], boot: []};
@@ -95,21 +95,13 @@ function summarize({ receipts, score }) {
       else jointFailureV1Order.tied++;
     }
     const modeledDelay = v1ReportingDelayMs(evidence, first);
-    const errorTerms = [
-      evidence[first].elapsedMs,
-      evidence[first].ok ? evidence[second].elapsedMs : 0,
-      -modeledDelay
-    ];
-    const reportingError = sumPairedDeltas(errorTerms);
-    if (v1UnderestimatesReportingDelay(evidence)) underestimatedReportingDelays++;
-    const magnitude = Math.abs(reportingError);
-    absoluteReportingErrors.push(magnitude);
-    const magnitudeTerms = reportingError < 0 ? errorTerms.map(ms => -ms) : errorTerms;
-    // Compare the paired terms so rounding for display cannot create a false tie.
-    // Exact ties retain the earlier receipt in this chronological stream.
-    if (sumPairedDeltas([...magnitudeTerms, ...largestMagnitudeTerms.map(ms => -ms)]) > 0) {
-      largestV1ReportingDelayError = {receiptId: id, observedMinusV1Ms: reportingError};
-      largestMagnitudeTerms = magnitudeTerms;
+    const {sign, magnitude} = v1ReportingError(evidence);
+    if (sign > 0) underestimatedReportingDelays++;
+    absoluteReportingErrors.push(magnitude.ms);
+    // Chronological order keeps the first witness on an exact tie.
+    if (sign && (!largestMagnitude || magnitude.compare(largestMagnitude) > 0)) {
+      largestV1ReportingDelayError = {receiptId: id, observedMinusV1Ms: sign * magnitude.ms};
+      largestMagnitude = magnitude;
     }
     // Both diagnostics execute even when the first one reveals a failure.
     measuredDurations.push(archive.elapsedMs, boot.elapsedMs);
@@ -154,7 +146,7 @@ function summarize({ receipts, score }) {
   }
   const v1DiagnosticMeanAbsoluteErrorMs = {};
   for (const check of ["archive", "boot"]) {
-    const errors = receipts.map(({evidence}) => Math.abs(evidence[check].elapsedMs - v1Costs[check]));
+    const errors = receipts.map(({evidence}) => v1CheckError(evidence, check).magnitude.ms);
     v1DiagnosticMeanAbsoluteErrorMs[check] = sumPairedDeltas(errors) / cases;
   }
   const measuredByOutcomeAndFirstCheck = Object.fromEntries(Object.entries(byOutcome)
