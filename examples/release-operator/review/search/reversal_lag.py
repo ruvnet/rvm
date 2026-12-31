@@ -2278,14 +2278,25 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         del timeline[:offset]
         durations = {key: value for key, value in durations.items() if key[0] >= slots[0]}
     groups = {}
+    fixture_changes = {}
     for width in WIDTHS:
         for prior in PRIORS:
             archive_slots = []
+            changed_slots = []
             for i in range(start, len(rows)):
                 recent = outcomes[max(0, i - width):i]
                 if grid_archive_first(recent, width, prior):
                     archive_slots.append(slots[i])
-            groups.setdefault(tuple(archive_slots), []).append(f"cost{width}p{prior}")
+                    # Removing the synthetic archive failures can only turn
+                    # archive first into boot first. Keep all real history,
+                    # the same prior and the same v1 decision threshold.
+                    if (include_direction and complete and i < width
+                            and not grid_archive_first(recent, len(recent), prior)):
+                        changed_slots.append(slots[i])
+            setting = f"cost{width}p{prior}"
+            groups.setdefault(tuple(archive_slots), []).append(setting)
+            if changed_slots:
+                fixture_changes[setting] = set(changed_slots)
     # With fixed per-check durations, both passes cost archive + boot either
     # way. Keep their outcomes in policy history, but exclude them from the
     # comparison of possible differences in time to the first failure report.
@@ -2596,6 +2607,19 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
     if include_direction:
+        # Only list settings changed on scored rows. This is a sensitivity
+        # check at fixed durations, separate from the frozen score.
+        report["fixture_sensitivity"] = {}
+        for setting, changed in fixture_changes.items():
+            changed_failures = changed & failed
+            report["fixture_sensitivity"][setting] = {
+                "changed_pass_slots": sorted(changed - failed),
+                "changed_failure_slots": sorted(changed_failures),
+                "padded_minus_unpadded": failure_delta_bounds(
+                    changed_failures, changed_failures, outcomes_by_slot,
+                    durations, startup_bounds, timeline),
+            }
+
         # batch.rs gives these rules the same prior and threshold.
         # Once raw64 has displaced its fixture, both use exactly the
         # same predecessors. Count evicted and recovered rows once,
