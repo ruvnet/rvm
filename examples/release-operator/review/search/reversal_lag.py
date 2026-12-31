@@ -1499,7 +1499,9 @@ def validate_history_row(row, slot, pair, *, paired_costs):
     # claim, including unscored context used by subsequent decisions.
     if "purposeSha256" in row and row["purposeSha256"] != AUDIT_PURPOSE_V1:
         raise ValueError(f"Unexpected audit charter at audit-{slot}")
-    internal = "version" in row and "provider" in row
+    # Either identifier distinguishes an audit from a bare outcome fixture.
+    # Omitting one must not relax the probe, review, verdict or amount checks.
+    internal = "version" in row or "provider" in row
     # Minimal outcome fixtures carry no probe details. Stripping the receipt
     # envelope must not hide an explicit error or contradictory release data.
     if (internal or "purposeSha256" in row
