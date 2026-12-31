@@ -6799,3 +6799,75 @@ test("review and probe totals can conceal decimal precision in the penalty", () 
     });
   }
 });
+
+test("staggered deadlines limit simultaneous joint failure swaps in both directions", () => {
+  for (const first of ["archive", "boot"]) {
+    for (const measured of ["archive", "boot"]) {
+      const rows = [1, 2, 3].map(slot => {
+        const row = receipt(first, slot === 1, slot === 1);
+        row.id = "audit-" + slot;
+        row.verifiedAt = new Date(3 * 21600000 + 4 * (slot - 1)).toISOString();
+        if (slot > 1) {
+          delete row.evidence[measured === "archive" ? "boot" : "archive"].elapsedMs;
+          row.evidence[measured].elapsedMs = "duration";
+        }
+        return row;
+      });
+      const raw = JSON.stringify({schema: 1, generation: 3, lastSlot: 3, receipts: rows});
+      const read = (token, end = 3) => {
+        const snapshot = parseReplaySource(raw.replaceAll('"duration"', token));
+        return receiptWindowCoverage([snapshot, snapshot], 2, end);
+      };
+      // Each tie takes 4.5 ms and fits alone. Together they hit the
+      // exclusive 9 ms endpoint, even though the deadlines differ.
+      const capped = {lower: 0, upper: 1};
+      const forced = {lower: 1, upper: 2};
+      const both = {lower: 0, upper: 2};
+      const exact = read("2.25");
+      assert.deepEqual(exact.committedBeneficialSwapCountBounds, first === measured ? forced : capped);
+      assert.deepEqual(exact.committedHarmfulSwapCountBounds, first === measured ? capped : forced);
+      assert.deepEqual(exact.recordedJointFailureV1Reversals,
+        {...(measured === "boot" ? forced : capped), unresolvedSlots: [2, 3]});
+      assert.deepEqual(exact.swapBenefitSlots.unresolvedWithMissingTiming, [2, 3]);
+      assert.deepEqual(read("2.25", 2).beneficialSwapCountBounds, capped);
+      const below = read("2.24999999999999999");
+      assert.deepEqual(below.committedBeneficialSwapCountBounds, both);
+      assert.deepEqual(below.committedHarmfulSwapCountBounds, both);
+    }
+  }
+});
+
+test("joint swap counts agree with direct subset enumeration across four deadlines", () => {
+  // Reference calculation in quarter milliseconds. A tie charges both
+  // probes equally. A skipped tie still consumes the measured boot time.
+  const choices = [7, 9, 10];
+  for (const a of choices) for (const b of choices) for (const c of choices) for (const d of choices) {
+    const times = [a, b, c, d];
+    let maximum = 0;
+    for (let mask = 0; mask < 16; mask++) {
+      let finish = 0, count = 0;
+      for (const [i, duration] of times.entries()) {
+        const tie = (mask >> i) & 1;
+        count += tie;
+        const stamp = (i + 1) * 16;
+        finish = Math.max(stamp, finish + (1 + tie) * duration);
+        if (finish >= stamp + 4) break;
+        if (i === 3) maximum = Math.max(maximum, count);
+      }
+    }
+    const receipts = [0, ...times].map((ticks, i) => {
+      const row = receipt("archive", !i, !i);
+      row.id = "audit-" + (i + 1);
+      row.verifiedAt = new Date(5 * 21600000 + i * 4).toISOString();
+      if (i) {
+        delete row.evidence.archive.elapsedMs;
+        row.evidence.boot.elapsedMs = ticks / 4;
+      }
+      return row;
+    });
+    const snapshot = {schema: 1, generation: 5, lastSlot: 5, receipts};
+    const result = receiptWindowCoverage([snapshot], 2, 5);
+    assert.equal(result.committedBeneficialSwapCountBounds.upper, maximum, times.join(","));
+    assert.equal(result.committedHarmfulSwapCountBounds.lower, 4 - maximum, times.join(","));
+  }
+});
