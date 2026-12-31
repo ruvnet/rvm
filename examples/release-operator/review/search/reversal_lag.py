@@ -1930,12 +1930,14 @@ def _margin_costs(count):
 
 
 @lru_cache(maxsize=8192)
-def _minimum_failed_audits(shared, extra, left, right):
+def _minimum_failed_audits(shared, extra, left, right, *, left_archive=None):
     """Cheapest split for fixed retained thresholds and added history length."""
     best = None
     for failed, margin in _margin_costs(shared):
         if best is not None and failed >= best:
             break
+        if left_archive is not None and (margin >= left) != left_archive:
+            continue
         # Only the longer window sees the extra prefix. Use boot failures
         # there to put it strictly below threshold, or archive failures
         # to reach threshold. Fill unused positions with double passes.
@@ -1946,6 +1948,44 @@ def _minimum_failed_audits(shared, extra, left, right):
         if needed <= extra and (best is None or failed + needed < best):
             best = failed + needed
     return best
+
+
+def cold64_split_bounds(outcomes):
+    """Bound each direction of disagreement after grid padding expires.
+
+    Lag counts additional completed pairs before the decision. The two
+    orders share one continuation. No hypothetical pair enters a score.
+    """
+    width = BASELINE_WIDTHS["cold64"]
+
+    def retained_margin(size):
+        history = outcomes[-size:] if size else ()
+        return 5 * sum(not a for a, _ in history) - 24 * sum(not b for _, b in history)
+
+    cold = [19 - retained_margin(width - lag) for lag in range(width + 1)]
+    result = {}
+    for window in WIDTHS:
+        for prior in PRIORS:
+            entry = result[f"cost{window}p{prior}"] = {}
+            for archive, key in ((True, "grid_archive_first"), (False, "grid_boot_first")):
+                # At lag 64 any suffix is reachable. Older failures
+                # cannot lower the minimum cost of a split.
+                choices = []
+                for lag in range(max(0, window - len(outcomes)), width + 1):
+                    shared = min(window, lag)
+                    left = 19 * prior - retained_margin(window - shared)
+                    failed = _minimum_failed_audits(shared, lag - shared, left, cold[lag],
+                                                    left_archive=archive)
+                    if failed is not None:
+                        choices.append((failed, lag))
+                        if failed == 0:
+                            break
+                entry[key] = None
+                if choices:
+                    minimum, lag = min(choices)
+                    entry[key] = dict(earliest_lag=choices[0][1], at_earliest=choices[0][0],
+                                      minimum=minimum, lag_at_minimum=lag)
+    return result
 
 
 def earliest_order_disagreement(outcomes):
@@ -2607,6 +2647,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
     if include_direction:
+        report["cold64_split_bounds"] = cold64_split_bounds(outcomes)
         # Only list settings changed on scored rows. This is a sensitivity
         # check at fixed durations, separate from the frozen score.
         report["fixture_sensitivity"] = {}
