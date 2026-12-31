@@ -422,7 +422,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
                         baseline_context_only=False,
                         failure_pairs=False, request_failures=False, request_pairs=False,
                         comparison_scope=None, bounds_only=False, request_deltas=False,
-                        request_baseline_deltas=False):
+                        request_baseline_deltas=False, request_best_baseline_deltas=False):
     """Join full-check-elapsed-ms-v1 files to one exact checkpoint snapshot.
 
     Earlier files require their original checkpoint and unchanged overlap.
@@ -446,7 +446,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     request_baseline_deltas instead compares every setting with all three
     frozen baselines. Their orders depend only on prior outcomes, so no
     recorded order is needed. Ambiguous baseline history blocks the request.
-    Filling either request need not determine totals or percentage savings.
+    request_best_baseline_deltas drops baselines that can never strictly
+    beat a retained one under nonnegative fixed durations. The request
+    preserves differences from the minimum cost, not all names tied
+    for first. Use replies with bounds_only for best_baseline_delta_bounds.
+    Filling a request need not determine totals or percentage savings.
     comparison_scope narrows a failure request to the smallest set of
     missing durations that would cover another order disagreement.
     All request modes join partial inputs and return no scores.
@@ -511,6 +515,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
     """
+    if request_best_baseline_deltas:
+        if request_baseline_deltas:
+            raise ValueError("Choose one timing request scope")
+        request_baseline_deltas = True
     if request_deltas or request_baseline_deltas:
         if request_failures or comparison_scope is not None or (request_deltas and request_baseline_deltas):
             raise ValueError("Choose one timing request scope")
@@ -584,6 +592,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
                                  baseline_context_only=baseline_context_only,
                                  request_digest=digest if requesting else None,
                                  comparison_scope=comparison_scope, request_deltas=request_deltas,
+                                 request_best_baseline_deltas=request_best_baseline_deltas,
                                  request_baseline_deltas=request_baseline_deltas, include_direction=bounds_only)
     source = {"checkpointSha256": digest}
     if prefix:
@@ -2370,7 +2379,8 @@ def last_grid_context_generation(generation):
 def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), failure_pairs=False,
                         baseline_context_only=False,
                         request_digest=None, comparison_scope=None, require_amount=False,
-                        request_deltas=False, request_baseline_deltas=False, include_direction=False):
+                        request_deltas=False, request_baseline_deltas=False,
+                        request_best_baseline_deltas=False, include_direction=False):
     """Use only an overlap validated by timing_windows as extra context."""
     if paired_costs and failure_pairs:
         raise ValueError("Full and failure pair replay are mutually exclusive")
@@ -2432,12 +2442,37 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
     for archive_slots, names in groups.items():
         key = tuple(slot for slot in archive_slots if slot in failed)
         failure_groups.setdefault(key, []).extend(names)
+    # For any fixed, nonnegative durations per receipt, choosing the only
+    # failing check first saves the passing check's duration. A disagreement
+    # on a joint failure can favor either order. Compare only groups with
+    # identical joint choices, then test inclusion of their single-failure wins.
+    archive_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
+                    if pair == (False, True)}
+    boot_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
+                 if pair == (True, False)}
+    joint = failed - archive_only - boot_only
+
+    def profile(key):
+        archive = set(key)
+        return archive & joint, (archive & archive_only) | (boot_only - archive)
+
     if request_baseline_deltas or (request_digest is None and (include_direction or paired_costs or failure_pairs)):
         evicted = checkpoint["generation"] - len(rows)
         baseline_orders = {name: baseline_failure_orders(slots, outcomes, start, evicted, name)
                            for name in BASELINE_WIDTHS}
         recovery_by_baseline = baseline_context_recovery(
             baseline_orders, slots, target_start, checkpoint["generation"])
+        if not recovery_by_baseline and (include_direction or request_best_baseline_deltas):
+            # Only other baselines may displace a comparator. A grid
+            # policy cannot eliminate the very benchmark it must beat.
+            benchmarks = {name: profile(row["archive_first_failed_slots"])
+                          for name, row in baseline_orders.items()}
+            dominated_by = {}
+            for name, (both, wins) in benchmarks.items():
+                peers = [other for other, (choices, successes) in benchmarks.items()
+                         if both == choices and wins < successes]
+                if peers:
+                    dominated_by[name] = peers
     if request_digest is not None:
         if request_baseline_deltas:
             if recovery_by_baseline:
@@ -2449,7 +2484,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
             # A term cancels everywhere only if all grid and baseline
             # traces choose the same first diagnostic on that failure.
             failure_traces = list(failure_groups)
-            failure_traces.extend(o["archive_first_failed_slots"] for o in baseline_orders.values())
+            failure_traces.extend(o["archive_first_failed_slots"] for name, o in baseline_orders.items()
+                                  if not request_best_baseline_deltas or name not in dominated_by)
         # Bind every requested field to the current snapshot. Earlier
         # sources may fill some durations but have different row indices.
         requests = {}
@@ -2481,6 +2517,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                     if key in source:
                         requests[slot][field] = source[key]
         report = {"failed_slots": sorted(failed)}
+        if request_best_baseline_deltas:
+            report["dominated_by"] = dominated_by
         # A request can be empty because the failure is in warmup. The
         # earlier checkpoint must overlap the target by at least one row
         # and still contain the oldest required predecessor. Count ledger
@@ -2537,19 +2575,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
             "last_default_comparison_generation": last_grid_context_generation(generation),
             "last_retained_generation": generation + RETAINED_AUDITS - 1,
         })
-    # For any fixed, nonnegative durations per receipt, choosing the only
-    # failing check first saves the passing check's duration. A disagreement
-    # on a joint failure can favor either order. Compare only groups with
-    # identical joint choices, then test inclusion of their single-failure wins.
-    archive_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
-                    if pair == (False, True)}
-    boot_only = {slot for slot, pair in zip(slots[start:], outcomes[start:])
-                 if pair == (True, False)}
-    joint = failed - archive_only - boot_only
-    profiles = {}
-    for key in failure_groups:
-        archive = set(key)
-        profiles[key] = (archive & joint, (archive & archive_only) | (boot_only - archive))
+    profiles = {key: profile(key) for key in failure_groups}
     # Agreement describes the logged action only. An unobserved order has
     # no measured latency on that receipt, even when both checks passed.
     compared = set(slots[start:])
@@ -2843,6 +2869,18 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                                                 startup_bounds, timeline),
                                   "target_25pct": target}
         for group in ranked_groups:
+            if compared and not recovery_by_baseline:
+                # C - min(B) = max(C - B). Outward rounded endpoints
+                # stay conservative even with shared missing durations.
+                deltas = [group["versus_" + name]["failure_delta_bounds"]
+                          for name in baseline_orders if name not in dominated_by]
+                lower = [d["lower_us"] for d in deltas if d["lower_us"] is not None]
+                upper = [d["upper_us"] for d in deltas]
+                group["best_baseline_delta_bounds"] = {
+                    "lower_us": max(lower, default=None),
+                    "upper_us": None if None in upper else max(upper),
+                    "v1_delta_ms": max(d["v1_delta_ms"] for d in deltas),
+                }
             # C - 3/4 min(B) = max(C - 3/4 B). Any strictly positive
             # lower bound rules out the target, even with an unknown
             # winner. Use exact signs, never rounded microseconds.
@@ -2862,6 +2900,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--best-baseline-delta-request", action="store_true",
+                      help="request durations for grid delay differences versus the fastest baseline. "
+                           "Use with --timing-bounds on replies. May leave ties unresolved.")
     mode.add_argument("--baseline-delta-request", action="store_true",
                       help="request missing durations for grid delay differences against all three "
                            "frozen baselines. Requires unambiguous orders. Does not score totals.")
@@ -2903,7 +2944,8 @@ def main():
                          help="restore baseline history without expanding the original scored window")
     args = parser.parse_args()
     requesting = (args.failure_timing_request or args.paired_timing_request or args.delta_timing_request
-                  or args.baseline_delta_request or args.comparison_timing_request is not None)
+                  or args.baseline_delta_request or args.best_baseline_delta_request
+                  or args.comparison_timing_request is not None)
     replay = args.paired_costs or args.failure_pairs or requesting or args.timing_bounds
     use_context = args.recover_warmup or args.baseline_context_only
     if use_context and not (args.earlier_checkpoint and replay):
@@ -2924,6 +2966,7 @@ def main():
                                      request_failures=args.failure_timing_request,
                                      request_deltas=args.delta_timing_request,
                                      request_baseline_deltas=args.baseline_delta_request,
+                                     request_best_baseline_deltas=args.best_baseline_delta_request,
                                      request_pairs=args.paired_timing_request,
                                      comparison_scope=args.comparison_timing_request,
                                      bounds_only=args.timing_bounds)
