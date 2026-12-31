@@ -2,7 +2,7 @@
 // duration and outcome in either position. Only one order was actually observed.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { v1UnderestimatesCheck, v1ReportingError, compareDurations, boundDuration, trainingDifference, sameEmbeddedDurations, trainingCutoff, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1CheckError, v1ReportingDelayMs } from "./observed-cost.mjs";
+import { v1UnderestimatesCheck, v1ReportingError, measuredReportingDelay, compareDurations, boundDuration, trainingDifference, sameEmbeddedDurations, trainingCutoff, maximumFixedDurationSavingMs, sumPairedDeltas, recordSnapshotGenerations, validatePooledHistory, validateSnapshotForPooling, replayHistoryWithReceipts, v1CheckError, v1ReportingDelayMs } from "./observed-cost.mjs";
 
 export function orderHeadroom(checkpoint) {
   return orderHeadroomHistory([checkpoint]);
@@ -79,7 +79,7 @@ function summarize({ receipts, score }) {
   let failureModeledMs = 0;
   let failingCases = 0;
   const slowestFailureByFirstCheck = {archive: null, boot: null};
-  const slowestTerms = {archive: [], boot: []};
+  const slowestDelay = {archive: null, boot: null};
   for (const { id, evidence } of receipts) {
     const {archive, boot, order: [first, second]} = evidence;
     if (!archive.ok && !boot.ok) {
@@ -129,10 +129,10 @@ function summarize({ receipts, score }) {
       const terms = [evidence[first].elapsedMs];
       if (evidence[first].ok) terms.push(evidence[second].elapsedMs);
       failureReportingTerms.push(...terms);
-      const previous = slowestTerms[first];
-      if (!previous.length || sumPairedDeltas([...terms, ...previous.map(ms => -ms)]) > 0) {
-        slowestTerms[first] = terms;
-        slowestFailureByFirstCheck[first] = {receiptId: id, delayMs: sumPairedDeltas(terms)};
+      const delay = measuredReportingDelay(evidence);
+      if (!slowestDelay[first] || delay.compare(slowestDelay[first]) > 0) {
+        slowestDelay[first] = delay;
+        slowestFailureByFirstCheck[first] = {receiptId: id, delayMs: delay.ms};
       }
       failureModeledMs += modeledDelay;
     }
