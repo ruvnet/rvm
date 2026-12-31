@@ -1650,3 +1650,27 @@ test("pooled holdout savings cancel exactly across decimal measurements", () => 
   assert.equal(report.v1TrainingComparator.savedByMeasuredOrderMs, 0);
   assert.equal(report.worstLeaveOneOut.remainingSavedMs, -0.2);
 });
+
+test("slowest failure uses decimal report times and keeps the earliest exact tie", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const initial = fixture(first, false, false).receipts[0];
+    initial.evidence[first].elapsedMs = 0.3;
+    initial.evidence[second].elapsedMs = 50; // After the first failure.
+    const next = structuredClone(initial);
+    next.id = "audit-2";
+    next.evidence[first] = {ok: true, elapsedMs: 0.1};
+    next.evidence[second].elapsedMs = 0.2;
+    const source = JSON.stringify({schema: 1, receipts: [initial, next]});
+    for (const [time, expected] of [
+      ["0.19999999999999999", "audit-1"],
+      ["0.2", "audit-1"],
+      ["0.20000000000000001", "audit-2"]
+    ]) {
+      const sample = parseReplaySource(source.replace('"elapsedMs":0.2', '"elapsedMs":' + time));
+      for (const report of [orderHeadroom(sample), orderHeadroomHistory([sample, sample])]) {
+        assert.deepEqual(report.slowestFailureByFirstCheck[first], {receiptId: expected, delayMs: 0.3});
+      }
+    }
+  }
+});
