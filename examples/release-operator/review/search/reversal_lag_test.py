@@ -2571,6 +2571,45 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay_timing_files(raw, sources)
 
+    def test_baseline_context_preserves_scored_window_and_duration_requirements(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [probe_row(2*i) for i in range(1, 69)]
+        for i in (0, 1, 2, 3, 32, 36):
+            rows[i]["evidence"].update(passed=False, archive=dict(
+                ok=False, elapsedMs=2, error="Archive verification failed"))
+        # Missing time on a warmup failure must not block the original sample.
+        del rows[32]["evidence"]["boot"]["elapsedMs"]
+        rows[36]["evidence"]["boot"]["elapsedMs"] = 7
+
+        def snapshot(n):
+            return json.dumps(dict(schema=1, generation=n, lastSlot=2*n,
+                                   receipts=rows[n-64:n])).encode()
+
+        def replay(**options):
+            return replay_timing_files(snapshot(68), [], earlier_checkpoints=[snapshot(64)],
+                                       baseline_context_only=True, **options)
+
+        original = replay_timing_files(snapshot(68), [], bounds_only=True)
+        self.assertEqual(original["cold64"]["unresolved_failed_slots"], [74])
+        report = replay()
+        self.assertEqual(report["compared_slots"], original["compared_slots"])
+        self.assertEqual(report["failed_slots"], [74])
+        self.assertEqual(report["paired_costs"]["cases"], 32)
+        self.assertEqual(report["timing_source"]["recoveredCases"], 0)
+        self.assertTrue(report["timing_source"]["baselineContextOnly"])
+        self.assertEqual(replay(bounds_only=True)["cold64"]["archive_first_failed_slots"], [74])
+        group = report["paired_costs"]["groups"][0]
+        self.assertEqual(group["versus_best_baselines"], dict(elapsed_delta_ms=7, v1_delta_ms=5))
+        with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+            replay(recover_warmup=True)
+        del rows[36]["evidence"]["boot"]["elapsedMs"]
+        with self.assertRaisesRegex(ValueError, "boot elapsedMs at audit-74"):
+            replay()
+        row, = replay(request_baseline_deltas=True)["timing_request"]["rows"]
+        self.assertEqual((row["id"], row["receiptIndex"], row["fields"]), ("audit-74", 32, ["bootElapsedMs"]))
+
     def test_grid_recovery_can_leave_baseline_history_unresolved(self):
         import json
         from reversal_lag import replay_timing_files
@@ -2586,6 +2625,16 @@ class ReversalTests(unittest.TestCase):
             return replay_timing_files(snapshot(target, failures), [],
                 earlier_checkpoints=[snapshot(earlier, failures)], recover_warmup=True,
                 bounds_only=not request, request_baseline_deltas=request)
+
+        # One extra predecessor leaves the first scored baseline
+        # ambiguous without shifting the scored window by one row.
+        for earlier, unresolved in ((70, [120]), (64, [])):
+            fixed = replay_timing_files(snapshot(71, {39, 40}), [],
+                earlier_checkpoints=[snapshot(earlier, {39, 40})],
+                baseline_context_only=True, bounds_only=True)
+            self.assertEqual(fixed["compared_slots"], list(range(120, 214, 3)))
+            self.assertEqual(fixed["failed_slots"], [120])
+            self.assertEqual(fixed["cold64"]["unresolved_failed_slots"], unresolved)
 
         # Generation 70 recovers the grid's 32 predecessors of generation
         # 39. The older six outcomes can still change the cold64 decision.
@@ -2890,6 +2939,15 @@ class ReversalTests(unittest.TestCase):
                        "--checkpoint", str(current), "--paired-costs"]
             default = json.loads(subprocess.check_output(command))
             self.assertEqual(default["failed_slots"], [])
+            fixed = command + ["--baseline-context-only", "--earlier-checkpoint", str(old)]
+            same = json.loads(subprocess.check_output(fixed))
+            self.assertEqual(same["compared_slots"], default["compared_slots"])
+            self.assertEqual(same["paired_costs"], default["paired_costs"])
+            self.assertEqual(same["timing_source"]["recoveredCases"], 0)
+            for invalid in (fixed[:-2], fixed + ["--recover-warmup"]):
+                rejected = subprocess.run(invalid, capture_output=True)
+                self.assertEqual(rejected.returncode, 2)
+                self.assertEqual(rejected.stdout, b"")
             command.extend(["--recover-warmup", "--earlier-checkpoint", str(old)])
             report = json.loads(subprocess.check_output(command))
             self.assertEqual(report["failed_slots"], [33])
