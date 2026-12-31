@@ -916,17 +916,8 @@ function swapPenalties(receipts, ledgerLimits) {
     clock.chargeCheck(e, second);
     if (!e[second].ok) clock.chargeCheck(e, first, -1);
   }
-  // Reserve measured work once across staggered deadlines. A review
-  // and probe can sum to an integer, so a single delay may need finer
-  // ticks than the ledger prefix sums. Keep both exact through the fill.
   for (const group of orderGroups(jointFailures)) {
-    const places = group.reduce((n, row) => Math.max(n, row.digits.length), group[0].window.places);
-    const unit = 10n ** BigInt(places);
-    const scale = unit / group[0].window.unit;
-    const scaled = group.map(({window, whole, digits}) => ({
-      window: {start: window.start * scale, end: window.end * scale},
-      capacity: BigInt(whole) * unit + BigInt(digits.padEnd(places, "0"))
-    }));
+    const {scaled, places} = scaleOrderWindows(group);
     const measured = scaled.reduce((sum, row) => sum + row.capacity, 0n);
     const avoidable = fillOrderWindows(scaled, row => row.capacity).total;
     if (measured > avoidable) clock.gap([(measured - avoidable) + "e-" + places, null]);
@@ -951,6 +942,19 @@ function* orderGroups(rows) {
     else yield [row];
   }
   if (group.length) yield group;
+}
+
+// A review and probe can sum to an integer, so a single delay may
+// need finer ticks than the ledger prefix sums. Scale both exactly.
+function scaleOrderWindows(group) {
+  const places = group.reduce((n, row) => Math.max(n, row.digits.length), group[0].window.places);
+  const unit = 10n ** BigInt(places);
+  const scale = unit / group[0].window.unit;
+  const scaled = group.map(({window, whole, digits}) => ({
+    window: {start: window.start * scale, end: window.end * scale},
+    capacity: BigInt(whole) * unit + BigInt(digits.padEnd(places, "0"))
+  }));
+  return {scaled, places};
 }
 
 function extraCapacity(row, check) {
@@ -2827,16 +2831,41 @@ function swapBenefit(row, slot, first, second, limit) {
     possible: order > 0 || (fits && canPass), order, gap};
 }
 
-// A joint failure can change the count only by reaching a tie or crossing
-// it. Count the cheapest gaps that fit together before the exclusive end.
-// Each metric is a separate worst case. Individual slots stay unresolved.
-function countSwaps(bounds, swap, budget, groups) {
+// At a joint failure a missing duration can reach or cross a tie.
+// Count each direction separately without resolving individual slots.
+function countSwaps(bounds, swap, window, groups) {
   if (swap.guaranteed) bounds.lower++;
   if (swap.possible) bounds.upper++;
-  if (!budget || swap.guaranteed || !swap.possible) return;
-  if (swap.order === 0) return;
-  const {avoid, achieve} = countGaps(groups, budget, bounds);
-  (swap.order > 0 ? avoid : achieve).push(swap.gap);
+  if (!window || swap.guaranteed || !swap.possible || swap.order === 0) return;
+  const clock = workClock();
+  clock.gap(swap.gap);
+  if (!groups.has(bounds)) groups.set(bounds, {avoid: [], achieve: []});
+  const {avoid, achieve} = groups.get(bounds);
+  const rows = swap.order > 0 ? avoid : achieve;
+  rows.push({window, ...clock.parts()});
+}
+
+// Keep the earliest possible finish for each attainable tie count.
+// Skipping a tie leaves its measured work reserved by the ledger.
+// Iterate backwards so a receipt contributes once. Strict deadlines
+// leave room for an arbitrarily small improvement beyond a feasible tie.
+function excludedTies(rows) {
+  let excluded = 0;
+  for (const group of orderGroups(rows)) {
+    if (group.length < 2) continue;
+    const {scaled} = scaleOrderWindows(group);
+    const earliest = [scaled[0].window.start];
+    for (const {window, capacity} of scaled) {
+      for (let n = earliest.length - 1; n >= 0; n--) {
+        const start = earliest[n] > window.start ? earliest[n] : window.start;
+        const end = start + capacity;
+        if (end < window.end && (earliest[n + 1] === undefined || end < earliest[n + 1]))
+          earliest[n + 1] = end;
+      }
+    }
+    excluded += group.length - (earliest.length - 1);
+  }
+  return excluded;
 }
 
 function countGaps(groups, budget, bounds) {
@@ -2846,28 +2875,10 @@ function countGaps(groups, budget, bounds) {
   return counts.get(bounds);
 }
 
-// A gap may have several signed terms. Compare before rounding to keep
-// fractional evidence at a strict deadline, including ties at the cutoff.
-function excludedTies(gaps, budget) {
-  gaps.sort((a, b) => {
-    const difference = workClock();
-    difference.gap(a);
-    difference.gap(b, -1);
-    return difference.compare(0);
-  });
-  const clock = budget.tieClock();
-  for (const [i, gap] of gaps.entries()) {
-    clock.gap(gap);
-    if (clock.compare(budget.duration) >= 0) return gaps.length - i;
-  }
-  return 0;
-}
-
-function constrainCounts(groups, exactTies = false) {
+function constrainCounts(groups) {
   for (const [budget, counts] of groups) {
     function excluded(gaps) {
       if (gaps.length < 2) return 0;
-      if (exactTies) return excludedTies(gaps, budget);
       gaps.sort((a, b) => sumPairedDeltas([...a, ...b.map(ms => -ms)]));
       const used = [...budget.minimum, -budget.duration];
       for (const [index, gap] of gaps.entries()) {
@@ -2912,6 +2923,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
   const reversals = {lower: 0, upper: 0, unresolvedSlots: []};
   const swapBenefitSlots = {positiveAtRecordedDurations: [], secondFailureMissingTiming: [], unresolvedWithMissingTiming: []};
   const swapGroups = new Map();
+  const windows = orderWindowsByLedger.get(ledgerLimits);
   const beneficialSwapCountBounds = {lower: 0, upper: 0};
   const committedHarmfulSwapCountBounds = {lower: 0, upper: 0};
   const timingPairs = {both: 0, archiveOnly: 0, bootOnly: 0, neither: 0};
@@ -2932,15 +2944,15 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
     const [first, second] = evidence.order;
     const limit = ledgerLimits.get(row.id);
     const benefit = swapBenefit(row, slot, first, second, limit);
-    const jointBudget = !evidence.archive.ok && !evidence.boot.ok ? limit?.budget : undefined;
-    countSwaps(beneficialSwapCountBounds, benefit, jointBudget, swapGroups);
+    const jointWindow = !evidence.archive.ok && !evidence.boot.ok ? windows?.get(row.id) : undefined;
+    countSwaps(beneficialSwapCountBounds, benefit, jointWindow, swapGroups);
     if (benefit.possible && !benefit.guaranteed)
       swapBenefitSlots.unresolvedWithMissingTiming.push(slot);
 
     // A strict loss is a strict benefit in the reverse comparison. Ties
     // count in neither direction, so subtracting wins would overstate harm.
     const harm = swapBenefit(row, slot, second, first, limit);
-    countSwaps(committedHarmfulSwapCountBounds, harm, jointBudget, swapGroups);
+    countSwaps(committedHarmfulSwapCountBounds, harm, jointWindow, swapGroups);
     const group = byFirstCheck[first];
     group.recorded++;
     const archiveTimed = Object.hasOwn(evidence.archive, "elapsedMs");
@@ -2955,7 +2967,7 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
       // which check ran first. A tie is not a reversal. Exclude missing rows.
       const reversal = v1ReportingDelayMs(evidence, first) < v1ReportingDelayMs(evidence, second)
         ? benefit : harm;
-      countSwaps(reversals, reversal, jointBudget, swapGroups);
+      countSwaps(reversals, reversal, jointWindow, swapGroups);
       if (reversal.possible && !reversal.guaranteed) reversals.unresolvedSlots.push(slot);
       jointFailureCases.recorded++;
       if (archiveTimed && bootTimed) jointFailureCases.timed++;
@@ -2977,7 +2989,10 @@ function coverageForReceipts(receipts, firstSlot, lastSlot, generations, ledgerL
     else if (bootTimed) timingPairs.bootOnly++;
     else timingPairs.neither++;
   }
-  constrainCounts(swapGroups, true);
+  for (const [bounds, {avoid, achieve}] of swapGroups) {
+    bounds.lower += excludedTies(avoid);
+    bounds.upper -= excludedTies(achieve);
+  }
   // Unobserved slots may contain beneficial swaps, except where the ledger
   // proves no audit was committed. Neither bound estimates elapsed time.
   const missingCommittedCountBounds = {
