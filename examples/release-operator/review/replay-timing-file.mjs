@@ -423,6 +423,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.error(JSON.stringify({error: "invalid-timing-interval", ...error.timingInterval, sources: error.sources}));
     } else if (error.coverage) {
       console.error(JSON.stringify({error: "incomplete-timings", coverage: error.coverage, byFirstCheck: error.byFirstCheck,
+        ledgerCoverage: error.ledgerCoverage,
         missingTimingRequests: error.missingTimingRequests,
         failureDelayTimingRequests: error.failureDelayTimingRequests,
         orderDifferenceTimingRequests: error.orderDifferenceTimingRequests,
