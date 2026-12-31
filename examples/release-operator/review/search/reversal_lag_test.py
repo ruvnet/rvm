@@ -1055,6 +1055,42 @@ class ReversalTests(unittest.TestCase):
                 self.assertEqual(report, expected)
             self.assertEqual(snapshot.read_bytes(), raw)
 
+    def test_duration_conflict_names_both_sources_across_retention(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        def sha(raw):
+            return hashlib.sha256(raw).hexdigest()
+
+        def reply(raw, *claims):
+            return json.dumps(dict(model="full-check-elapsed-ms-v1",
+                                   checkpointSha256=sha(raw), rows=claims)).encode()
+
+        rows = [probe_row(i) for i in range(1, 66)]
+        del rows[33]["evidence"]["archive"]["elapsedMs"]
+        old = json.dumps(dict(schema=1, generation=64, lastSlot=64, receipts=rows[:-1])).encode()
+        now = json.dumps(dict(schema=1, generation=65, lastSlot=65, receipts=rows[1:])).encode()
+        first = reply(old, dict(id="audit-2", archiveElapsedMs=1),
+                      dict(id="audit-34", receiptIndex=33, archiveElapsedMs=1))
+        same = reply(now, dict(id="audit-34", receiptIndex=32, archiveElapsedMs=1))
+        wrong = reply(now, dict(id="audit-34", receiptIndex=32, archiveElapsedMs=2))
+        for sources in ([first, first, same, wrong], [wrong, first]):
+            with self.assertRaisesRegex(ValueError, "Conflicting archive duration") as caught:
+                replay_timing_files(now, sources, earlier_checkpoints=[old])
+            message = str(caught.exception)
+            self.assertIn(f"timing row 1 of {sha(first)}", message)
+            self.assertIn(f"timing row 0 of {sha(wrong)}", message)
+            self.assertIn(f"target index 32 in checkpoint {sha(now)}", message)
+            self.assertNotIn(sha(same), message)
+
+        bad = reply(now, dict(id="audit-34", archiveElapsedMs=2, bootElapsedMs=2))
+        with self.assertRaisesRegex(ValueError, "Conflicting archive duration"):
+            replay_timing_files(now, [same, bad])
+        with self.assertRaisesRegex(ValueError, "embedded") as caught:
+            replay_timing_files(now, [bad])
+        self.assertIn(sha(bad), str(caught.exception))
+
     def test_grid_reuses_only_unchanged_receipts_at_the_same_generation(self):
         import hashlib
         import json
