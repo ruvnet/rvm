@@ -4796,7 +4796,7 @@ test("fixed order must recover its opposing failure penalty across both missing 
     assert.equal(e.fixedOrder25PctRequirements, undefined);
     assert.deepEqual(e.fixedOrder25PctSumRequirements, [{
       fixedOrder: "bootFirst", timings: failures.map(({id}) => ({id, diagnostic: "archive"})),
-      minimumTotalElapsedMs: {numerator: "21", denominator: 3}, ruledOut: false
+      minimumTotalElapsedMs: {numerator: "21", denominator: 3}, ruledOut: false, oneTimingMustExceedMs: 3
     }]);
     assert.equal(e.anyOrder25PctSumRequirement.minimumTotalElapsedMs.numerator, "5");
     return true;
@@ -4838,7 +4838,8 @@ test("fixed order removes both startup floors and respects one exclusive deadlin
     assert.throws(() => replayWindow([state], 2, 3), e => {
       assert.deepEqual(e.fixedOrder25PctSumRequirements, [{
         fixedOrder: "archiveFirst", timings: [a, b].map(({id}) => ({id, diagnostic: "boot"})),
-        minimumTotalElapsedMs: {numerator: "12", denominator: 3}, ruledOut: token !== "1.99999999999999999"
+        minimumTotalElapsedMs: {numerator: "12", denominator: 3}, ruledOut: token !== "1.99999999999999999",
+        ...(token === "1.99999999999999999" ? {oneTimingMustExceedMs: 1} : {})
       }]);
       return true;
     });
@@ -4859,9 +4860,9 @@ test("fixed order separates opposite timing pools and includes joint failures", 
     assert.equal(e.anyOrder25PctSumRequirement, undefined);
     assert.deepEqual(e.fixedOrder25PctSumRequirements, [
       {fixedOrder: "archiveFirst", timings: rows.slice(0, 2).map(({id}) => ({id, diagnostic: "boot"})),
-        minimumTotalElapsedMs: {numerator: "12", denominator: 3}, ruledOut: false},
+        minimumTotalElapsedMs: {numerator: "12", denominator: 3}, ruledOut: false, oneTimingMustExceedMs: 1},
       {fixedOrder: "bootFirst", timings: rows.slice(2).map(({id}) => ({id, diagnostic: "archive"})),
-        minimumTotalElapsedMs: {numerator: "28", denominator: 3}, ruledOut: false}
+        minimumTotalElapsedMs: {numerator: "28", denominator: 3}, ruledOut: false, oneTimingMustExceedMs: 4}
     ]);
     return true;
   });
@@ -4881,7 +4882,7 @@ test("pooled timing cutoff survives a second boot failure and reduces to one tim
     assert.equal(e.anyOrder25PctRequirement, undefined);
     assert.deepEqual(e.anyOrder25PctSumRequirement, {
       timings: failures.map(({id}) => ({id, diagnostic: "archive"})),
-      minimumTotalElapsedMs: {numerator: "21", denominator: 3}, ruledOut: false
+      minimumTotalElapsedMs: {numerator: "21", denominator: 3}, ruledOut: false, oneTimingMustExceedMs: 3
     });
     return true;
   });
@@ -5187,7 +5188,8 @@ test("pooled timing cutoff counts each shared deadline once at source precision"
       assert.deepEqual(e.anyOrder25PctSumRequirement, {
         timings: [{id: a.id, diagnostic: "archive"}, {id: b.id, diagnostic: "boot"}],
         minimumTotalElapsedMs: {numerator: "12", denominator: 3},
-        ruledOut: token !== "1.99999999999999999"
+        ruledOut: token !== "1.99999999999999999",
+        ...(token === "1.99999999999999999" ? {oneTimingMustExceedMs: 1} : {})
       });
       return true;
     });
@@ -7182,5 +7184,32 @@ test("disjoint contrast matches exhaustive subsets at six and seven slot boundar
       assert.deepEqual(result.disjointBootFirstAdvantageChangeMs[key],
         {lower: Math.min(...values), upper: Math.max(...values)});
     }
+  }
+});
+
+test("a short first deadline forces another missing check above the pooled average", () => {
+  for (const first of ["archive", "boot"]) {
+    const second = first === "archive" ? "boot" : "archive";
+    const rows = [1, 2].map(slot => {
+      const row = receipt(first, first === "archive", first === "boot");
+      row.id = "audit-" + slot;
+      delete row.evidence[first].elapsedMs;
+      row.evidence[second].elapsedMs = 9;
+      return row;
+    });
+    // The two missing checks must sum to at least 6 ms. With the first
+    // strictly below 2 ms, even a 4 ms cap on the other one falls short.
+    rows[0].verifiedAt = new Date(21600000 + 10).toISOString();
+    assert.throws(() => run(...rows), error => {
+      assert.equal(error.fixedOrder25PctSumRequirements[0].oneTimingMustExceedMs, 4);
+      assert.equal(error.anyOrder25PctSumRequirement.oneTimingMustExceedMs, 4);
+      assert.equal(error.observedDelayMs, undefined);
+      return true;
+    });
+    rows[0].evidence[first].elapsedMs = 1.5;
+    rows[1].evidence[first].elapsedMs = 4.5;
+    const score = run(...rows);
+    assert.equal(score.observedDelayMs, 24);
+    assert.ok(!score.fixedDuration25PctExclusions.includes(second + "First"));
   }
 });
