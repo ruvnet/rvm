@@ -1834,8 +1834,14 @@ def persistence_scenarios(slots, outcomes, start):
     return scenarios
 
 
+class InvalidAuditRecord(ValueError):
+    """Structural error with source coordinates safe to show in the CLI."""
+
+
 def validate_grid_history(checkpoint, *, paired_costs=False):
     """Validate the source receipt window independently of timing coverage."""
+    if not isinstance(checkpoint, dict):
+        raise InvalidAuditRecord("Expected an audit checkpoint object")
     rows = checkpoint.get("receipts")
     generation = checkpoint.get("generation")
     # Preserve the operator's safe integer range and distinguish booleans
@@ -1850,11 +1856,20 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
     slots = []
     recorded_first = {}
     outcomes = []
-    for row in rows:
-        match = re.fullmatch(r"audit-(0|[1-9][0-9]*)", row["id"])
-        if not match or row.get("mode") != "audit":
-            raise ValueError("Expected an audit receipt")
-        slot = int(match.group(1))
+    for index, row in enumerate(rows):
+        source = f"checkpoint {generation}, index {index}"
+        receipt_id = row.get("id") if isinstance(row, dict) else None
+        if (not isinstance(receipt_id, str) or not re.fullmatch(r"audit-(0|[1-9][0-9]{0,15})", receipt_id)
+                or row.get("mode") != "audit"):
+            raise InvalidAuditRecord(f"Expected an audit receipt in {source}")
+        slot = int(receipt_id[6:])
+        evidence = row.get("evidence")
+        if not isinstance(evidence, dict):
+            raise InvalidAuditRecord(f"Invalid evidence at audit-{slot} in {source}")
+        for name in ("archive", "boot"):
+            probe = evidence.get(name)
+            if not isinstance(probe, dict) or type(probe.get("ok")) is not bool:
+                raise InvalidAuditRecord(f"Invalid {name} outcome at audit-{slot} in {source}")
         if slots and slot <= slots[-1]:
             raise ValueError("Expected increasing audit slots")
         slots.append(slot)
@@ -1863,9 +1878,7 @@ def validate_grid_history(checkpoint, *, paired_costs=False):
             if order not in (["archive", "boot"], ["boot", "archive"]):
                 raise ValueError("Expected an ordered pair of distinct diagnostics")
             recorded_first[slot] = order[0]
-        pair = tuple(row["evidence"][name]["ok"] for name in ("archive", "boot"))
-        if any(type(ok) is not bool for ok in pair):
-            raise ValueError("Expected paired diagnostic outcomes")
+        pair = evidence["archive"]["ok"], evidence["boot"]["ok"]
         validate_history_row(row, slot, pair, paired_costs=paired_costs)
         outcomes.append(pair)
     if cursor != (slots[-1] if slots else -1):
@@ -2630,7 +2643,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
     return report
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
     mode = parser.add_mutually_exclusive_group()
@@ -2699,3 +2712,12 @@ if __name__ == "__main__":
     else:
         report = [limits(w, p) for p in PRIORS for w in WIDTHS]
     print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except InvalidAuditRecord as exc:
+        import sys
+        print(exc, file=sys.stderr)
+        raise SystemExit(2) from None
