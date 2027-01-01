@@ -2525,6 +2525,51 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-1"):
             replay_timing_files(raw, files)
 
+    def test_best_baseline_strict_win_and_possible_tie(self):
+        from reversal_lag import _best_baseline_delta
+
+        # Differences are boot(2) - 4 and -4. A strict deadline
+        # proves a win without supplying the missing duration.
+        orders = {"cold64": {"archive_first_failed_slots": [1, 2]},
+                  "raw64": {"archive_first_failed_slots": [1, 3]}}
+        outcomes = {1: (True, False), 2: (False, True), 3: (True, False)}
+        known = {(1, "archive"): 4, (3, "archive"): 0}
+        args = (["cost16p1"], set(), orders, set(), outcomes, known, {})
+        timeline = [(1, 0, None), (2, 0, 4), (3, 0, None)]
+        result = _best_baseline_delta(*args, timeline)
+        self.assertIsNone(result["fixed_delta_ms"])
+        self.assertEqual(result["upper_bound"], dict(
+            delta_ms="0", exclusive=True, baselines=["cold64"]))
+        self.assertIsNone(_best_baseline_delta(*args, [])["upper_bound"])
+
+        # A second comparator can attain 0. Its inclusive endpoint
+        # rules out the strict win regardless of iteration order.
+        orders["raw64"]["archive_first_failed_slots"] = [3]
+        for _ in range(2):
+            self.assertEqual(_best_baseline_delta(*args, timeline)["upper_bound"], dict(
+                delta_ms="0", exclusive=False, baselines=list(orders)))
+            items = list(orders.items())
+            orders.clear()
+            orders.update(reversed(items))
+
+    def test_best_baseline_upper_bound_respects_shared_time(self):
+        from fractions import Fraction
+        from reversal_lag import _best_baseline_delta
+
+        orders = {"raw64": {"archive_first_failed_slots": [1, 2]}}
+        outcomes = {1: (False, True), 2: (False, True)}
+        known = {}
+        args = (["cost16p1"], set(), orders, set(), outcomes, known, {1: 1})
+        timeline = [(1, 0, None), (2, 0, Fraction(7, 2))]
+        self.assertEqual(_best_baseline_delta(*args, timeline)["upper_bound"], dict(
+            delta_ms="9/2", exclusive=True, baselines=["raw64"]))
+        known.update({(1, "boot"): 2, (2, "boot"): Fraction(1, 2)})
+        result = _best_baseline_delta(*args, [])
+        self.assertEqual(result["fixed_delta_ms"], "5/2")
+        for key in ("lower_bound", "upper_bound"):
+            self.assertEqual(result[key], dict(
+                delta_ms="5/2", exclusive=False, baselines=["raw64"]))
+
     def test_best_baseline_cannot_use_incompatible_savings(self):
         from reversal_lag import _best_baseline_delta
 
