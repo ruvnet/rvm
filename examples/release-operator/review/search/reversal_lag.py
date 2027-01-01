@@ -458,8 +458,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     resolved, otherwise null. Positive means slower than the minimum.
     required_to_match_or_beat lists necessary lower bounds on individual
     missing durations. A value below minimum_ms (or equal if exclusive)
-    proves a loss against the named baseline. Meeting every condition
-    does not prove a win. Empty lists convey no such lower bounds.
+    proves a loss against the named baseline. maximum_to_match_or_beat
+    gives the corresponding upper limits for added work. Exceeding
+    maximum_ms (or reaching an exclusive limit) proves a loss. Meeting
+    every condition does not prove a win. Empty lists give no limits.
     Filling a request need not determine totals or percentage savings.
     comparison_scope narrows a failure request to the smallest set of
     missing durations that would cover another order disagreement.
@@ -2390,14 +2392,16 @@ def _required_durations(name, constant, unknown, startup, timeline):
     """Necessary conditions for delay no greater than this baseline's.
 
     Hold added work at its floor. For each avoided duration, give every
-    other saving as much shared clock time as possible. Falling short
-    proves a loss. Meeting a bound alone cannot establish a tie or win.
+    other saving as much shared clock time as possible. For an added
+    check, charge its extra work against the same available time.
+    Meeting a bound alone cannot establish a tie or win.
     """
-    avoided = {}
+    added, avoided = {}, {}
     for slot, check, sign in unknown:
         lower = Fraction(startup.get(slot) or 0) if check == "boot" else Fraction(0)
         if sign > 0:
             constant += lower
+            added[slot] = (check, lower)
         else:
             avoided[slot] = (check, lower)
 
@@ -2411,6 +2415,32 @@ def _required_durations(name, constant, unknown, startup, timeline):
             yield {"baseline": name, "id": f"audit-{slot}", "field": check + "ElapsedMs",
                    "minimum_ms": str(minimum), "exclusive": exclusive}
 
+    if not added:
+        return
+    # Let x be extra time on one added check and y the combined extra
+    # time saved on avoided checks. Matching requires gap + x <= y.
+    # Bound y alone, then x + y together. On a joint failure both
+    # capacities belong to the same slot and share one deadline.
+    gap = constant - sum(lower for _, lower in avoided.values())
+    capacities = {s: 86_400_000 - lower for s, (_, lower) in avoided.items()}
+    savings, strict = _shared_duration_endpoint(capacities, timeline)
+    if savings is None:
+        return
+    for slot, (check, lower) in added.items():
+        limit = savings - gap
+        exclusive = strict
+        combined = capacities.copy()
+        combined[slot] = combined.get(slot, 0) + 86_400_000 - lower
+        total, deadline = _shared_duration_endpoint(combined, timeline)
+        if total is not None:
+            shared = (total - gap) / 2
+            if shared < limit or (shared == limit and deadline):
+                limit, exclusive = shared, deadline
+        maximum = lower + limit
+        if maximum < 86_400_000 or (maximum == 86_400_000 and exclusive):
+            yield {"baseline": name, "id": f"audit-{slot}", "field": check + "ElapsedMs",
+                   "maximum_ms": str(maximum), "exclusive": exclusive}
+
 
 def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, durations, startup, timeline):
     """Express C - min(B) as max(C - B) for fixed diagnostic durations.
@@ -2422,7 +2452,7 @@ def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, duratio
     expressions = {}
     modeled = []
     constants = []
-    required = []
+    required, maxima = [], []
     for name, row in orders.items():
         changed = candidate.symmetric_difference(row["archive_first_failed_slots"])
         terms = list(_delay_terms(sorted(changed), candidate, outcomes))
@@ -2439,11 +2469,16 @@ def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, duratio
                 constant += sign * Fraction(value)
         missing = [{"id": f"audit-{slot}", "field": check + "ElapsedMs", "coefficient": sign}
                    for slot, check, sign in unknown]
-        required.extend(_required_durations(name, constant, unknown, startup, timeline))
+        for bound in _required_durations(name, constant, unknown, startup, timeline):
+            if "maximum_ms" in bound:
+                maxima.append(bound)
+            else:
+                required.append(bound)
         expressions[name] = {"constant_ms": str(constant), "terms": missing}
         constants.append(constant)
     unresolved = any(expr["terms"] for expr in expressions.values())
     return {"settings": settings, "maximum_of": expressions, "required_to_match_or_beat": required,
+            "maximum_to_match_or_beat": maxima,
             "fixed_delta_ms": None if unresolved else str(max(constants)),
             "v1_delta_ms": max(modeled)}
 
