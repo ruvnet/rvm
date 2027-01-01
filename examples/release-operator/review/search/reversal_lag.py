@@ -2360,32 +2360,61 @@ def _history_endpoint(bounds, choose):
             "exclusive": all(strict for value, strict in values if value == edge)}
 
 
+def _prefix_counts(decisions, trace):
+    """Reachable counts for one trace, newest missing audit first.
+
+    Row a stores a bit for each possible boot count b at archive count a.
+    The two counts can increase together. Keep all layers so a later
+    constraint on a longer suffix can also restrict a shorter one.
+    """
+    layers = [[1]]
+    for n in range(1, max(decisions) + 1):
+        previous = layers[-1]
+        # The new audit may fail archive, boot, both or neither.
+        row = [left | right for left, right in zip([0] + previous, previous + [0])]
+        row = [bits | (bits << 1) for bits in row]
+        for threshold, name, slot in decisions.get(n, ()):
+            # Archive first iff 5a - 24b >= threshold, including equality.
+            for a, bits in enumerate(row):
+                cutoff = min(n, (5 * a - threshold) // 24)
+                mask = (1 << max(0, cutoff + 1)) - 1
+                row[a] = bits & (mask if slot in trace[name] else ~mask)
+        layers.append(row)
+
+    for n in range(len(layers) - 1, 0, -1):
+        row = layers[n]
+        if n in decisions:
+            yield n, row
+        # Retain a predecessor only if at least one legal successor
+        # reaches the end of this same trace.
+        for a in range(n):
+            successors = row[a] | row[a + 1]
+            layers[n - 1][a] &= successors | (successors >> 1)
+
+
 def _required_prefix(decisions, surviving):
-    """Necessary bounds on the newest missing rows, without weighting histories."""
+    """Report attainable extrema across complete surviving order traces."""
+    counts = {n: [0] * (n + 1) for n in decisions}
+    for trace in surviving:
+        for n, row in _prefix_counts(decisions, trace):
+            for a, bits in enumerate(row):
+                counts[n][a] |= bits
+
     result = []
-    for count, tests in sorted(decisions.items()):
-        # Archive first includes equality. Boot first excludes it.
-        # Take the union's outer limits, never intersect different histories.
-        intervals = []
-        for trace in surviving:
-            lo, hi = -24 * count, 5 * count
-            for threshold, name, slot in tests:
-                if slot in trace[name]:
-                    lo = max(lo, threshold)
-                else:
-                    hi = min(hi, threshold - 1)
-            intervals.append((lo, hi))
-        lower = min(lo for lo, _ in intervals)
-        upper = max(hi for _, hi in intervals)
-        if lower == -24 * count and upper == 5 * count:
+    for n, row in sorted(counts.items()):
+        # For fixed a the margin decreases monotonically with b.
+        edges = [(a, (bits & -bits).bit_length() - 1, bits.bit_length() - 1)
+                 for a, bits in enumerate(row) if bits]
+        if not edges:
             continue
-        # Joint failures count in both A and B. Project lower <= 5A - 24B
-        # <= upper using 0 <= A,B <= count. These are outer bounds only.
-        result.append(dict(newest_missing=count, margin_min=lower, margin_max=upper,
-                           min_archive_failures=max(0, (lower + 4) // 5),
-                           max_archive_failures=min(count, (upper + 24 * count) // 5),
-                           min_boot_failures=max(0, (-upper + 23) // 24),
-                           max_boot_failures=min(count, (5 * count - lower) // 24)))
+        lower = min(5 * a - 24 * high for a, _, high in edges)
+        upper = max(5 * a - 24 * low for a, low, _ in edges)
+        if lower == -24 * n and upper == 5 * n:
+            continue
+        result.append(dict(newest_missing=n, margin_min=lower, margin_max=upper,
+                           min_archive_failures=edges[0][0], max_archive_failures=edges[-1][0],
+                           min_boot_failures=min(low for _, low, _ in edges),
+                           max_boot_failures=max(high for _, _, high in edges)))
     return result
 
 
