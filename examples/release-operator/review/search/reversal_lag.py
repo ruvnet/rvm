@@ -449,8 +449,12 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     request_best_baseline_deltas drops baselines that can never strictly
     beat a retained one under nonnegative fixed durations. covered_unresolved
     lists ambiguous baselines and the resolved peers that cover even their
-    best single failure choices with identical joint failure orders. Only
-    the minimum cost is preserved. Individual orders can remain unknown.
+    best single failure choices and any joint choices justified by pairs.
+    Only the minimum cost is preserved. Individual orders can remain unknown.
+    In baseline_context_only mode, best_baseline_context_depth reports the
+    shortest supplied outcome suffix accepted by this coverage rule and
+    its witnesses. All timing and clock evidence stays fixed. This does
+    not authorize dropping source files or claiming a measured total.
     Pairwise delay bounds narrow the next request after a partial
     reply. excluded_by_timing maps each discarded baseline to
     a comparator with equal or lower cost. This preserves the minimum
@@ -2659,6 +2663,27 @@ def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
     return _replay_grid_orders(checkpoint, paired_costs=paired_costs, prefix=[], failure_pairs=failure_pairs)
 
 
+def _best_context_depth(slots, outcomes, start, target_start, evicted, coverage):
+    """Find the shortest earlier history sufficient for the minimum cost request."""
+    # A witness for an ambiguous baseline may change as orders resolve.
+    # Scan bounded suffixes without assuming the proof is monotone.
+    limit = min(target_start, max(BASELINE_WIDTHS.values()))
+    for keep in range(limit + 1):
+        cut = target_start - keep
+        orders = {name: baseline_failure_orders(slots[cut:], outcomes[cut:], start - cut,
+                                                evicted + cut, name)
+                  for name in BASELINE_WIDTHS}
+        covered = coverage(orders)
+        if any(row["unresolved_failed_slots"] and name not in covered
+               for name, row in orders.items()):
+            continue
+        depth = dict(receipts=keep, covered_unresolved=covered)
+        if keep:
+            depth.update(oldest_generation=evicted + cut + 1, oldest_slot=slots[cut])
+        return depth
+    raise AssertionError("Accepted request must have sufficient supplied history")
+
+
 def _baseline_context_depth(slots, outcomes, start, target_start, evicted, name):
     """Shortest known suffix before the target fixing every scored failure order."""
     def unresolved(keep):
@@ -3021,17 +3046,19 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                            for name in BASELINE_WIDTHS}
         recovery_by_baseline = baseline_context_recovery(
             baseline_orders, slots, target_start, checkpoint["generation"])
-        covered_unresolved = {}
-        if request_best_baseline_deltas and recovery_by_baseline:
+
+        def covering_peers(orders):
+            covered = {}
             # Give each ambiguous comparator every possible single failure
             # win, even if these choices need incompatible histories. A
             # resolved peer covering that optimistic set is at least as
             # fast for every completion, under both fixed costs and v1.
             resolved = {name: profile(row["archive_first_failed_slots"])
-                        for name, row in baseline_orders.items() if name not in recovery_by_baseline}
-            for name in recovery_by_baseline:
-                row = baseline_orders[name]
+                        for name, row in orders.items() if not row["unresolved_failed_slots"]}
+            for name, row in orders.items():
                 unknown = set(row["unresolved_failed_slots"])
+                if not unknown:
+                    continue
                 # On joint failures boot first minimizes v1 (5 vs 24).
                 # Keep that optimistic choice only when a complete pair
                 # proves it also minimizes observed delay. The peer must
@@ -3045,7 +3072,11 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                 peers = [peer for peer, (choices, successes) in resolved.items()
                          if both == choices and wins <= successes]
                 if peers:
-                    covered_unresolved[name] = peers
+                    covered[name] = peers
+            return covered
+
+        if request_best_baseline_deltas:
+            covered_unresolved = covering_peers(baseline_orders)
             for name in covered_unresolved:
                 del baseline_orders[name]
                 del recovery_by_baseline[name]
@@ -3115,6 +3146,9 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         report = {"failed_slots": sorted(failed)}
         if request_best_baseline_deltas:
             report["dominated_by"] = dominated_by
+            if baseline_context_only:
+                report["best_baseline_context_depth"] = _best_context_depth(
+                    slots, outcomes, start, target_start, evicted, covering_peers)
             if covered_unresolved:
                 report["covered_unresolved"] = covered_unresolved
             report["best_baseline_deltas"] = [
