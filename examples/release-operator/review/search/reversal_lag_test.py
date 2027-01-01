@@ -3352,6 +3352,48 @@ class ReversalTests(unittest.TestCase):
                                          reveal(expected - 1)["unresolved_failed_slots"])
                         self.assertEqual(depth["oldest_slot"], slots[n - expected])
 
+    def test_best_delta_can_ignore_only_provably_covered_hidden_orders(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        def snapshot(g, first="boot"):
+            rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                         evidence=dict(order=["archive", "boot"],
+                                       archive=dict(ok=i != 39 and not (first != "boot" and i == 61)),
+                                       boot=dict(ok=i not in (63, 65, 66) and
+                                                    (i != 61 or first == "archive"))))
+                    for i in range(g - 63, g + 1)]
+            return json.dumps(dict(schema=1, generation=g, lastSlot=g, receipts=rows)).encode()
+
+        def replay(g, first="boot", best=True):
+            return replay_timing_files(
+                snapshot(72, first), [], earlier_checkpoints=[snapshot(g, first)],
+                baseline_context_only=True, request_best_baseline_deltas=best,
+                request_baseline_deltas=not best)
+
+        # At generation 66 the two unknown rows can flip raw64 at 61.
+        # Even its best choice can only tie cold64 on every failure.
+        full = replay(64)
+        partial = replay(66)
+        self.assertEqual(partial["covered_unresolved"], {"raw64": ["cold64"]})
+        self.assertEqual(partial["timing_request"]["rows"], [])
+        self.assertEqual(partial["best_baseline_deltas"], full["best_baseline_deltas"])
+        formula, = partial["best_baseline_deltas"]
+        self.assertEqual((formula["fixed_delta_ms"], formula["v1_delta_ms"]), ("0", 0))
+        self.assertNotIn("covered_unresolved", full)
+        # All comparators still require every order. A joint failure
+        # may favor either check, and the grid cannot act as a baseline.
+        with self.assertRaisesRegex(ValueError, "Unresolved raw64"):
+            replay(66, best=False)
+        with self.assertRaisesRegex(ValueError, "Unresolved raw64"):
+            replay(66, first="joint")
+        # If only archive fails at 61, raw64 could beat cold64 there
+        # and beat legacy4 on subsequent boot failures.
+        with self.assertRaisesRegex(ValueError, "Unresolved raw64"):
+            replay(65, first="archive")
+        with self.assertRaisesRegex(ValueError, "Unresolved cold64"):
+            replay(67)
+
     def test_grid_recovery_can_leave_baseline_history_unresolved(self):
         import json
         from reversal_lag import replay_timing_files
