@@ -535,7 +535,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     With partial exclusions, required_prefix gives necessary bounds
     on failures among the newest missing receipts before the visible
     history. Margin is five times archive failures minus 24 times boot
-    failures. Suffixes overlap. required_durations lists minimum
+    failures. Suffixes overlap. passes_to_exclude, when present, is the
+    shortest run of passes immediately before the retained window that
+    eliminates every surviving baseline order trace. Count receipts,
+    not UTC slots. This is conditional, not evidence of actual passes.
+    required_durations lists minimum
     elapsed times needed in every remaining history, in rational
     milliseconds. An exclusive minimum requires strictly more time.
     Meeting the bounds cannot prove a gain.
@@ -2383,8 +2387,8 @@ def _prefix_counts(decisions, trace):
 
     for n in range(len(layers) - 1, 0, -1):
         row = layers[n]
-        if n in decisions:
-            yield n, row
+        # A run of passes may end between two decision windows.
+        yield n, row
         # Retain a predecessor only if at least one legal successor
         # reaches the end of this same trace.
         for a in range(n):
@@ -2392,11 +2396,18 @@ def _prefix_counts(decisions, trace):
             layers[n - 1][a] &= successors | (successors >> 1)
 
 
-def _required_prefix(decisions, surviving):
+def _prefix_requirements(decisions, surviving):
     """Report attainable extrema across complete surviving order traces."""
     counts = {n: [0] * (n + 1) for n in decisions}
+    longest = 0
     for trace in surviving:
         for n, row in _prefix_counts(decisions, trace):
+            # Zero archive and zero boot failures means all n passed.
+            # Backward filtering already checked every older constraint.
+            if row[0] & 1:
+                longest = max(longest, n)
+            if n not in counts:
+                continue
             for a, bits in enumerate(row):
                 counts[n][a] |= bits
 
@@ -2415,7 +2426,11 @@ def _required_prefix(decisions, surviving):
                            min_archive_failures=edges[0][0], max_archive_failures=edges[-1][0],
                            min_boot_failures=min(low for _, low, _ in edges),
                            max_boot_failures=max(high for _, _, high in edges)))
-    return result
+    bounds = {"required_prefix": result} if result else {}
+    # If an all pass history survives, no run of passes can exclude it.
+    if longest < max(decisions, default=0):
+        bounds["passes_to_exclude"] = longest + 1
+    return bounds
 
 
 def _target_duration_bounds(histories, minimum, startup, timeline):
@@ -2475,9 +2490,7 @@ def _history_target(floors, minimum, *, traces=(), decisions=None,
               "exclusive": edge[1] if edge else None}
     if decisions and 0 < len(excluded) < len(floors):
         surviving = [trace for i, (trace, _) in enumerate(traces) if i not in excluded]
-        required = _required_prefix(decisions, surviving)
-        if required:
-            result["required_prefix"] = required
+        result.update(_prefix_requirements(decisions, surviving))
     if histories and len(excluded) < len(floors):
         remaining = (c for i, c in enumerate(histories) if i not in excluded)
         bounds = _target_duration_bounds(remaining, minimum, startup, timeline)
