@@ -2389,23 +2389,23 @@ def _required_prefix(decisions, surviving):
     return result
 
 
-def _target_duration_minima(histories, minimum, startup, timeline):
-    """Necessary avoided durations for a 25% gain in any surviving history."""
+def _target_duration_bounds(histories, minimum, startup, timeline):
+    """Necessary duration bounds shared by all surviving histories."""
     # C <= 3B/4 requires (C - B) + C/3 <= 0 for each baseline.
-    # Replacing C/3 with its floor gives a necessary condition even
-    # when the candidate's absolute cost is still unknown.
+    # Each extra ms on an added check increases both C - B and C.
+    # Charge its floor once in each term, then weight the excess by 4/3.
     offset = Fraction(minimum) / 3
     common = None
     for comparisons in histories:
         required = {}
         for name, (constant, unknown) in comparisons.items():
-            if not any(sign < 0 for _, _, sign in unknown):
-                continue
-            for bound in _required_durations(name, constant + offset, unknown, startup, timeline):
-                if "minimum_ms" not in bound:
-                    continue
-                key = (bound["id"], bound["field"])
-                edge = (Fraction(bound["minimum_ms"]), bound["exclusive"])
+            for bound in _required_durations(name, constant + offset, unknown, startup,
+                                             timeline, added_weight=Fraction(4, 3)):
+                # Negate maxima so larger always means more restrictive.
+                kind = "minimum_ms" if "minimum_ms" in bound else "maximum_ms"
+                key = (bound["id"], bound["field"], kind)
+                value = Fraction(bound[kind])
+                edge = (value if kind == "minimum_ms" else -value, bound["exclusive"])
                 # All baselines must be beaten. At equal endpoints
                 # the stricter comparison controls this history.
                 if key not in required or edge > required[key]:
@@ -2418,8 +2418,9 @@ def _target_duration_minima(histories, minimum, startup, timeline):
             common = {k: min(v, required[k]) for k, v in common.items() if k in required}
         if not common:
             return []
-    return [dict(id=audit, field=field, minimum_ms=str(value), exclusive=strict)
-            for (audit, field), (value, strict) in sorted((common or {}).items())]
+    return [{"id": audit, "field": field,
+             kind: str(value if kind == "minimum_ms" else -value), "exclusive": strict}
+            for (audit, field, kind), (value, strict) in sorted((common or {}).items())]
 
 
 def _history_target(floors, minimum, *, traces=(), decisions=None,
@@ -2450,9 +2451,9 @@ def _history_target(floors, minimum, *, traces=(), decisions=None,
             result["required_prefix"] = required
     if histories and len(excluded) < len(floors):
         remaining = (c for i, c in enumerate(histories) if i not in excluded)
-        minima = _target_duration_minima(remaining, minimum, startup, timeline)
-        if minima:
-            result["required_durations"] = minima
+        bounds = _target_duration_bounds(remaining, minimum, startup, timeline)
+        if bounds:
+            result["required_durations"] = bounds
     return result
 
 
@@ -2631,8 +2632,8 @@ def last_grid_context_generation(generation):
     return first_needed + RETAINED_AUDITS - 1
 
 
-def _required_durations(name, constant, unknown, startup, timeline):
-    """Necessary conditions for delay no greater than this baseline's.
+def _required_durations(name, constant, unknown, startup, timeline, *, added_weight=Fraction(1)):
+    """Necessary conditions for matching a baseline or reaching a target.
 
     Hold added work at its floor. For each avoided duration, give every
     other saving as much shared clock time as possible. For an added
@@ -2661,7 +2662,7 @@ def _required_durations(name, constant, unknown, startup, timeline):
     if not added:
         return
     # Let x be extra time on one added check and y the combined extra
-    # time saved on avoided checks. Matching requires gap + x <= y.
+    # time saved on avoided checks. Require gap + added_weight * x <= y.
     # Bound y alone, then x + y together. On a joint failure both
     # capacities belong to the same slot and share one deadline.
     gap = constant - sum(lower for _, lower in avoided.values())
@@ -2670,13 +2671,13 @@ def _required_durations(name, constant, unknown, startup, timeline):
     if savings is None:
         return
     for slot, (check, lower) in added.items():
-        limit = savings - gap
+        limit = (savings - gap) / added_weight
         exclusive = strict
         combined = capacities.copy()
         combined[slot] = combined.get(slot, 0) + 86_400_000 - lower
         total, deadline = _shared_duration_endpoint(combined, timeline)
         if total is not None:
-            shared = (total - gap) / 2
+            shared = (total - gap) / (1 + added_weight)
             if shared < limit or (shared == limit and deadline):
                 limit, exclusive = shared, deadline
         maximum = lower + limit
