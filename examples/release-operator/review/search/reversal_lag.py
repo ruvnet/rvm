@@ -511,6 +511,12 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     Otherwise preserved_startup_25pct bounds the peak saving required on
     changed passes alone, assuming logged durations apply to the baseline.
     This sensitivity calculation does not change fixed duration scores.
+    In target_25pct_vs_best_baseline, witnesses lists individual rules
+    excluding the target. If none does, joint_witness can still exclude
+    it using a subset mean under shared deadlines. Its gap_ms bounds
+    candidate time minus 75% of the fastest baseline from below.
+    An exclusive zero rules out equality. Missing evidence never proves
+    the target was met.
     bounded_best_baselines lists all proven winners per metric or None
     when the winning set is uncertain. With missing order history, a
     winner must beat alternatives even at its worst placement against
@@ -2510,6 +2516,43 @@ def _best_delta_ceiling(comparisons, startup, timeline):
             "baselines": names}
 
 
+def _delta_expression(terms, durations):
+    """Split one fixed order comparison into known and missing costs."""
+    constant = Fraction(0)
+    unknown = []
+    for slot, check, sign in terms:
+        value = durations.get((slot, check))
+        if value is None:
+            unknown.append((slot, check, sign))
+        else:
+            constant += sign * Fraction(value)
+    return constant, unknown
+
+
+def _joint_target_witness(compared, candidate, orders, outcomes, durations, startup, timeline):
+    """Exclude a 25% gain when separate savings cannot fit the same clock."""
+    comparisons = {}
+    for name, row in orders.items():
+        if row["unresolved_failed_slots"]:
+            continue
+        changed = candidate.symmetric_difference(row["archive_first_failed_slots"])
+        comparisons[name] = _delta_expression(_delay_terms(changed, candidate, outcomes), durations)
+    if len(comparisons) < 2:
+        return None
+    bound = _best_delta_floor(comparisons, startup, timeline)
+    if bound is None or len(bound["baselines"]) < 2:
+        return None
+
+    # 4C - 3 min(B) = C + 3 max(C - B). The two lower bounds
+    # need not be attainable together. Their sum is still a floor.
+    minimum, _ = recorded_delay_floor(compared, candidate, outcomes, durations, startup)
+    gap = (minimum + 3 * Fraction(bound["delta_ms"])) / 4
+    if gap > 0 or (gap == 0 and bound["exclusive"]):
+        return {"baselines": bound["baselines"], "gap_ms": str(gap),
+                "exclusive": bound["exclusive"]}
+    return None
+
+
 def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, durations, startup, timeline):
     """Express C - min(B) as max(C - B) for fixed diagnostic durations.
 
@@ -2527,14 +2570,7 @@ def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, duratio
         modeled.append(sum(sign * V1_MS[check] for _, check, sign in terms))
         if name in omitted:
             continue
-        constant = Fraction(0)
-        unknown = []
-        for slot, check, sign in terms:
-            value = durations.get((slot, check))
-            if value is None:
-                unknown.append((slot, check, sign))
-            else:
-                constant += sign * Fraction(value)
+        constant, unknown = _delta_expression(terms, durations)
         missing = [{"id": f"audit-{slot}", "field": check + "ElapsedMs", "coefficient": sign}
                    for slot, check, sign in unknown]
         for bound in _required_durations(name, constant, unknown, startup, timeline):
@@ -3106,8 +3142,14 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
             witnesses = [name for name in baseline_orders
                          if (comparison := group["versus_" + name]) is not None
                          and comparison["target_25pct"]["ruled_out"] is True]
-            group["target_25pct_vs_best_baseline"] = {
-                "ruled_out": True if witnesses else None, "witnesses": witnesses}
+            target = {"ruled_out": True if witnesses else None, "witnesses": witnesses}
+            if compared and not witnesses:
+                joint_witness = _joint_target_witness(
+                    compared, set(group["archive_first_failed_slots"]), baseline_orders,
+                    outcomes_by_slot, durations, startup_bounds, timeline)
+                if joint_witness:
+                    target.update(ruled_out=True, joint_witness=joint_witness)
+            group["target_25pct_vs_best_baseline"] = target
     if paired_costs or failure_pairs:
         report["failure_pairs" if failure_pairs else "paired_costs"] = _compare_paired_costs(
             rows, slots, ranked_groups, traces, durations, start, failure_pairs=failure_pairs,
