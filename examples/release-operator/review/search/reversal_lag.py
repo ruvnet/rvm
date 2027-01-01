@@ -561,6 +561,12 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     match the target overlap and be supplied as context. None means
     full coverage is impossible. Shorter histories can still prove order
     by margin. Resolving order alone need not settle the timing ranking.
+    In baseline_context_only mode, baseline_context_depth gives the fewest
+    immediately preceding receipts needed to fix all scored failure orders
+    per baseline. None means the supplied context is insufficient. Zero
+    means the target alone suffices. critical_failed_slots become ambiguous
+    when the oldest necessary receipt is hidden. This calculation concerns
+    ordering only and never drops clock constraints or timing evidence.
     Rows identify a receipt by id. archiveElapsedMs and bootElapsedMs are
     full diagnostic durations. Only missing elapsedMs fields are filled in
     the freshly parsed checkpoint. The digests identify inputs, not signers.
@@ -2650,6 +2656,34 @@ def replay_grid_orders(checkpoint, *, paired_costs=False, failure_pairs=False):
     return _replay_grid_orders(checkpoint, paired_costs=paired_costs, prefix=[], failure_pairs=failure_pairs)
 
 
+def _baseline_context_depth(slots, outcomes, start, target_start, evicted, name):
+    """Shortest known suffix before the target fixing every scored failure order."""
+    def unresolved(keep):
+        # Hide older rows without changing the fixture length, the number
+        # of predecessors or the scored sample.
+        cut = target_start - keep
+        orders = baseline_failure_orders(slots[cut:], outcomes[cut:], start - cut,
+                                         evicted + cut, name)
+        return orders["unresolved_failed_slots"]
+
+    # Revealing a receipt narrows the set of possible histories. A fixed
+    # order therefore stays fixed, and no rule needs more than its width.
+    low, high = 0, min(target_start, BASELINE_WIDTHS[name])
+    if unresolved(high):
+        return None
+    while low < high:
+        mid = (low + high) // 2
+        if unresolved(mid):
+            low = mid + 1
+        else:
+            high = mid
+    if not low:
+        return dict(receipts=0, critical_failed_slots=[])
+    first = target_start - low
+    return dict(receipts=low, oldest_generation=evicted + first + 1,
+                oldest_slot=slots[first], critical_failed_slots=unresolved(low - 1))
+
+
 def baseline_context_recovery(orders, slots, target_start, generation):
     """Locate missing predecessors by receipt generation, even across skipped slots."""
     first = generation - len(slots) + 1
@@ -3323,6 +3357,11 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                 baseline_orders, scored, outcomes_by_slot, durations, startup_bounds, timeline,
                 shared_64=shared_64)
 
+        if baseline_context_only:
+            report["baseline_context_depth"] = {
+                name: _baseline_context_depth(slots, outcomes, start, target_start, evicted, name)
+                for name in baseline_orders
+            }
         if recovery_by_baseline:
             report["baseline_context_recovery"] = recovery_by_baseline
             decisions = _joint_decisions(slots, outcomes, evicted, baseline_orders)
