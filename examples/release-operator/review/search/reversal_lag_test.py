@@ -2546,6 +2546,32 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(report["dominated_by"], {"legacy4": ["raw64"]})
         request = report["timing_request"]
         self.assertEqual(request["rows"], full[:2])
+        formula, = report["best_baseline_deltas"]
+        self.assertEqual(len(formula["settings"]), 20)
+        self.assertEqual(formula["v1_delta_ms"], 0)
+        self.assertIsNone(formula["fixed_delta_ms"])
+        self.assertEqual(formula["maximum_of"], {
+            "cold64": {"constant_ms": "0", "terms": []},
+            "raw64": {"constant_ms": "0", "terms": [
+                {"id": "audit-39", "field": "bootElapsedMs", "coefficient": 1},
+                {"id": "audit-61", "field": "archiveElapsedMs", "coefficient": -1}]}})
+        # A partial reply leaves only the archive variable. Rounding
+        # to whole microseconds would erase the sign of the final gap.
+        partial = json.loads(json.dumps(request))
+        partial["rows"].pop()
+        partial["rows"][0]["bootElapsedMs"] = 3.0001
+        reply = replay([json.dumps(partial).encode()], request_best_baseline_deltas=True)
+        updated, = reply["best_baseline_deltas"]
+        self.assertIsNone(updated["fixed_delta_ms"])
+        self.assertEqual(updated["maximum_of"]["raw64"], {
+            "constant_ms": "30001/10000", "terms": formula["maximum_of"]["raw64"]["terms"][1:]})
+        partial["rows"].append(dict(request["rows"][1], archiveElapsedMs=3))
+        done = replay([json.dumps(partial).encode()], request_best_baseline_deltas=True)
+        exact, = done["best_baseline_deltas"]
+        self.assertEqual(exact["fixed_delta_ms"], "1/10000")
+        self.assertEqual(exact["v1_delta_ms"], 0)
+        self.assertEqual(list(exact["maximum_of"]), ["raw64"])
+
         request["rows"][0]["bootElapsedMs"] = 7
         request["rows"][1]["archiveElapsedMs"] = 3
         files = [json.dumps(request).encode()]
@@ -2571,6 +2597,9 @@ class ReversalTests(unittest.TestCase):
             paired, = replay()["paired_costs"]["groups"]
             bound, = replay(bounds_only=True)["failure_order_groups"]
             delta = paired["versus_best_baselines"]
+            resolved, = replay(request_best_baseline_deltas=True)["best_baseline_deltas"]
+            self.assertEqual(resolved["fixed_delta_ms"], str(int(delta["elapsed_delta_ms"])))
+            self.assertEqual(resolved["v1_delta_ms"], delta["v1_delta_ms"])
             expected = 1000 * delta["elapsed_delta_ms"]
             self.assertEqual(bound["best_baseline_delta_bounds"], dict(
                 lower_us=expected, upper_us=expected, v1_delta_ms=delta["v1_delta_ms"]))
@@ -2583,6 +2612,10 @@ class ReversalTests(unittest.TestCase):
         rows[62]["evidence"]["archive"]["ok"] = False
         joint = replay(request_best_baseline_deltas=True)
         self.assertEqual(joint["dominated_by"], {})
+        joint_formula, = joint["best_baseline_deltas"]
+        self.assertEqual(joint_formula["maximum_of"]["legacy4"]["terms"][-2:], [
+            {"id": "audit-63", "field": "archiveElapsedMs", "coefficient": -1},
+            {"id": "audit-63", "field": "bootElapsedMs", "coefficient": 1}])
         self.assertEqual(joint["timing_request"], replay(request_baseline_deltas=True)["timing_request"])
         self.assertEqual(joint["timing_request"]["rows"][-1]["fields"], ["archiveElapsedMs", "bootElapsedMs"])
         # Equal costs with different decisions must keep at least
