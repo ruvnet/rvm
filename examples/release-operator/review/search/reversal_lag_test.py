@@ -995,9 +995,28 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(separate["raw64"]["v1_ms"], [-43, 5])
         self.assertEqual(group["shared_history_best"], dict(
             trace_count=6, v1_ms=[-19, 5], delta_only_us=[-4000, 3000]))
+        # Even if all three later archives are free, legacy4 cannot
+        # be faster than both 64 event rules in any common history.
+        for i in (56, 58, 59):
+            del rows[i]["evidence"]["archive"]["elapsedMs"]
+        self.assertEqual(replay()["shared_history_best"], group["shared_history_best"])
+
+        # Equality also suffices. A tiny loss of dominance in one
+        # history must restore the request, before display rounding.
+        rows[32]["evidence"]["boot"]["elapsedMs"] = 7
+        self.assertEqual(replay()["shared_history_best"]["delta_only_us"], [0, 7000])
+        rows[32]["evidence"]["boot"]["elapsedMs"] = 7.0001
+        unresolved = replay()["shared_history_best"]
+        self.assertIsNone(unresolved["delta_only_us"])
+        self.assertEqual(unresolved["missing"], [
+            dict(id=f"audit-{slot}", field="archiveElapsedMs") for slot in (63, 65, 66)])
+        self.assertEqual(unresolved["v1_ms"], [-19, 5])
+
         del rows[32]["evidence"]["boot"]["elapsedMs"]
-        self.assertEqual(replay()["shared_history_best"], dict(
-            trace_count=6, v1_ms=[-19, 5], delta_only_us=None))
+        missing = replay()["shared_history_best"]
+        self.assertIsNone(missing["delta_only_us"])
+        self.assertIn(dict(id="audit-39", field="bootElapsedMs"), missing["missing"])
+        self.assertEqual(missing["trace_count"], 6)
 
     def test_delta_bounds_match_all_prefixes_as_hidden_history_expires(self):
         from reversal_lag import _joint_baseline_traces, baseline_failure_orders, shared_history_delta
