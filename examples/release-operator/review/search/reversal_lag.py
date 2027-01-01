@@ -456,6 +456,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     For each, add constant_ms to the sum of coefficient times field
     duration in ms. fixed_delta_ms is an exact rational string once
     resolved, otherwise null. Positive means slower than the minimum.
+    lower_bound gives a rational floor on the maximum difference using
+    the strongest subset mean under shared deadlines. An exclusive zero
+    proves a strict loss. A negative floor cannot establish a win. A null
+    bound means every subset lacks a deadline for some potential saving.
     required_to_match_or_beat lists necessary lower bounds on individual
     missing durations. A value below minimum_ms (or equal if exclusive)
     proves a loss against the named baseline. maximum_to_match_or_beat
@@ -2442,6 +2446,50 @@ def _required_durations(name, constant, unknown, startup, timeline):
                    "maximum_ms": str(maximum), "exclusive": exclusive}
 
 
+def _mean_delta_floor(comparisons, startup, timeline):
+    """Lower bound one subset's mean difference under a common clock."""
+    total = Fraction(0)
+    avoided = {}
+    for constant, unknown in comparisons:
+        total += constant
+        for slot, check, sign in unknown:
+            lower = Fraction(startup.get(slot) or 0) if check == "boot" else Fraction(0)
+            total += sign * lower
+            if sign < 0:
+                # A fixed candidate can avoid only one check per slot.
+                # Count its saving once per comparator that incurs it.
+                avoided.setdefault(slot, []).append(lower)
+
+    # Decompose weighted savings into nested sets. Each set consumes
+    # a single shared time budget. Separate maxima may be incompatible,
+    # so their sum is an upper bound, sufficient to prove a loss.
+    exclusive = False
+    for level in range(max(map(len, avoided.values()), default=0)):
+        floors = {s: values[level] for s, values in avoided.items() if len(values) > level}
+        savings, strict = _extra_duration_endpoint(floors, timeline)
+        if savings is None:
+            return None
+        total -= savings
+        exclusive |= strict
+    return total / len(comparisons), exclusive
+
+
+def _best_delta_floor(comparisons, startup, timeline):
+    """The maximum difference is at least every nonempty subset mean."""
+    best = None
+    result = None
+    for size in range(1, len(comparisons) + 1):  # At most seven subsets.
+        for names in combinations(comparisons, size):
+            subset = [comparisons[name] for name in names]
+            bound = _mean_delta_floor(subset, startup, timeline)
+            # Prefer a strict endpoint on equal bounds.
+            if bound is not None and (best is None or bound > best):
+                best = bound
+                result = {"delta_ms": str(bound[0]), "exclusive": bound[1],
+                          "baselines": list(names)}
+    return result
+
+
 def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, durations, startup, timeline):
     """Express C - min(B) as max(C - B) for fixed diagnostic durations.
 
@@ -2451,7 +2499,7 @@ def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, duratio
     """
     expressions = {}
     modeled = []
-    constants = []
+    comparisons = {}
     required, maxima = [], []
     for name, row in orders.items():
         changed = candidate.symmetric_difference(row["archive_first_failed_slots"])
@@ -2475,11 +2523,13 @@ def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, duratio
             else:
                 required.append(bound)
         expressions[name] = {"constant_ms": str(constant), "terms": missing}
-        constants.append(constant)
-    unresolved = any(expr["terms"] for expr in expressions.values())
+        comparisons[name] = (constant, unknown)
+    unresolved = any(terms for _, terms in comparisons.values())
+    exact = None if unresolved else str(max(value for value, _ in comparisons.values()))
     return {"settings": settings, "maximum_of": expressions, "required_to_match_or_beat": required,
             "maximum_to_match_or_beat": maxima,
-            "fixed_delta_ms": None if unresolved else str(max(constants)),
+            "lower_bound": _best_delta_floor(comparisons, startup, timeline),
+            "fixed_delta_ms": exact,
             "v1_delta_ms": max(modeled)}
 
 
