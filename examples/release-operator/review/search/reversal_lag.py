@@ -452,6 +452,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     partial reply. excluded_by_timing maps each discarded baseline to
     a comparator with equal or lower cost. This preserves the minimum
     cost but may omit ties. Use bounds_only for best_baseline_delta_bounds.
+    best_baseline_deltas shows the maximum over retained comparisons.
+    For each, add constant_ms to the sum of coefficient times field
+    duration in ms. fixed_delta_ms is an exact rational string once
+    resolved, otherwise null. Positive means slower than the minimum.
     Filling a request need not determine totals or percentage savings.
     comparison_scope narrows a failure request to the smallest set of
     missing durations that would cover another order disagreement.
@@ -2378,6 +2382,39 @@ def last_grid_context_generation(generation):
     return first_needed + RETAINED_AUDITS - 1
 
 
+def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, durations):
+    """Express C - min(B) as max(C - B) for fixed diagnostic durations.
+
+    Each term names a field in the timing request. Exact millisecond
+    constants are rational strings, including when all terms cancel.
+    A baseline excluded by measured times may still win under v1.
+    """
+    expressions = {}
+    modeled = []
+    constants = []
+    for name, row in orders.items():
+        changed = candidate.symmetric_difference(row["archive_first_failed_slots"])
+        terms = list(_delay_terms(sorted(changed), candidate, outcomes))
+        modeled.append(sum(sign * V1_MS[check] for _, check, sign in terms))
+        if name in omitted:
+            continue
+        constant = Fraction(0)
+        missing = []
+        for slot, check, sign in terms:
+            value = durations.get((slot, check))
+            if value is None:
+                missing.append({"id": f"audit-{slot}", "field": check + "ElapsedMs",
+                                "coefficient": sign})
+            else:
+                constant += sign * Fraction(value)
+        expressions[name] = {"constant_ms": str(constant), "terms": missing}
+        constants.append(constant)
+    unresolved = any(expr["terms"] for expr in expressions.values())
+    return {"settings": settings, "maximum_of": expressions,
+            "fixed_delta_ms": None if unresolved else str(max(constants)),
+            "v1_delta_ms": max(modeled)}
+
+
 def _timing_exclusions(orders, dominated, outcomes, durations, startup, timeline):
     """Remove redundant traces for the minimum fixed cost only.
 
@@ -2516,7 +2553,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                 startup = {slot: guest_startup_lower_ms(row["evidence"]["boot"])
                            for slot, row in zip(slots, rows)
                            if slot in failed and row["evidence"]["boot"]["ok"]}
-                excluded = _timing_exclusions(baseline_orders, dominated_by, dict(zip(slots, outcomes)),
+                outcomes_by_slot = dict(zip(slots, outcomes))
+                excluded = _timing_exclusions(baseline_orders, dominated_by, outcomes_by_slot,
                                               durations, startup, timeline)
                 omitted = dominated_by.keys() | excluded.keys()
             failure_traces = list(failure_groups)
@@ -2555,6 +2593,10 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         report = {"failed_slots": sorted(failed)}
         if request_best_baseline_deltas:
             report["dominated_by"] = dominated_by
+            report["best_baseline_deltas"] = [
+                _best_baseline_delta(names, set(trace), baseline_orders, omitted,
+                                     outcomes_by_slot, durations)
+                for trace, names in failure_groups.items()]
             if excluded:
                 report["excluded_by_timing"] = excluded
         # A request can be empty because the failure is in warmup. The
@@ -2940,7 +2982,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--best-baseline-delta-request", action="store_true",
                       help="request durations for grid delay differences versus the fastest baseline. "
-                           "Use with --timing-bounds on replies. May leave ties unresolved.")
+                           "Show signed terms and exact differences as timings arrive. May leave ties unresolved.")
     mode.add_argument("--baseline-delta-request", action="store_true",
                       help="request missing durations for grid delay differences against all three "
                            "frozen baselines. Requires unambiguous orders. Does not score totals.")
