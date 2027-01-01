@@ -3032,7 +3032,13 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
             for name in recovery_by_baseline:
                 row = baseline_orders[name]
                 unknown = set(row["unresolved_failed_slots"])
-                if unknown & joint:
+                # On joint failures boot first minimizes v1 (5 vs 24).
+                # Keep that optimistic choice only when a complete pair
+                # proves it also minimizes observed delay. The peer must
+                # still match every joint choice, including known ones.
+                if any((slot, "boot") not in durations or (slot, "archive") not in durations
+                       or durations[slot, "boot"] > durations[slot, "archive"]
+                       for slot in unknown & joint):
                     continue
                 best_order = set(row["archive_first_failed_slots"]) | (unknown & archive_only)
                 both, wins = profile(best_order)
