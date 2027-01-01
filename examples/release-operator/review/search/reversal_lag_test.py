@@ -3352,7 +3352,7 @@ class ReversalTests(unittest.TestCase):
                                          reveal(expected - 1)["unresolved_failed_slots"])
                         self.assertEqual(depth["oldest_slot"], slots[n - expected])
 
-    def test_best_delta_can_ignore_only_provably_covered_hidden_orders(self):
+    def _hidden_order_replay(self, g, first="boot", best=True, times=(None, None), prefix=()):
         import json
         from reversal_lag import replay_timing_files
 
@@ -3363,14 +3363,48 @@ class ReversalTests(unittest.TestCase):
                                        boot=dict(ok=i not in (63, 65, 66) and
                                                     (i != 61 or first == "archive"))))
                     for i in range(g - 63, g + 1)]
+            if g == 64:
+                for row, (archive_ok, boot_ok) in zip(rows, prefix):
+                    row["evidence"]["archive"]["ok"] = archive_ok
+                    row["evidence"]["boot"]["ok"] = boot_ok
+            joint = next(row["evidence"] for row in rows if row["id"] == "audit-61")
+            for check, elapsed in zip(("archive", "boot"), times):
+                if elapsed is not None:
+                    joint[check]["elapsedMs"] = elapsed
             return json.dumps(dict(schema=1, generation=g, lastSlot=g, receipts=rows)).encode()
 
-        def replay(g, first="boot", best=True):
-            return replay_timing_files(
-                snapshot(72, first), [], earlier_checkpoints=[snapshot(g, first)],
-                baseline_context_only=True, request_best_baseline_deltas=best,
-                request_baseline_deltas=not best)
+        return replay_timing_files(
+            snapshot(72, first), [], earlier_checkpoints=[snapshot(g, first)],
+            baseline_context_only=True, request_best_baseline_deltas=best,
+            request_baseline_deltas=not best)
 
+    def test_best_delta_needs_joint_timings_consistent_with_v1(self):
+        replay = self._hidden_order_replay
+        # Boot first minimizes v1 on a joint failure. Only an observed
+        # pair can establish that it also minimizes measured delay here.
+        for times in ((24, 5), (7, 7), (0, 0)):
+            with self.subTest(times=times):
+                partial = replay(66, "joint", times=times)
+                self.assertEqual(partial["covered_unresolved"], {"raw64": ["cold64"]})
+                result, = partial["best_baseline_deltas"]
+                self.assertEqual(len(result["settings"]), 20)
+                self.assertEqual((result["fixed_delta_ms"], result["v1_delta_ms"]), ("0", 0))
+                # A revealed raw64 may tie. Compare the minimum cost, not
+                # the set of witnesses, over all 16 possible histories.
+                for prefix in product(product((True, False), repeat=2), repeat=2):
+                    full = replay(64, "joint", times=times, prefix=prefix)
+                    known, = full["best_baseline_deltas"]
+                    for key in ("settings", "fixed_delta_ms", "v1_delta_ms"):
+                        self.assertEqual(known[key], result[key], (key, prefix))
+                self.assertEqual(partial["timing_request"]["rows"], [])
+        for times in ((5, 24), (5, None), (None, 0)):
+            with self.subTest(times=times), self.assertRaisesRegex(ValueError, "Unresolved raw64"):
+                replay(66, "joint", times=times)
+        with self.assertRaisesRegex(ValueError, "Unresolved raw64"):
+            replay(66, "joint", best=False, times=(24, 5))
+
+    def test_best_delta_can_ignore_only_provably_covered_hidden_orders(self):
+        replay = self._hidden_order_replay
         # At generation 66 the two unknown rows can flip raw64 at 61.
         # Even its best choice can only tie cold64 on every failure.
         full = replay(64)
