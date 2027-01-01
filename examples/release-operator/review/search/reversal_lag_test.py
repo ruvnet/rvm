@@ -965,6 +965,18 @@ class ReversalTests(unittest.TestCase):
         needed.append(dict(id="audit-38", field="bootElapsedMs"))
         self.assertEqual(replay()["delta_only"], dict(bounds_us=None, missing=needed))
 
+    def test_history_target_needs_every_trace_and_preserves_equality(self):
+        from fractions import Fraction
+        from reversal_lag import _history_target
+
+        strict = dict(delta_ms="-1/3", exclusive=True)
+        closed = dict(delta_ms="-1/3", exclusive=False)
+        # Bound C >= 1. Even one closed endpoint permits exact equality.
+        self.assertEqual(_history_target([strict, closed], Fraction(1)), dict(
+            trace_count=2, excluded_count=1, gap_lower_ms="0", exclusive=False))
+        self.assertEqual(_history_target([strict, None], Fraction(1)), dict(
+            trace_count=2, excluded_count=1, gap_lower_ms=None, exclusive=None))
+
     def test_partial_history_bounds_preserve_open_and_closed_endpoints(self):
         from reversal_lag import _shared_history_best
 
@@ -1016,6 +1028,29 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(separate["raw64"]["v1_ms"], [-43, 5])
         self.assertEqual(group["shared_history_best"], dict(
             trace_count=6, v1_ms=[-19, 5], delta_only_us=[-4000, 3000]))
+        # The candidate costs at least 57 ms. At most 4 ms can be
+        # saved against the fastest baseline. Legacy alone allows
+        # the target, but no shared prefix permits it.
+        target = group["target_25pct_vs_best_baseline"]
+        self.assertTrue(target["ruled_out"])
+        self.assertEqual(target["witnesses"], [])
+        self.assertEqual(target["shared_history"], dict(
+            trace_count=6, excluded_count=6, gap_lower_ms="45/4", exclusive=False))
+
+        # A 19 ms saving against a 76 ms baseline reaches exactly
+        # 25%. A submicrosecond decrease rules it out again.
+        first_archive = rows[54]["evidence"]["archive"]
+        first_archive["elapsedMs"] = 22
+        edge = replay()["target_25pct_vs_best_baseline"]
+        self.assertIsNone(edge["ruled_out"])
+        self.assertEqual(edge["shared_history"]["gap_lower_ms"], "0")
+        self.assertEqual(edge["shared_history"]["excluded_count"], 3)
+        first_archive["elapsedMs"] = 21.9999
+        narrow = replay()["target_25pct_vs_best_baseline"]
+        self.assertTrue(narrow["ruled_out"])
+        self.assertEqual(narrow["shared_history"]["gap_lower_ms"], "3/40000")
+        first_archive["elapsedMs"] = 7
+
         # Even if all three later archives are free, legacy4 cannot
         # be faster than both 64 event rules in any common history.
         for i in (56, 58, 59):
