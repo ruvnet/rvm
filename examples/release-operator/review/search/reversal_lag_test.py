@@ -1017,6 +1017,30 @@ class ReversalTests(unittest.TestCase):
             min_archive_failures=0, max_archive_failures=4,
             min_boot_failures=1, max_boot_failures=4)])
 
+    def test_target_minima_intersect_fields_across_histories(self):
+        from fractions import Fraction
+        from reversal_lag import _target_duration_minima
+
+        x, y = (1, "archive", -1), (2, "boot", -1)
+        # At C >= 9, each comparator needs at least 3 ms of net
+        # savings. The first history requires x >= 5 and x > 5
+        # because the second saving must finish before 2 ms.
+        first = {"cold64": (2, [x]), "raw64": (4, [x, y])}
+        second = {"cold64": (2, [x])}
+        clock = [(1, 0, None), (2, 20, 2)]
+
+        def minima(*histories):
+            return _target_duration_minima(histories, Fraction(9), {}, clock)
+
+        self.assertEqual(minima(first), [dict(
+            id="audit-1", field="archiveElapsedMs", minimum_ms="5", exclusive=True)])
+        self.assertEqual(minima(first, second), [dict(
+            id="audit-1", field="archiveElapsedMs", minimum_ms="5", exclusive=False)])
+        self.assertEqual(minima(first, {"cold64": (-3, [])}), [])
+        self.assertEqual(minima({"cold64": (2, [x, y])}, {"raw64": (0, [x])}),
+                         [dict(id="audit-1", field="archiveElapsedMs",
+                               minimum_ms="3", exclusive=False)])
+
     def test_target_requires_evidence_in_evicted_suffix(self):
         import json
         from reversal_lag import replay_timing_files
@@ -1048,8 +1072,17 @@ class ReversalTests(unittest.TestCase):
             newest_missing=7, margin_min=14, margin_max=35,
             min_archive_failures=3, max_archive_failures=7,
             min_boot_failures=0, max_boot_failures=0)])
-        rows[53]["evidence"]["archive"]["elapsedMs"] = 1
+        # 28 successful pairs cost 56 ms. Both remaining histories
+        # need the same avoided archive, even without a deadline.
+        self.assertEqual(history["required_durations"], [dict(
+            id="audit-61", field="archiveElapsedMs", minimum_ms="56/3", exclusive=False)])
+        rows[32]["evidence"]["archive"]["elapsedMs"] = 2
+        archive = rows[53]["evidence"]["archive"]
+        archive["elapsedMs"] = 19
+        self.assertIsNone(replay()["ruled_out"])  # 57 vs 76 ms reaches equality.
+        archive["elapsedMs"] = 18.9999
         ruled = replay()
+        self.assertNotIn("required_durations", ruled["shared_history"])
         self.assertTrue(ruled["ruled_out"])
         self.assertNotIn("required_prefix", ruled["shared_history"])
 
