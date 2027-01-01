@@ -497,7 +497,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     of failure orders, without probability weights. delta_only_us needs
     all noncancelling durations for baselines that can still improve
     the minimum in each history. If unresolved, missing lists their
-    outstanding fields across histories. Above 64 combinations
+    outstanding fields across histories. partial_bounds_ms then
+    reports conservative outer bounds as rational strings. A null
+    endpoint has no common bound. An exclusive endpoint excludes
+    equality in every feasible history. Above 64 combinations
     the joint report is null and individual bounds remain available.
     These bounds never replace a missing order or establish eligibility.
     single_timing_tie gives the exact tie in ms as a rational string
@@ -2331,33 +2334,49 @@ def _joint_baseline_traces(slots, outcomes, evicted, orders, *, limit=64):
     return traces
 
 
-def _shared_history_best(traces, candidate, outcomes, durations):
+def _history_endpoint(bounds, choose):
+    """Take the outer endpoint of a union of possible histories."""
+    if any(bound is None for bound in bounds):
+        return None
+    values = [(Fraction(b["delta_ms"]), b["exclusive"]) for b in bounds]
+    edge = choose(value for value, _ in values)
+    return {"value": str(edge),
+            "exclusive": all(strict for value, strict in values if value == edge)}
+
+
+def _shared_history_best(traces, candidate, outcomes, durations, startup, timeline):
     """Compare with the fastest complete trace separately in each history."""
     if traces is None:
         return None
-    modeled, measured = [], []
+    modeled, histories = [], []
     needed = set()
     for trace, excluded in traces:
-        costs, deltas = [], []
+        costs, comparisons = [], {}
         for name, first in trace.items():
             terms = list(_delay_terms(candidate ^ first, candidate, outcomes))
             costs.append(sum(sign * V1_MS[check] for _, check, sign in terms))
             if name in excluded:
                 continue  # Fixed duration dominance does not imply v1 dominance.
-            delta, missing = _delta_expression(terms, durations)
-            needed.update((slot, check) for slot, check, _ in missing)
-            if not missing:
-                deltas.append(delta)
+            comparisons[name] = _delta_expression(terms, durations)
+            needed.update((slot, check) for slot, check, _ in comparisons[name][1])
         modeled.append(max(costs))
-        if len(deltas) == len(trace) - len(excluded):
-            measured.append(max(deltas))
+        histories.append(comparisons)
 
     result = {"trace_count": len(traces), "v1_ms": [min(modeled), max(modeled)],
               "delta_only_us": None}
     if needed:
         result["missing"] = [{"id": f"audit-{slot}", "field": check + "ElapsedMs"}
                              for slot, check in sorted(needed)]
+        # First bound the maximum against the baselines in one history.
+        # Combining comparator bounds across histories first can mix
+        # mutually impossible orders. Include fully measured histories too.
+        result["partial_bounds_ms"] = {
+            "lower": _history_endpoint([_best_delta_floor(c, startup, timeline)
+                                        for c in histories], min),
+            "upper": _history_endpoint([_best_delta_ceiling(c, startup, timeline)
+                                        for c in histories], max)}
     else:
+        measured = [max(delta for delta, _ in c.values()) for c in histories]
         result["delta_only_us"] = [floor(1000 * min(measured)), ceil(1000 * max(measured))]
     return result
 
@@ -3155,7 +3174,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                     for trace in joint_traces]
             for group in ranked_groups:
                 group["shared_history_best"] = _shared_history_best(
-                    joint_traces, set(group["archive_first_failed_slots"]), outcomes_by_slot, durations)
+                    joint_traces, set(group["archive_first_failed_slots"]), outcomes_by_slot,
+                    durations, startup_bounds, timeline)
         report["bounded_best_baselines"] = winners_on(compared)
         report["baseline_run_omissions"] = [
             {"first_slot": run[0], "last_slot": run[-1], "remaining_cases": count,
