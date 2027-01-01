@@ -2525,6 +2525,29 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-1"):
             replay_timing_files(raw, files)
 
+    def test_best_baseline_maximum_charges_both_checks_to_one_deadline(self):
+        from fractions import Fraction
+        from reversal_lag import _best_baseline_delta
+
+        # On a joint failure boot first can tie only if boot <= archive.
+        # Both checks must finish in strictly less than 8 ms.
+        orders = {"raw64": {"archive_first_failed_slots": [1]}}
+        args = (["cost16p1"], set(), orders, set(), {1: (False, False)})
+        result = _best_baseline_delta(*args, {}, {}, [(1, 0, 8)])
+        self.assertEqual(result["maximum_to_match_or_beat"], [
+            dict(baseline="raw64", id="audit-1", field="bootElapsedMs",
+                 maximum_ms="4", exclusive=True)])
+        self.assertIsNone(result["fixed_delta_ms"])
+        self.assertEqual(result["v1_delta_ms"], -19)
+        self.assertEqual(_best_baseline_delta(*args, {}, {}, [])["maximum_to_match_or_beat"], [])
+
+        # Given an exact archive time, equality is now allowed if both fit.
+        known = {(1, "archive"): Fraction(15, 4)}
+        resolved = _best_baseline_delta(*args, known, {}, [(1, 0, Fraction(17, 4))])
+        self.assertEqual(resolved["maximum_to_match_or_beat"], [
+            dict(baseline="raw64", id="audit-1", field="bootElapsedMs",
+                 maximum_ms="15/4", exclusive=False)])
+
     def test_best_baseline_required_duration_respects_shared_deadline(self):
         from reversal_lag import _best_baseline_delta
 
@@ -2576,6 +2599,24 @@ class ReversalTests(unittest.TestCase):
         data = [json.dumps(dict(request, rows=[dict(boot, bootElapsedMs=2500.25)])).encode()]
         updated, = replay(data, request_best_baseline_deltas=True)["best_baseline_deltas"]
         self.assertEqual(updated["required_to_match_or_beat"][0]["minimum_ms"], "10001/4")
+
+        # Slot 61 completed before 2,500 ms. Even if every available
+        # millisecond went to archive, boot on 39 must cost less to tie.
+        rows[60]["verifiedAt"] = "1970-01-16T06:00:02.499Z"
+        report = replay(request_best_baseline_deltas=True)
+        formula, = report["best_baseline_deltas"]
+        self.assertEqual(formula["maximum_to_match_or_beat"], [
+            dict(baseline="raw64", id="audit-39", field="bootElapsedMs",
+                 maximum_ms="2500", exclusive=True)])
+        request = report["timing_request"]
+        boot, archive = request["rows"]
+        for value, loses in ((2499.9999, False), (2500, True), (2500.0001, True)):
+            data = [json.dumps(dict(request, rows=[dict(boot, bootElapsedMs=value)])).encode()]
+            group, = replay(data, bounds_only=True)["failure_order_groups"]
+            direction = group["versus_raw64"]["delay_direction"]["fixed_duration"]
+            self.assertEqual(direction == "slower", loses)
+            with self.assertRaisesRegex(ValueError, "elapsedMs"):
+                replay(data, failure_pairs=True)
 
     def test_best_baseline_request_preserves_minimum_but_not_tie_membership(self):
         import json
