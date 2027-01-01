@@ -488,6 +488,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     group minus baseline over one common missing prefix. Each metric
     reports [lower, upper]. Fixed durations require both measurements on
     every potentially reordered failure and round outward to microseconds.
+    For incomplete pairs, delta_only.missing names the elapsed fields
+    needed for the difference alone. When all such terms are measured,
+    delta_only.bounds_us reports the same outward rounded range over
+    possible histories. Absolute costs still require complete pairs.
     These bounds never replace a missing order or establish eligibility.
     single_timing_tie gives the exact tie in ms as a rational string
     when just one missing duration affects the difference. Check
@@ -2290,9 +2294,11 @@ def shared_history_delta(slots, outcomes, evicted, name, orders, candidate, dura
         boot = max(0, pad - 40) + sum(not b for _, b in outcomes[:i])
         decisions.setdefault(count, []).append((19 - 5 * archive + 24 * boot, slot))
 
+    terms = list(_delay_terms(sorted(relevant), relevant, pairs))
+
     def bounds(modeled):
         weights = dict.fromkeys(relevant, 0)
-        for slot, check, sign in _delay_terms(relevant, relevant, pairs):
+        for slot, check, sign in terms:
             weights[slot] += sign * (V1_MS[check] if modeled else durations[slot, check])
         fixed = sum(weights[s] if s in candidate else -weights[s] for s in known ^ candidate)
         low, high = _shared_extrema(decisions, weights)
@@ -2300,8 +2306,17 @@ def shared_history_delta(slots, outcomes, evicted, name, orders, candidate, dura
             return [fixed - high, fixed - low]
         return [floor(1000 * (fixed - high)), ceil(1000 * (fixed - low))]
 
-    return {"v1_ms": bounds(True), "fixed_duration_us": None if missing else bounds(False),
-            "missing_pair_slots": missing}
+    result = {"v1_ms": bounds(True), "fixed_duration_us": None if missing else bounds(False),
+              "missing_pair_slots": missing}
+    if missing:
+        # A single failure charges its own check in both orders. Keep
+        # the paired result unavailable, but bound the difference when
+        # all terms that survive subtraction have measured durations.
+        needed = [{"id": f"audit-{slot}", "field": check + "ElapsedMs"}
+                  for slot, check, _ in terms if (slot, check) not in durations]
+        result["delta_only"] = {"bounds_us": None if needed else bounds(False),
+                                "missing": needed}
+    return result
 
 
 def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds, timeline,
