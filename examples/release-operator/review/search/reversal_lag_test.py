@@ -3378,6 +3378,42 @@ class ReversalTests(unittest.TestCase):
             baseline_context_only=True, request_best_baseline_deltas=best,
             request_baseline_deltas=not best)
 
+    def test_best_baseline_context_depth_matches_shortest_accepted_suffix(self):
+        replay = self._hidden_order_replay
+        for mode, pair, expected in (("boot", (None, None), 6), ("archive", (None, None), 8),
+                                     ("joint", (24, 5), 6), ("joint", (5, 24), 8),
+                                     ("joint", (None, 5), 8)):
+            with self.subTest(mode=mode, pair=pair):
+                full = replay(64, mode, times=pair)
+                depth = full["best_baseline_context_depth"]
+                self.assertEqual(depth["receipts"], expected)
+                self.assertEqual(depth["oldest_generation"], 9 - expected)
+                self.assertEqual(depth["oldest_slot"], 9 - expected)
+                self.assertEqual(depth["covered_unresolved"],
+                                 {"raw64": ["cold64"]} if expected == 6 else {})
+                # Compare with independent calls on shorter overlapping snapshots.
+                for keep in range(1, expected):
+                    with self.assertRaisesRegex(ValueError, "Unresolved"):
+                        replay(72 - keep, mode, times=pair)
+                minimal = replay(72 - expected, mode, times=pair)
+                self.assertEqual(minimal["best_baseline_context_depth"], depth)
+                self.assertEqual(minimal["best_baseline_deltas"], full["best_baseline_deltas"])
+        self.assertNotIn("best_baseline_context_depth", replay(64, best=False))
+
+    def test_best_baseline_context_depth_can_be_zero(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        def passes(g):
+            rows = [dict(id=f"audit-{3*i}", mode="audit", actualMoneyMovedCents=0,
+                         evidence=dict(archive=dict(ok=True), boot=dict(ok=True)))
+                    for i in range(g - 63, g + 1)]
+            return json.dumps(dict(schema=1, generation=g, lastSlot=3*g, receipts=rows)).encode()
+
+        report = replay_timing_files(passes(72), [], earlier_checkpoints=[passes(64)],
+                                     baseline_context_only=True, request_best_baseline_deltas=True)
+        self.assertEqual(report["best_baseline_context_depth"], dict(receipts=0, covered_unresolved={}))
+
     def test_best_delta_needs_joint_timings_consistent_with_v1(self):
         replay = self._hidden_order_replay
         # Boot first minimizes v1 on a joint failure. Only an observed
