@@ -2490,6 +2490,26 @@ def _best_delta_floor(comparisons, startup, timeline):
     return result
 
 
+def _best_delta_ceiling(comparisons, startup, timeline):
+    """Bound C - min(B) without requiring simultaneous worst cases.
+
+    The supremum of a finite maximum is the largest individual
+    supremum. A tie at that endpoint is excluded only if every
+    comparator reaching the same bound has a strict deadline.
+    """
+    ceilings = {}
+    for name, (constant, unknown) in comparisons.items():
+        reverse = [(slot, check, -sign) for slot, check, sign in unknown]
+        floor = _mean_delta_floor([(-constant, reverse)], startup, timeline)
+        if floor is None:
+            return None
+        ceilings[name] = (-floor[0], floor[1])
+    limit = max(value for value, _ in ceilings.values())
+    names = [name for name, (value, _) in ceilings.items() if value == limit]
+    return {"delta_ms": str(limit), "exclusive": all(ceilings[name][1] for name in names),
+            "baselines": names}
+
+
 def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, durations, startup, timeline):
     """Express C - min(B) as max(C - B) for fixed diagnostic durations.
 
@@ -2529,6 +2549,7 @@ def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, duratio
     return {"settings": settings, "maximum_of": expressions, "required_to_match_or_beat": required,
             "maximum_to_match_or_beat": maxima,
             "lower_bound": _best_delta_floor(comparisons, startup, timeline),
+            "upper_bound": _best_delta_ceiling(comparisons, startup, timeline),
             "fixed_delta_ms": exact,
             "v1_delta_ms": max(modeled)}
 
