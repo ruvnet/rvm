@@ -447,9 +447,12 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     frozen baselines. Their orders depend only on prior outcomes, so no
     recorded order is needed. Ambiguous baseline history blocks the request.
     request_best_baseline_deltas drops baselines that can never strictly
-    beat a retained one under nonnegative fixed durations. The request
-    uses pairwise delay bounds to narrow the next request after a
-    partial reply. excluded_by_timing maps each discarded baseline to
+    beat a retained one under nonnegative fixed durations. covered_unresolved
+    lists ambiguous baselines and the resolved peers that cover even their
+    best single failure choices with identical joint failure orders. Only
+    the minimum cost is preserved. Individual orders can remain unknown.
+    Pairwise delay bounds narrow the next request after a partial
+    reply. excluded_by_timing maps each discarded baseline to
     a comparator with equal or lower cost. This preserves the minimum
     cost but may omit ties. Use bounds_only for best_baseline_delta_bounds.
     best_baseline_deltas shows the maximum over retained comparisons.
@@ -3018,6 +3021,28 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                            for name in BASELINE_WIDTHS}
         recovery_by_baseline = baseline_context_recovery(
             baseline_orders, slots, target_start, checkpoint["generation"])
+        covered_unresolved = {}
+        if request_best_baseline_deltas and recovery_by_baseline:
+            # Give each ambiguous comparator every possible single failure
+            # win, even if these choices need incompatible histories. A
+            # resolved peer covering that optimistic set is at least as
+            # fast for every completion, under both fixed costs and v1.
+            resolved = {name: profile(row["archive_first_failed_slots"])
+                        for name, row in baseline_orders.items() if name not in recovery_by_baseline}
+            for name in recovery_by_baseline:
+                row = baseline_orders[name]
+                unknown = set(row["unresolved_failed_slots"])
+                if unknown & joint:
+                    continue
+                best_order = set(row["archive_first_failed_slots"]) | (unknown & archive_only)
+                both, wins = profile(best_order)
+                peers = [peer for peer, (choices, successes) in resolved.items()
+                         if both == choices and wins <= successes]
+                if peers:
+                    covered_unresolved[name] = peers
+            for name in covered_unresolved:
+                del baseline_orders[name]
+                del recovery_by_baseline[name]
         if not recovery_by_baseline and (include_direction or request_best_baseline_deltas):
             # Only other baselines may displace a comparator. A grid
             # policy cannot eliminate the very benchmark it must beat.
@@ -3084,6 +3109,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         report = {"failed_slots": sorted(failed)}
         if request_best_baseline_deltas:
             report["dominated_by"] = dominated_by
+            if covered_unresolved:
+                report["covered_unresolved"] = covered_unresolved
             report["best_baseline_deltas"] = [
                 _best_baseline_delta(names, set(trace), baseline_orders, omitted,
                                      outcomes_by_slot, durations, startup, timeline)
