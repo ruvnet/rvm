@@ -532,6 +532,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     With missing baseline history, shared_history counts distinct
     order combinations that exclude the target and reports the lowest
     gap bound across all combinations. Counts are not probabilities.
+    With partial exclusions, required_prefix gives necessary bounds
+    on failures among the newest missing receipts before the visible
+    history. Margin is five times archive failures minus 24 times boot
+    failures. Suffixes overlap. Meeting the bounds cannot prove a gain.
     An exclusive zero rules out equality. Missing evidence never proves
     the target was met.
     bounded_best_baselines lists all proven winners per metric or None
@@ -2300,8 +2304,7 @@ def _hidden_decisions(slots, outcomes, evicted, name, unknown):
     return decisions
 
 
-def _joint_baseline_traces(slots, outcomes, evicted, orders, *, limit=64):
-    """Enumerate distinct failure orders, sharing one missing prefix across rules."""
+def _joint_decisions(slots, outcomes, evicted, orders):
     decisions = {}
     for name, row in orders.items():
         unknown = set(row["unresolved_failed_slots"])
@@ -2309,6 +2312,13 @@ def _joint_baseline_traces(slots, outcomes, evicted, orders, *, limit=64):
             decisions.setdefault(count, []).extend((threshold, name, slot)
                                                    for threshold, slot in tests)
 
+    return decisions
+
+
+def _joint_baseline_traces(slots, outcomes, evicted, orders, *, limit=64, decisions=None):
+    """Enumerate distinct failure orders, sharing one missing prefix across rules."""
+    if decisions is None:
+        decisions = _joint_decisions(slots, outcomes, evicted, orders)
     # Grow the suffix newest first as in _shared_extrema. Merge histories
     # only when both their margin and past decisions agree.
     states = {0: {frozenset()}}
@@ -2347,23 +2357,65 @@ def _history_endpoint(bounds, choose):
             "exclusive": all(strict for value, strict in values if value == edge)}
 
 
-def _history_target(floors, minimum):
+def _required_prefix(decisions, surviving):
+    """Necessary bounds on the newest missing rows, without weighting histories."""
+    result = []
+    for count, tests in sorted(decisions.items()):
+        # Archive first includes equality. Boot first excludes it.
+        # Take the union's outer limits, never intersect different histories.
+        intervals = []
+        for trace in surviving:
+            lo, hi = -24 * count, 5 * count
+            for threshold, name, slot in tests:
+                if slot in trace[name]:
+                    lo = max(lo, threshold)
+                else:
+                    hi = min(hi, threshold - 1)
+            intervals.append((lo, hi))
+        lower = min(lo for lo, _ in intervals)
+        upper = max(hi for _, hi in intervals)
+        if lower == -24 * count and upper == 5 * count:
+            continue
+        # Joint failures count in both A and B. Project lower <= 5A - 24B
+        # <= upper using 0 <= A,B <= count. These are outer bounds only.
+        result.append(dict(newest_missing=count, margin_min=lower, margin_max=upper,
+                           min_archive_failures=max(0, (lower + 4) // 5),
+                           max_archive_failures=min(count, (upper + 24 * count) // 5),
+                           min_boot_failures=max(0, (-upper + 23) // 24),
+                           max_boot_failures=min(count, (5 * count - lower) // 24)))
+    return result
+
+
+def _history_target(floors, minimum, *, traces=(), decisions=None):
     """Bound C - 3/4 min(B) across possible baseline orders.
 
     For each history use (C + 3 max(C - B)) / 4. The candidate
     floor counts every scored row once, including unchanged passes.
     An unbounded history prevents a universal exclusion.
     """
-    gaps = [((minimum + 3 * Fraction(b["delta_ms"])) / 4, b["exclusive"])
-            for b in floors if b is not None]
+    gaps, excluded = [], set()
+    for index, bound in enumerate(floors):
+        if bound is None:
+            continue
+        gap = (minimum + 3 * Fraction(bound["delta_ms"])) / 4
+        strict = bound["exclusive"]
+        gaps.append((gap, strict))
+        if gap > 0 or (gap == 0 and strict):
+            excluded.add(index)
     edge = min(gaps) if len(gaps) == len(floors) else None
-    return {"trace_count": len(floors),
-            "excluded_count": sum(gap > 0 or (gap == 0 and strict) for gap, strict in gaps),
-            "gap_lower_ms": str(edge[0]) if edge else None,
-            "exclusive": edge[1] if edge else None}
+    result = {"trace_count": len(floors), "excluded_count": len(excluded),
+              "gap_lower_ms": str(edge[0]) if edge else None,
+              "exclusive": edge[1] if edge else None}
+    if decisions and 0 < len(excluded) < len(floors):
+        surviving = [trace for i, (trace, _) in enumerate(traces) if i not in excluded]
+        required = _required_prefix(decisions, surviving)
+        if required:
+            result["required_prefix"] = required
+    return result
 
 
-def _shared_history_best(traces, candidate, outcomes, durations, startup, timeline, *, scored=()):
+def _shared_history_best(traces, candidate, outcomes, durations, startup, timeline, *,
+                         scored=(), decisions=None):
     """Compare with the fastest complete trace separately in each history."""
     if traces is None:
         return None
@@ -2386,7 +2438,7 @@ def _shared_history_best(traces, candidate, outcomes, durations, startup, timeli
     floors = [_best_delta_floor(c, startup, timeline) for c in histories]
     if scored:
         minimum, _ = recorded_delay_floor(scored, candidate, outcomes, durations, startup)
-        result["target"] = _history_target(floors, minimum)
+        result["target"] = _history_target(floors, minimum, traces=traces, decisions=decisions)
     if needed:
         result["missing"] = [{"id": f"audit-{slot}", "field": check + "ElapsedMs"}
                              for slot, check in sorted(needed)]
@@ -3186,7 +3238,9 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
 
         if recovery_by_baseline:
             report["baseline_context_recovery"] = recovery_by_baseline
-            joint_traces = _joint_baseline_traces(slots, outcomes, evicted, baseline_orders)
+            decisions = _joint_decisions(slots, outcomes, evicted, baseline_orders)
+            joint_traces = _joint_baseline_traces(slots, outcomes, evicted, baseline_orders,
+                                                  decisions=decisions)
             if joint_traces is not None:
                 # A comparator redundant for one prefix can win for another.
                 # Resolve these exclusions once, independently of the grid.
@@ -3197,7 +3251,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
             for group in ranked_groups:
                 group["shared_history_best"] = _shared_history_best(
                     joint_traces, set(group["archive_first_failed_slots"]), outcomes_by_slot,
-                    durations, startup_bounds, timeline, scored=compared)
+                    durations, startup_bounds, timeline, scored=compared, decisions=decisions)
         report["bounded_best_baselines"] = winners_on(compared)
         report["baseline_run_omissions"] = [
             {"first_slot": run[0], "last_slot": run[-1], "remaining_cases": count,
