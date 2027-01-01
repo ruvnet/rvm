@@ -1776,6 +1776,45 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(group["target_25pct_vs_best_baseline"],
                          dict(ruled_out=True, witnesses=["cold64", "raw64"]))
 
+    def test_baseline_target_requires_simultaneous_savings(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        # A long pass leaves no idle time between the two joint failures.
+        # cost8p1 reports archive then boot, cold64 and raw64 report boot
+        # twice, and legacy4 reports archive twice.
+        rows = [probe_row(i) for i in (1, 2, 3)]
+        rows[0]["evidence"]["archive"]["elapsedMs"] = 43_199_999
+        for row, first in zip(rows[1:], ("archive", "boot")):
+            row["evidence"].update(
+                passed=False, archive=dict(ok=False, error="Archive verification failed"),
+                boot=dict(ok=False, error="Guest boot verification failed"))
+            row["evidence"][first]["elapsedMs"] = 3
+
+        def target():
+            raw = json.dumps(dict(schema=1, generation=3, lastSlot=3, receipts=rows)).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            group = next(g for g in report["failure_order_groups"] if "cost8p1" in g["settings"])
+            return group["target_25pct_vs_best_baseline"]
+
+        # C = 43,200,006 ms. Each baseline needs 57,600,008 ms,
+        # so the missing durations must each reach 14,400,005 ms.
+        self.assertIsNone(target()["ruled_out"])
+        rows[2]["verifiedAt"] = "1970-01-02T02:00:00.015Z"
+        # Only a strict total below 28,800,010 ms fits the deadline.
+        result = target()
+        self.assertEqual(result["witnesses"], [])
+        self.assertTrue(result["ruled_out"])
+        self.assertEqual(result["joint_witness"], dict(
+            baselines=["cold64", "legacy4"], gap_ms="0", exclusive=True))
+
+        # One extra millisecond permits simultaneous equality.
+        rows[2]["verifiedAt"] = "1970-01-02T02:00:00.016Z"
+        self.assertIsNone(target()["ruled_out"])
+        rows[1]["evidence"]["boot"]["elapsedMs"] = 14_400_005
+        rows[2]["evidence"]["archive"]["elapsedMs"] = 14_400_005
+        self.assertEqual(target(), dict(ruled_out=None, witnesses=[]))
+
     def test_baseline_target_exclusion_needs_one_strict_witness(self):
         import json
         from reversal_lag import replay_timing_files
