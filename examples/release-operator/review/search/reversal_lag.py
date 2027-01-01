@@ -366,16 +366,21 @@ def replay_timing_file(checkpoint_bytes, timing_bytes):
     return replay_timing_files(checkpoint_bytes, (timing_bytes,))
 
 
-def same_receipt(left, right):
-    """Compare parsed JSON without conflating booleans and numbers."""
+def same_receipt(left, right, path=()):
+    """Keep identity fields type strict. Compare full durations without rounding."""
     if type(left) is not type(right):
-        return False
+        # parse_replay_json reads 1 as int and 1.0 as Decimal. Compare
+        # these like timing replies, without admitting bool or float.
+        return (path in (("evidence", "archive", "elapsedMs"), ("evidence", "boot", "elapsedMs"))
+                and type(left) in (int, Decimal) and type(right) in (int, Decimal)
+                and left == right)
     if isinstance(left, dict):
-        return left.keys() == right.keys() and all(same_receipt(left[k], right[k]) for k in left)
+        return left.keys() == right.keys() and all(
+            same_receipt(left[k], right[k], path + (k,)) for k in left)
     if isinstance(left, list):
-        return len(left) == len(right) and all(map(same_receipt, left, right))
+        return len(left) == len(right) and all(
+            same_receipt(a, b, path + (i,)) for i, (a, b) in enumerate(zip(left, right)))
     return left == right
-
 
 def timing_windows(checkpoint, earlier):
     """Map each earlier digest to its retained rows and shift into the target.
