@@ -965,8 +965,42 @@ class ReversalTests(unittest.TestCase):
         needed.append(dict(id="audit-38", field="bootElapsedMs"))
         self.assertEqual(replay()["delta_only"], dict(bounds_us=None, missing=needed))
 
+    def test_fastest_baseline_requires_one_shared_prefix(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [probe_row(i) for i in range(7, 71)]
+        for i in (32, 54, 56, 58, 59):
+            evidence = rows[i]["evidence"]
+            evidence["passed"] = False
+            if i == 32:
+                evidence["archive"] = dict(ok=False, error="Archive verification failed")
+                evidence["boot"]["elapsedMs"] = 3
+            else:
+                evidence["boot"] = dict(ok=False, error="Guest boot verification failed")
+                evidence["archive"]["elapsedMs"] = 7
+
+        def replay():
+            raw = json.dumps(dict(schema=1, generation=70, lastSlot=70, receipts=rows)).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            group, = report["failure_order_groups"]
+            return group
+
+        group = replay()
+        # The most favorable cold64 and raw64 decisions cannot coexist.
+        # Separate comparisons permit a 24 ms saving. With one common
+        # prefix the largest possible saving is 19 ms.
+        separate = group["shared_history_delta"]
+        self.assertEqual(separate["cold64"]["v1_ms"], [-24, 0])
+        self.assertEqual(separate["raw64"]["v1_ms"], [-43, 5])
+        self.assertEqual(group["shared_history_best"], dict(
+            trace_count=6, v1_ms=[-19, 5], delta_only_us=[-4000, 3000]))
+        del rows[32]["evidence"]["boot"]["elapsedMs"]
+        self.assertEqual(replay()["shared_history_best"], dict(
+            trace_count=6, v1_ms=[-19, 5], delta_only_us=None))
+
     def test_delta_bounds_match_all_prefixes_as_hidden_history_expires(self):
-        from reversal_lag import baseline_failure_orders, shared_history_delta
+        from reversal_lag import _joint_baseline_traces, baseline_failure_orders, shared_history_delta
 
         slots = list(range(9, 137, 2))
         outcomes = [(True, True)] * 64
@@ -977,22 +1011,30 @@ class ReversalTests(unittest.TestCase):
         durations = {(slots[i], c): value for i in failures
                      for c, value in (("archive", 2), ("boot", 7))}
         candidate = {slots[i] for i in failures if i % 2}
-        for name in ("cold64", "raw64"):
+        names = ("cold64", "raw64")
+        traces = {}
+        rules = {}
+        for name in names:
             orders = baseline_failure_orders(slots, outcomes, 32, 4, name)
+            rules[name] = orders
             report = shared_history_delta(slots, outcomes, 4, name, orders, candidate, durations)
             values = []
             for prefix in product(list(product((True, False), repeat=2)), repeat=4):
                 initial = [(False, True)] * 23 if name == "raw64" else []
                 history = initial + list(prefix)
+                decisions = []
                 delta = [0, 0]
                 for i in failures:
                     recent = (history + outcomes[:i])[-64:]
                     first = 5 * (1 + sum(not a for a, _ in recent)) >= 24 * (1 + sum(not b for _, b in recent))
+                    if first:
+                        decisions.append(slots[i])
                     sign = int(slots[i] in candidate) - int(first)
                     a, b = outcomes[i]
                     delta[0] += sign * (24 * (not b) - 5 * (not a))
                     delta[1] += sign * (2000 * (not b) - 7000 * (not a))
                 values.append(delta)
+                traces.setdefault(prefix, []).append(tuple(decisions))
             for key, totals in zip(("v1_ms", "fixed_duration_us"), zip(*values)):
                 self.assertEqual(report[key], [min(totals), max(totals)])
 
@@ -1006,6 +1048,14 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(partial["delta_only"], dict(
                 bounds_us=report["fixed_duration_us"], missing=[]))
             self.assertEqual(partial["v1_ms"], report["v1_ms"])
+
+        # Both rules must see the same suffix, even as it expires.
+        expected = {tuple(trace) for trace in traces.values()}
+        args = (slots, outcomes, 4, rules)
+        actual = _joint_baseline_traces(*args, limit=len(expected))
+        self.assertEqual({tuple(tuple(sorted(t[n])) for n in names) for t in actual}, expected)
+        self.assertEqual(len(actual), len(expected))
+        self.assertIsNone(_joint_baseline_traces(*args, limit=len(expected) - 1))
 
     def test_unknown_comparator_prevents_naming_a_best_baseline(self):
         from reversal_lag import replay_grid_orders
