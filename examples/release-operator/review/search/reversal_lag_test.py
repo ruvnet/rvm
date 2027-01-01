@@ -6606,6 +6606,41 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(case["if_check_passed"]["cost16p1"], 4)
         self.assertIsNone(case["as_recorded"]["cost2p1"])
 
+    def test_reversal_recovery_counts_all_failures_and_skips_slot_gaps(self):
+        from reversal_lag import replay_timing_files
+        import json
+
+        rows = [dict(id=f"audit-{3*i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(archive=dict(ok=True), boot=dict(ok=i not in (21, 23, 25, 26))))
+                for i in range(1, 33)]
+        raw = json.dumps(dict(schema=1, generation=32, lastSlot=96, receipts=rows)).encode()
+        report = replay_timing_files(raw, [], bounds_only=True)
+        latest, = report["recovery_reversal_sensitivity"]
+        self.assertNotIn("cost16p1", latest["changed_settings"])
+        case, = report["reversal_recovery_horizon"]
+        self.assertEqual(case["source_slots"], [63, 69, 75, 78])
+        self.assertEqual(case["persistent_failure"], "archive")
+        self.assertEqual(case["effects"]["cost16p1"],
+                         dict(lag_now=9, control_lag_now=4, first_affected_after_passes=0,
+                              unaffected_after_passes=6))
+        self.assertEqual(case["effects"]["cost32p1"]["unaffected_after_passes"], 22)
+        self.assertNotIn("cost2p1", case["effects"])
+
+    def test_reversal_recovery_does_not_stop_at_a_temporary_tie(self):
+        from reversal_lag import reversal_recovery_horizon
+
+        # Nine archive failures still clear the threshold with one boot
+        # failure. One pass evicts an archive failure before the joint one.
+        history = [(False, True)] * 4 + [(False, False)] + [(False, True)] * 4 + [(True, True)] * 7
+        cases = reversal_recovery_horizon(list(range(16)), history)
+        archive, boot = cases
+        self.assertEqual(archive["failed_check"], "archive")
+        self.assertEqual(boot["source_slots"], [4])
+        self.assertEqual(boot["effects"]["cost16p1"],
+                         dict(lag_now=0, control_lag_now=0, first_affected_after_passes=1,
+                              unaffected_after_passes=5))
+        self.assertEqual(reversal_recovery_horizon(list(range(48)), history + [(True, True)] * 32), [])
+
     def test_recovery_preserves_passes_and_expires_by_observation(self):
         from reversal_lag import replay_grid_orders
 
