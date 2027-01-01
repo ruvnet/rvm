@@ -489,6 +489,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     the entire retained grid window, including passes, and counts evidence
     still missing there. Context alone cannot provide measurements or orders.
     A longer baseline window can require additional context.
+    In bounds mode reversal_recovery_horizon compares all recent failures
+    of each check with a control where that check always passed. Only
+    settings whose opposite reversal lag changes are listed. The first
+    affected and permanently unaffected offsets count extra paired passes.
+    No forecast supplies timing observations or changes the scored history.
     bounds_only uses partial evidence for fixed duration bounds, never
     for paired totals, even when all measurements become available.
     Its delay_direction compares each setting with recorded order before
@@ -1917,6 +1922,45 @@ def recovery_reversal_sensitivity(slots, outcomes):
                                             if lag != case["if_check_passed"][name]]
             return cases
     return []
+
+
+def reversal_recovery_horizon(slots, outcomes):
+    """Project the combined effect of retained failures on opposite reversal lag.
+
+    For each check separately, replace all its failures with passes in
+    the control. Preserve the other outcome, even on joint failures.
+    At each offset append that many paired passes to both histories,
+    then project the same persistent opposite failure. Count additional
+    observations only. This is a sensitivity calculation, never a score.
+    """
+    width = max(WIDTHS)
+    history = outcomes[-width:]
+    cases = []
+    for i, check in enumerate(("archive", "boot")):
+        sources = [slot for slot, pair in zip(slots[-width:], history) if not pair[i]]
+        if not sources:
+            continue
+        control = [(True, b) if i == 0 else (a, True) for a, b in history]
+        future = (i == 0, i == 1)
+        effects = {}
+        # A tie can break when a different outcome expires first. Only
+        # after width passes are both windows guaranteed identical.
+        for passes in range(width):
+            suffix = [(True, True)] * passes
+            actual = _persistent_lags(history + suffix, future)
+            alternate = _persistent_lags(control + suffix, future)
+            if not passes:
+                initial, initial_control = actual, alternate
+            for name, lag in actual.items():
+                if lag == alternate[name]:
+                    continue
+                if name not in effects:
+                    effects[name] = dict(lag_now=initial[name], control_lag_now=initial_control[name],
+                                         first_affected_after_passes=passes)
+                effects[name]["unaffected_after_passes"] = passes + 1
+        cases.append(dict(failed_check=check, source_slots=sources,
+                          persistent_failure="boot" if i == 0 else "archive", effects=effects))
+    return cases
 
 
 def _reversal_sensitivity_at(slots, outcomes, index):
@@ -3404,6 +3448,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
     }
     if include_direction:
         report["cold64_split_bounds"] = cold64_split_bounds(outcomes)
+        report["reversal_recovery_horizon"] = reversal_recovery_horizon(slots, outcomes)
         # Only list settings changed on scored rows. This is a sensitivity
         # check at fixed durations, separate from the frozen score.
         report["fixture_sensitivity"] = {}
