@@ -3327,6 +3327,31 @@ class ReversalTests(unittest.TestCase):
         row, = replay(request_baseline_deltas=True)["timing_request"]["rows"]
         self.assertEqual((row["id"], row["receiptIndex"], row["fields"]), ("audit-74", 32, ["bootElapsedMs"]))
 
+    def test_baseline_context_depth_matches_linear_search(self):
+        from reversal_lag import BASELINE_WIDTHS, baseline_failure_orders, _baseline_context_depth
+
+        # Reveal the same preceding rows one by one. A restored boot
+        # failure may fix several later orders at the same boundary.
+        for n in (1, 7, 32, 63):
+            for boot in (None, 0, n - 1):
+                slots = [3 * i for i in range(1, n + 65)]
+                outcomes = [(True, i != boot) for i in range(n)] + [(True, True)] * 64
+                for i in (32, 33, 37, 54):
+                    outcomes[n + i] = (False, True)
+                for name in BASELINE_WIDTHS:
+                    def reveal(k):
+                        cut = n - k
+                        return baseline_failure_orders(slots[cut:], outcomes[cut:],
+                                                       32 + k, cut, name)
+
+                    expected = next(k for k in range(n + 1) if reveal(k) == reveal(n))
+                    depth = _baseline_context_depth(slots, outcomes, n + 32, n, 0, name)
+                    self.assertEqual(depth["receipts"], expected)
+                    if expected:
+                        self.assertEqual(depth["critical_failed_slots"],
+                                         reveal(expected - 1)["unresolved_failed_slots"])
+                        self.assertEqual(depth["oldest_slot"], slots[n - expected])
+
     def test_grid_recovery_can_leave_baseline_history_unresolved(self):
         import json
         from reversal_lag import replay_timing_files
@@ -3352,6 +3377,19 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(fixed["compared_slots"], list(range(120, 214, 3)))
             self.assertEqual(fixed["failed_slots"], [120])
             self.assertEqual(fixed["cold64"]["unresolved_failed_slots"], unresolved)
+            depth = fixed["baseline_context_depth"]
+            self.assertEqual(depth["legacy4"], dict(receipts=0, critical_failed_slots=[]))
+            if unresolved:
+                self.assertIsNone(depth["cold64"])
+                self.assertIsNone(depth["raw64"])
+            else:
+                # Three missing archive failures can still reverse cold64.
+                # The fixture makes raw64 choose archive at equality with
+                # four missing boot failures. Slots are not generations.
+                self.assertEqual(depth["cold64"], dict(
+                    receipts=5, oldest_generation=3, oldest_slot=9, critical_failed_slots=[120]))
+                self.assertEqual(depth["raw64"], dict(
+                    receipts=3, oldest_generation=5, oldest_slot=15, critical_failed_slots=[120]))
 
         # Generation 70 recovers the grid's 32 predecessors of generation
         # 39. The older six outcomes can still change the cold64 decision.
