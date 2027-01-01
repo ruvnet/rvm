@@ -998,6 +998,49 @@ class ReversalTests(unittest.TestCase):
                          dict(value="5", exclusive=False))
         self.assertIsNone(partial({}, [(1, 0, 5)])["upper"])
 
+    def test_required_prefix_matches_exhaustive_overlapping_windows(self):
+        from itertools import combinations, product
+        from reversal_lag import _required_prefix
+
+        # A first observed archive failure lowers the threshold from 19
+        # to 14 as the oldest hidden audit leaves the 64 row window.
+        decisions = {6: [(19, "cold64", 58)], 5: [(14, "cold64", 59)]}
+        groups = {}
+        for history in product(((0, 0), (1, 0), (0, 1), (1, 1)), repeat=6):
+            rows = {}
+            for n in decisions:
+                a, b = map(sum, zip(*history[:n]))
+                rows[n] = (5 * a - 24 * b, a, b)
+            trace = frozenset(slot for n, tests in decisions.items()
+                              for threshold, _, slot in tests if rows[n][0] >= threshold)
+            groups.setdefault(trace, []).append(rows)
+
+        # Check every reachable decision pattern and unions of patterns.
+        for size in range(1, len(groups) + 1):
+            for subset in combinations(groups, size):
+                expected = []
+                for n in sorted(decisions):
+                    points = [row[n] for key in subset for row in groups[key]]
+                    margins, archive, boot = zip(*points)
+                    if min(margins) == -24 * n and max(margins) == 5 * n:
+                        continue
+                    expected.append(dict(
+                        newest_missing=n, margin_min=min(margins), margin_max=max(margins),
+                        min_archive_failures=min(archive), max_archive_failures=max(archive),
+                        min_boot_failures=min(boot), max_boot_failures=max(boot)))
+                traces = [{"cold64": key} for key in subset]
+                self.assertEqual(_required_prefix(decisions, traces), expected, subset)
+
+    def test_required_prefix_propagates_longer_window_back_to_shorter(self):
+        from reversal_lag import _required_prefix
+
+        # At least 3 archive failures and no boot failures in 4 rows,
+        # but fewer than 3 archive failures in the newest 3.
+        decisions = {3: [(14, "cold64", 10)], 4: [(14, "raw64", 9)]}
+        result = _required_prefix(decisions, [{"cold64": set(), "raw64": {9}}])
+        self.assertEqual([(r["margin_min"], r["margin_max"]) for r in result],
+                         [(10, 10), (15, 15)])
+
     def test_required_prefix_keeps_unbounded_and_boot_first_traces(self):
         from fractions import Fraction
         from reversal_lag import _history_target
@@ -1122,7 +1165,7 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual((history["trace_count"], history["excluded_count"]), (4, 2))
         # With seven hidden rows, 5A - 24B >= 14 requires A >= 3 and B = 0.
         self.assertEqual(history["required_prefix"], [dict(
-            newest_missing=7, margin_min=14, margin_max=35,
+            newest_missing=7, margin_min=15, margin_max=35,
             min_archive_failures=3, max_archive_failures=7,
             min_boot_failures=0, max_boot_failures=0)])
         # 28 successful pairs cost 56 ms. Both remaining histories
