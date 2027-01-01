@@ -2525,6 +2525,42 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-1"):
             replay_timing_files(raw, files)
 
+    def test_best_baseline_cannot_use_incompatible_savings(self):
+        from reversal_lag import _best_baseline_delta
+
+        # The two differences are 4 - x and 4 - y. Each can be
+        # negative alone. With x + y < 8, at least one is positive.
+        orders = {"cold64": {"archive_first_failed_slots": [1, 2]},
+                  "raw64": {"archive_first_failed_slots": [1, 3]}}
+        outcomes = {1: (False, True), 2: (True, False), 3: (True, False)}
+        args = (["cost16p1"], set(), orders, set(), outcomes, {(1, "boot"): 4}, {})
+        timeline = [(1, 0, None), (2, 0, None), (3, 0, 8)]
+        result = _best_baseline_delta(*args, timeline)
+        self.assertIsNone(result["fixed_delta_ms"])
+        self.assertEqual(result["lower_bound"], dict(
+            delta_ms="0", exclusive=True, baselines=["cold64", "raw64"]))
+        self.assertIsNone(_best_baseline_delta(*args, [])["lower_bound"])
+        timeline[-1] = (3, 0, 9)
+        self.assertEqual(_best_baseline_delta(*args, timeline)["lower_bound"]["delta_ms"], "-1/2")
+
+        # Every pair can save 4 ms each under an 11 ms deadline,
+        # but the three comparisons together would require 12 ms.
+        outcomes[4] = (True, False)
+        orders["legacy4"] = {"archive_first_failed_slots": [1, 4]}
+        timeline[-1:] = [(3, 0, None), (4, 0, 11)]
+        self.assertEqual(_best_baseline_delta(*args, timeline)["lower_bound"], dict(
+            delta_ms="1/3", exclusive=True, baselines=list(orders)))
+        del orders["legacy4"]
+
+        # A third saving shared by both comparisons counts twice in
+        # their sum. Spending 7 ms on it alone makes both differences -3.
+        for row in orders.values():
+            row["archive_first_failed_slots"].append(4)
+        timeline[-1] = (4, 0, 8)
+        bound = _best_baseline_delta(*args, timeline)["lower_bound"]
+        self.assertEqual(bound["delta_ms"], "-4")
+        self.assertTrue(bound["exclusive"])
+
     def test_best_baseline_maximum_charges_both_checks_to_one_deadline(self):
         from fractions import Fraction
         from reversal_lag import _best_baseline_delta
@@ -2692,6 +2728,8 @@ class ReversalTests(unittest.TestCase):
             delta = paired["versus_best_baselines"]
             resolved, = replay(request_best_baseline_deltas=True)["best_baseline_deltas"]
             self.assertEqual(resolved["fixed_delta_ms"], str(int(delta["elapsed_delta_ms"])))
+            self.assertEqual(resolved["lower_bound"]["delta_ms"], resolved["fixed_delta_ms"])
+            self.assertFalse(resolved["lower_bound"]["exclusive"])
             self.assertEqual(resolved["v1_delta_ms"], delta["v1_delta_ms"])
             expected = 1000 * delta["elapsed_delta_ms"]
             self.assertEqual(bound["best_baseline_delta_bounds"], dict(
