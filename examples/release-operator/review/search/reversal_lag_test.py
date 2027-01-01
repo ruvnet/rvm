@@ -2525,6 +2525,58 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archive elapsedMs at audit-1"):
             replay_timing_files(raw, files)
 
+    def test_best_baseline_required_duration_respects_shared_deadline(self):
+        from reversal_lag import _best_baseline_delta
+
+        # Boot first adds 10 ms at slot 1. Even together, the two
+        # archive checks at slots 2 and 3 must take less than 6 ms.
+        # To match the baseline, slot 4 must save strictly over 4 ms.
+        outcomes = {1: (False, True), 2: (True, False), 3: (True, False), 4: (True, False)}
+        orders = {"raw64": {"archive_first_failed_slots": [1, 2, 3, 4]}}
+        args = (["cost16p1"], set(), orders, set(), outcomes, {(1, "boot"): 10}, {})
+        timeline = [(1, 0, None), (2, 0, None), (3, 0, 6), (4, 20, 20)]
+        result = _best_baseline_delta(*args, timeline)
+        self.assertEqual(result["required_to_match_or_beat"], [
+            dict(baseline="raw64", id="audit-4", field="archiveElapsedMs",
+                 minimum_ms="4", exclusive=True)])
+        self.assertIsNone(result["fixed_delta_ms"])
+        self.assertEqual(_best_baseline_delta(*args, [])["required_to_match_or_beat"], [])
+
+    def test_best_baseline_loss_from_one_missing_archive_measurement(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=i != 39),
+                                   boot=dict(ok=i not in (61, 63)))) for i in range(1, 69)]
+        rows[38]["evidence"]["boot"]["bootMs"] = 2316
+
+        def snapshot(n):
+            return json.dumps(dict(schema=1, generation=n, lastSlot=n, receipts=rows[n-64:n])).encode()
+
+        def replay(files=(), **options):
+            return replay_timing_files(snapshot(68), files, earlier_checkpoints=[snapshot(64)],
+                                       baseline_context_only=True, **options)
+
+        report = replay(request_best_baseline_deltas=True)
+        formula, = report["best_baseline_deltas"]
+        self.assertIsNone(formula["fixed_delta_ms"])
+        self.assertEqual(formula["required_to_match_or_beat"], [
+            dict(baseline="raw64", id="audit-61", field="archiveElapsedMs",
+                 minimum_ms="4631/2", exclusive=False)])
+        request = report["timing_request"]
+        boot, archive = request["rows"]
+        for value, loses in ((2315.4999, True), (2315.5, False), (2315.5001, False)):
+            data = [json.dumps(dict(request, rows=[dict(archive, archiveElapsedMs=value)])).encode()]
+            group, = replay(data, bounds_only=True)["failure_order_groups"]
+            direction = group["versus_raw64"]["delay_direction"]["fixed_duration"]
+            self.assertEqual(direction == "slower", loses)
+            with self.assertRaisesRegex(ValueError, "elapsedMs"):
+                replay(data, failure_pairs=True)
+        data = [json.dumps(dict(request, rows=[dict(boot, bootElapsedMs=2500.25)])).encode()]
+        updated, = replay(data, request_best_baseline_deltas=True)["best_baseline_deltas"]
+        self.assertEqual(updated["required_to_match_or_beat"][0]["minimum_ms"], "10001/4")
+
     def test_best_baseline_request_preserves_minimum_but_not_tie_membership(self):
         import json
         from reversal_lag import replay_timing_files
