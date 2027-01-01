@@ -456,6 +456,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     For each, add constant_ms to the sum of coefficient times field
     duration in ms. fixed_delta_ms is an exact rational string once
     resolved, otherwise null. Positive means slower than the minimum.
+    required_to_match_or_beat lists necessary lower bounds on individual
+    missing durations. A value below minimum_ms (or equal if exclusive)
+    proves a loss against the named baseline. Meeting every condition
+    does not prove a win. Empty lists convey no such lower bounds.
     Filling a request need not determine totals or percentage savings.
     comparison_scope narrows a failure request to the smallest set of
     missing durations that would cover another order disagreement.
@@ -2382,7 +2386,33 @@ def last_grid_context_generation(generation):
     return first_needed + RETAINED_AUDITS - 1
 
 
-def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, durations):
+def _required_durations(name, constant, unknown, startup, timeline):
+    """Necessary conditions for delay no greater than this baseline's.
+
+    Hold added work at its floor. For each avoided duration, give every
+    other saving as much shared clock time as possible. Falling short
+    proves a loss. Meeting a bound alone cannot establish a tie or win.
+    """
+    avoided = {}
+    for slot, check, sign in unknown:
+        lower = Fraction(startup.get(slot) or 0) if check == "boot" else Fraction(0)
+        if sign > 0:
+            constant += lower
+        else:
+            avoided[slot] = (check, lower)
+
+    for slot, (check, lower) in avoided.items():
+        others = {s: floor for s, (_, floor) in avoided.items() if s != slot}
+        extra, exclusive = _extra_duration_endpoint(others, timeline)
+        if extra is None:
+            continue
+        minimum = constant - sum(others.values()) - extra
+        if minimum > lower or (minimum == lower and exclusive):
+            yield {"baseline": name, "id": f"audit-{slot}", "field": check + "ElapsedMs",
+                   "minimum_ms": str(minimum), "exclusive": exclusive}
+
+
+def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, durations, startup, timeline):
     """Express C - min(B) as max(C - B) for fixed diagnostic durations.
 
     Each term names a field in the timing request. Exact millisecond
@@ -2392,6 +2422,7 @@ def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, duratio
     expressions = {}
     modeled = []
     constants = []
+    required = []
     for name, row in orders.items():
         changed = candidate.symmetric_difference(row["archive_first_failed_slots"])
         terms = list(_delay_terms(sorted(changed), candidate, outcomes))
@@ -2399,18 +2430,20 @@ def _best_baseline_delta(settings, candidate, orders, omitted, outcomes, duratio
         if name in omitted:
             continue
         constant = Fraction(0)
-        missing = []
+        unknown = []
         for slot, check, sign in terms:
             value = durations.get((slot, check))
             if value is None:
-                missing.append({"id": f"audit-{slot}", "field": check + "ElapsedMs",
-                                "coefficient": sign})
+                unknown.append((slot, check, sign))
             else:
                 constant += sign * Fraction(value)
+        missing = [{"id": f"audit-{slot}", "field": check + "ElapsedMs", "coefficient": sign}
+                   for slot, check, sign in unknown]
+        required.extend(_required_durations(name, constant, unknown, startup, timeline))
         expressions[name] = {"constant_ms": str(constant), "terms": missing}
         constants.append(constant)
     unresolved = any(expr["terms"] for expr in expressions.values())
-    return {"settings": settings, "maximum_of": expressions,
+    return {"settings": settings, "maximum_of": expressions, "required_to_match_or_beat": required,
             "fixed_delta_ms": None if unresolved else str(max(constants)),
             "v1_delta_ms": max(modeled)}
 
@@ -2595,7 +2628,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
             report["dominated_by"] = dominated_by
             report["best_baseline_deltas"] = [
                 _best_baseline_delta(names, set(trace), baseline_orders, omitted,
-                                     outcomes_by_slot, durations)
+                                     outcomes_by_slot, durations, startup, timeline)
                 for trace, names in failure_groups.items()]
             if excluded:
                 report["excluded_by_timing"] = excluded
