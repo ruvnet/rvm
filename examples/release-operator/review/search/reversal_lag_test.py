@@ -998,6 +998,61 @@ class ReversalTests(unittest.TestCase):
                          dict(value="5", exclusive=False))
         self.assertIsNone(partial({}, [(1, 0, 5)])["upper"])
 
+    def test_required_prefix_keeps_unbounded_and_boot_first_traces(self):
+        from fractions import Fraction
+        from reversal_lag import _history_target
+
+        # Only the last trace is excluded. In one surviving trace
+        # the floor is unknown. The other exactly ties the target.
+        traces = [({"cold64": set()}, {}), ({"cold64": {40}}, {}),
+                  ({"cold64": {40, 41}}, {})]
+        decisions = {4: [(-23, "cold64", 40), (-18, "cold64", 41)]}
+        floors = [None, dict(delta_ms="-1", exclusive=False),
+                  dict(delta_ms="-1", exclusive=True)]
+        target = _history_target(floors, Fraction(3), traces=traces, decisions=decisions)
+        # Boot first at 41 means margin <= -19. A single joint
+        # failure satisfies that bound at equality.
+        self.assertEqual(target["required_prefix"], [dict(
+            newest_missing=4, margin_min=-96, margin_max=-19,
+            min_archive_failures=0, max_archive_failures=4,
+            min_boot_failures=1, max_boot_failures=4)])
+
+    def test_target_requires_evidence_in_evicted_suffix(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        # One archive failure leaves the scored window but remains
+        # in context. The next four failures affect only boot.
+        rows = [probe_row(i) for i in range(8, 72)]
+        for i in (31, 53, 55, 57, 58):
+            e = rows[i]["evidence"]
+            e["passed"] = False
+            if i == 31:
+                e["archive"] = dict(ok=False, error="Archive verification failed")
+            else:
+                e["boot"] = dict(ok=False, error="Guest boot verification failed")
+                del e["archive"]["elapsedMs"]
+
+        def replay():
+            raw = json.dumps(dict(schema=1, generation=71, lastSlot=71, receipts=rows)).encode()
+            report = replay_timing_files(raw, [], bounds_only=True)
+            group, = report["failure_order_groups"]
+            return group["target_25pct_vs_best_baseline"]
+
+        target = replay()
+        self.assertIsNone(target["ruled_out"])
+        history = target["shared_history"]
+        self.assertEqual((history["trace_count"], history["excluded_count"]), (4, 2))
+        # With seven hidden rows, 5A - 24B >= 14 requires A >= 3 and B = 0.
+        self.assertEqual(history["required_prefix"], [dict(
+            newest_missing=7, margin_min=14, margin_max=35,
+            min_archive_failures=3, max_archive_failures=7,
+            min_boot_failures=0, max_boot_failures=0)])
+        rows[53]["evidence"]["archive"]["elapsedMs"] = 1
+        ruled = replay()
+        self.assertTrue(ruled["ruled_out"])
+        self.assertNotIn("required_prefix", ruled["shared_history"])
+
     def test_fastest_baseline_requires_one_shared_prefix(self):
         import json
         from reversal_lag import replay_timing_files
