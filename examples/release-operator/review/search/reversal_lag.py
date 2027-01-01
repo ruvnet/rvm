@@ -535,7 +535,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     With partial exclusions, required_prefix gives necessary bounds
     on failures among the newest missing receipts before the visible
     history. Margin is five times archive failures minus 24 times boot
-    failures. Suffixes overlap. Meeting the bounds cannot prove a gain.
+    failures. Suffixes overlap. required_durations lists minimum
+    elapsed times needed in every remaining history, in rational
+    milliseconds. An exclusive minimum requires strictly more time.
+    Meeting the bounds cannot prove a gain.
     An exclusive zero rules out equality. Missing evidence never proves
     the target was met.
     bounded_best_baselines lists all proven winners per metric or None
@@ -2386,7 +2389,41 @@ def _required_prefix(decisions, surviving):
     return result
 
 
-def _history_target(floors, minimum, *, traces=(), decisions=None):
+def _target_duration_minima(histories, minimum, startup, timeline):
+    """Necessary avoided durations for a 25% gain in any surviving history."""
+    # C <= 3B/4 requires (C - B) + C/3 <= 0 for each baseline.
+    # Replacing C/3 with its floor gives a necessary condition even
+    # when the candidate's absolute cost is still unknown.
+    offset = Fraction(minimum) / 3
+    common = None
+    for comparisons in histories:
+        required = {}
+        for name, (constant, unknown) in comparisons.items():
+            if not any(sign < 0 for _, _, sign in unknown):
+                continue
+            for bound in _required_durations(name, constant + offset, unknown, startup, timeline):
+                if "minimum_ms" not in bound:
+                    continue
+                key = (bound["id"], bound["field"])
+                edge = (Fraction(bound["minimum_ms"]), bound["exclusive"])
+                # All baselines must be beaten. At equal endpoints
+                # the stricter comparison controls this history.
+                if key not in required or edge > required[key]:
+                    required[key] = edge
+        if common is None:
+            common = required
+        else:
+            # Any history may be the real one. Retain only common
+            # fields and let equality stand if one history allows it.
+            common = {k: min(v, required[k]) for k, v in common.items() if k in required}
+        if not common:
+            return []
+    return [dict(id=audit, field=field, minimum_ms=str(value), exclusive=strict)
+            for (audit, field), (value, strict) in sorted((common or {}).items())]
+
+
+def _history_target(floors, minimum, *, traces=(), decisions=None,
+                    histories=(), startup=None, timeline=()):
     """Bound C - 3/4 min(B) across possible baseline orders.
 
     For each history use (C + 3 max(C - B)) / 4. The candidate
@@ -2411,6 +2448,11 @@ def _history_target(floors, minimum, *, traces=(), decisions=None):
         required = _required_prefix(decisions, surviving)
         if required:
             result["required_prefix"] = required
+    if histories and len(excluded) < len(floors):
+        remaining = (c for i, c in enumerate(histories) if i not in excluded)
+        minima = _target_duration_minima(remaining, minimum, startup, timeline)
+        if minima:
+            result["required_durations"] = minima
     return result
 
 
@@ -2438,7 +2480,9 @@ def _shared_history_best(traces, candidate, outcomes, durations, startup, timeli
     floors = [_best_delta_floor(c, startup, timeline) for c in histories]
     if scored:
         minimum, _ = recorded_delay_floor(scored, candidate, outcomes, durations, startup)
-        result["target"] = _history_target(floors, minimum, traces=traces, decisions=decisions)
+        result["target"] = _history_target(
+            floors, minimum, traces=traces, decisions=decisions,
+            histories=histories if needed else (), startup=startup, timeline=timeline)
     if needed:
         result["missing"] = [{"id": f"audit-{slot}", "field": check + "ElapsedMs"}
                              for slot, check in sorted(needed)]
