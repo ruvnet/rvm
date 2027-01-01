@@ -1017,9 +1017,62 @@ class ReversalTests(unittest.TestCase):
             min_archive_failures=0, max_archive_failures=4,
             min_boot_failures=1, max_boot_failures=4)])
 
+    def test_target_limits_added_time_even_when_saving_is_known(self):
+        from fractions import Fraction
+        from reversal_lag import _shared_history_best
+
+        # The first row costs 9 ms in either order. Both checks fail
+        # on the second row. Candidate pays x, comparator pays 7.
+        # 9 + x <= 3/4 * 16 permits exactly 3 ms of added work.
+        def target(x=None):
+            known = {(1, "archive"): 5, (1, "boot"): 4, (2, "boot"): 7}
+            if x is not None:
+                known[2, "archive"] = x
+            best = _shared_history_best(
+                [({"cold64": set()}, {})], {2}, {1: (True, True), 2: (False, False)},
+                known, {}, (), scored=[1, 2])
+            return best["target"]
+
+        self.assertEqual(target()["required_durations"], [dict(
+            id="audit-2", field="archiveElapsedMs", maximum_ms="3", exclusive=False)])
+        self.assertEqual(target(3)["excluded_count"], 0)
+        self.assertEqual(target(Fraction(30001, 10000))["excluded_count"], 1)
+
+    def test_target_ceiling_only_weights_work_above_startup_floor(self):
+        from reversal_lag import _shared_history_best
+
+        # Boot startup accounts for 2 of the 11 ms candidate floor.
+        # The 16 ms baseline permits one more ms, giving 3 ms total.
+        best = _shared_history_best(
+            [({"cold64": {2}}, {})], set(), {1: (True, True), 2: (False, False)},
+            {(1, "archive"): 5, (1, "boot"): 4, (2, "archive"): 7},
+            {2: 2}, (), scored=[1, 2])
+        self.assertEqual(best["target"]["required_durations"], [dict(
+            id="audit-2", field="bootElapsedMs", maximum_ms="3", exclusive=False)])
+
+    def test_target_ceiling_shares_deadline_and_respects_alternatives(self):
+        from reversal_lag import _history_target
+
+        # x + y < 10 and 3 + 4x/3 <= y require x < 3.
+        x, y = (2, "archive", 1), (2, "boot", -1)
+        joint = {"cold64": (0, [x, y])}
+        known = {"cold64": (-7, [x]), "raw64": (-8, [x])}
+
+        def ceilings(*histories):
+            result = _history_target([None] * len(histories), 9, histories=histories,
+                                     startup={}, timeline=[(2, 0, 10)])
+            return [b for b in result.get("required_durations", []) if "maximum_ms" in b]
+
+        edge = dict(id="audit-2", field="archiveElapsedMs", maximum_ms="3")
+        self.assertEqual(ceilings(joint), [dict(edge, exclusive=True)])
+        self.assertEqual(ceilings(known, joint), [dict(edge, exclusive=False)])
+        self.assertEqual(ceilings(joint, {"cold64": (-7, [])}), [])
+        self.assertEqual(ceilings(known, {"cold64": (-8, [x])}),
+                         [dict(edge, maximum_ms="15/4", exclusive=False)])
+
     def test_target_minima_intersect_fields_across_histories(self):
         from fractions import Fraction
-        from reversal_lag import _target_duration_minima
+        from reversal_lag import _target_duration_bounds
 
         x, y = (1, "archive", -1), (2, "boot", -1)
         # At C >= 9, each comparator needs at least 3 ms of net
@@ -1030,7 +1083,7 @@ class ReversalTests(unittest.TestCase):
         clock = [(1, 0, None), (2, 20, 2)]
 
         def minima(*histories):
-            return _target_duration_minima(histories, Fraction(9), {}, clock)
+            return _target_duration_bounds(histories, Fraction(9), {}, clock)
 
         self.assertEqual(minima(first), [dict(
             id="audit-1", field="archiveElapsedMs", minimum_ms="5", exclusive=True)])
