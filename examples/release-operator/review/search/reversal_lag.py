@@ -492,6 +492,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     needed for the difference alone. When all such terms are measured,
     delta_only.bounds_us reports the same outward rounded range over
     possible histories. Absolute costs still require complete pairs.
+    shared_history_best bounds candidate minus fastest baseline across
+    common missing histories. trace_count counts distinct combinations
+    of failure orders, without probability weights. delta_only_us needs
+    every noncancelling term in every comparison. Above 64 combinations
+    the joint report is null and individual bounds remain available.
     These bounds never replace a missing order or establish eligibility.
     single_timing_tie gives the exact tie in ms as a rational string
     when just one missing duration affects the difference. Check
@@ -2270,17 +2275,8 @@ def _shared_extrema(decisions, weights):
     return min(lo for lo, _ in states.values()), max(hi for _, hi in states.values())
 
 
-def shared_history_delta(slots, outcomes, evicted, name, orders, candidate, durations):
-    """Bound candidate minus baseline over unconstrained missing outcomes.
-
-    These are outer bounds. Other receipt metadata may restrict the possible
-    histories further. Neither endpoint reconstructs a missing decision.
-    """
-    known = set(orders["archive_first_failed_slots"])
-    unknown = set(orders["unresolved_failed_slots"])
-    relevant = (known ^ candidate) | unknown
-    pairs = dict(zip(slots, outcomes, strict=True))
-    missing = sorted(s for s in relevant if any((s, c) not in durations for c in V1_MS))
+def _hidden_decisions(slots, outcomes, evicted, name, unknown):
+    """Group uncertain decisions by how many missing predecessors remain."""
     decisions = {}
     width = BASELINE_WIDTHS[name]
     for i, slot in enumerate(slots):
@@ -2293,6 +2289,81 @@ def shared_history_delta(slots, outcomes, evicted, name, orders, candidate, dura
         archive = min(23, pad) + sum(not a for a, _ in outcomes[:i])
         boot = max(0, pad - 40) + sum(not b for _, b in outcomes[:i])
         decisions.setdefault(count, []).append((19 - 5 * archive + 24 * boot, slot))
+    return decisions
+
+
+def _joint_baseline_traces(slots, outcomes, evicted, orders, *, limit=64):
+    """Enumerate distinct failure orders, sharing one missing prefix across rules."""
+    decisions = {}
+    for name, row in orders.items():
+        unknown = set(row["unresolved_failed_slots"])
+        for count, tests in _hidden_decisions(slots, outcomes, evicted, name, unknown).items():
+            decisions.setdefault(count, []).extend((threshold, name, slot)
+                                                   for threshold, slot in tests)
+
+    # Grow the suffix newest first as in _shared_extrema. Merge histories
+    # only when both their margin and past decisions agree.
+    states = {0: {frozenset()}}
+    for count in range(1, max(decisions, default=0) + 1):
+        updated = {}
+        for margin, paths in states.items():
+            for change in (0, 5, -24, -19):
+                updated.setdefault(margin + change, set()).update(paths)
+        states = updated
+        if count in decisions:
+            seen = set()
+            for margin, paths in states.items():
+                first = frozenset((name, slot) for threshold, name, slot in decisions[count]
+                                  if margin >= threshold)
+                states[margin] = {path | first for path in paths}
+                seen.update(states[margin])
+                if len(seen) > limit:
+                    return None  # Never report extrema for a truncated set.
+
+    traces = []
+    for path in set().union(*states.values()):
+        trace = {name: set(row["archive_first_failed_slots"]) for name, row in orders.items()}
+        for name, slot in path:
+            trace[name].add(slot)
+        traces.append(trace)
+    return traces
+
+
+def _shared_history_best(traces, candidate, outcomes, durations):
+    """Compare with the fastest complete trace separately in each history."""
+    if traces is None:
+        return None
+    modeled, measured = [], []
+    for trace in traces:
+        costs, deltas = [], []
+        for first in trace.values():
+            terms = list(_delay_terms(candidate ^ first, candidate, outcomes))
+            costs.append(sum(sign * V1_MS[check] for _, check, sign in terms))
+            delta, missing = _delta_expression(terms, durations)
+            if not missing:
+                deltas.append(delta)
+        modeled.append(max(costs))
+        if len(deltas) == len(trace):
+            measured.append(max(deltas))
+    interval = None
+    if len(measured) == len(traces):
+        interval = [floor(1000 * min(measured)), ceil(1000 * max(measured))]
+    return {"trace_count": len(traces), "v1_ms": [min(modeled), max(modeled)],
+            "delta_only_us": interval}
+
+
+def shared_history_delta(slots, outcomes, evicted, name, orders, candidate, durations):
+    """Bound candidate minus baseline over unconstrained missing outcomes.
+
+    These are outer bounds. Other receipt metadata may restrict the possible
+    histories further. Neither endpoint reconstructs a missing decision.
+    """
+    known = set(orders["archive_first_failed_slots"])
+    unknown = set(orders["unresolved_failed_slots"])
+    relevant = (known ^ candidate) | unknown
+    pairs = dict(zip(slots, outcomes, strict=True))
+    missing = sorted(s for s in relevant if any((s, c) not in durations for c in V1_MS))
+    decisions = _hidden_decisions(slots, outcomes, evicted, name, unknown)
 
     terms = list(_delay_terms(sorted(relevant), relevant, pairs))
 
@@ -3058,6 +3129,10 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
 
         if recovery_by_baseline:
             report["baseline_context_recovery"] = recovery_by_baseline
+            joint_traces = _joint_baseline_traces(slots, outcomes, evicted, baseline_orders)
+            for group in ranked_groups:
+                group["shared_history_best"] = _shared_history_best(
+                    joint_traces, set(group["archive_first_failed_slots"]), outcomes_by_slot, durations)
         report["bounded_best_baselines"] = winners_on(compared)
         report["baseline_run_omissions"] = [
             {"first_slot": run[0], "last_slot": run[-1], "remaining_cases": count,
