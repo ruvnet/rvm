@@ -529,6 +529,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     excluding the target. If none does, joint_witness can still exclude
     it using a subset mean under shared deadlines. Its gap_ms bounds
     candidate time minus 75% of the fastest baseline from below.
+    With missing baseline history, shared_history counts distinct
+    order combinations that exclude the target and reports the lowest
+    gap bound across all combinations. Counts are not probabilities.
     An exclusive zero rules out equality. Missing evidence never proves
     the target was met.
     bounded_best_baselines lists all proven winners per metric or None
@@ -2344,7 +2347,23 @@ def _history_endpoint(bounds, choose):
             "exclusive": all(strict for value, strict in values if value == edge)}
 
 
-def _shared_history_best(traces, candidate, outcomes, durations, startup, timeline):
+def _history_target(floors, minimum):
+    """Bound C - 3/4 min(B) across possible baseline orders.
+
+    For each history use (C + 3 max(C - B)) / 4. The candidate
+    floor counts every scored row once, including unchanged passes.
+    An unbounded history prevents a universal exclusion.
+    """
+    gaps = [((minimum + 3 * Fraction(b["delta_ms"])) / 4, b["exclusive"])
+            for b in floors if b is not None]
+    edge = min(gaps) if len(gaps) == len(floors) else None
+    return {"trace_count": len(floors),
+            "excluded_count": sum(gap > 0 or (gap == 0 and strict) for gap, strict in gaps),
+            "gap_lower_ms": str(edge[0]) if edge else None,
+            "exclusive": edge[1] if edge else None}
+
+
+def _shared_history_best(traces, candidate, outcomes, durations, startup, timeline, *, scored=()):
     """Compare with the fastest complete trace separately in each history."""
     if traces is None:
         return None
@@ -2364,6 +2383,10 @@ def _shared_history_best(traces, candidate, outcomes, durations, startup, timeli
 
     result = {"trace_count": len(traces), "v1_ms": [min(modeled), max(modeled)],
               "delta_only_us": None}
+    floors = [_best_delta_floor(c, startup, timeline) for c in histories]
+    if scored:
+        minimum, _ = recorded_delay_floor(scored, candidate, outcomes, durations, startup)
+        result["target"] = _history_target(floors, minimum)
     if needed:
         result["missing"] = [{"id": f"audit-{slot}", "field": check + "ElapsedMs"}
                              for slot, check in sorted(needed)]
@@ -2371,8 +2394,7 @@ def _shared_history_best(traces, candidate, outcomes, durations, startup, timeli
         # Combining comparator bounds across histories first can mix
         # mutually impossible orders. Include fully measured histories too.
         result["partial_bounds_ms"] = {
-            "lower": _history_endpoint([_best_delta_floor(c, startup, timeline)
-                                        for c in histories], min),
+            "lower": _history_endpoint(floors, min),
             "upper": _history_endpoint([_best_delta_ceiling(c, startup, timeline)
                                         for c in histories], max)}
     else:
@@ -3175,7 +3197,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
             for group in ranked_groups:
                 group["shared_history_best"] = _shared_history_best(
                     joint_traces, set(group["archive_first_failed_slots"]), outcomes_by_slot,
-                    durations, startup_bounds, timeline)
+                    durations, startup_bounds, timeline, scored=compared)
         report["bounded_best_baselines"] = winners_on(compared)
         report["baseline_run_omissions"] = [
             {"first_slot": run[0], "last_slot": run[-1], "remaining_cases": count,
@@ -3282,6 +3304,11 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                     outcomes_by_slot, durations, startup_bounds, timeline)
                 if joint_witness:
                     target.update(ruled_out=True, joint_witness=joint_witness)
+            shared = group.get("shared_history_best")
+            if shared and "target" in shared:
+                history = target["shared_history"] = shared.pop("target")
+                if history["excluded_count"] == history["trace_count"]:
+                    target["ruled_out"] = True
             group["target_25pct_vs_best_baseline"] = target
     if paired_costs or failure_pairs:
         report["failure_pairs" if failure_pairs else "paired_costs"] = _compare_paired_costs(
