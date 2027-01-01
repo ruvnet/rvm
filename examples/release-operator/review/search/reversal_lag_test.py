@@ -936,8 +936,34 @@ class ReversalTests(unittest.TestCase):
         archive["elapsedMs"] = 1
         self.assertEqual(replay()["fixed_duration_us"], [-1000, 1000])
         del rows[33]["evidence"]["boot"]["elapsedMs"]
-        self.assertEqual(replay(), dict(v1_ms=[-24, 0], fixed_duration_us=None,
-                                        missing_pair_slots=[38]))
+        partial = replay()
+        self.assertIsNone(partial["fixed_duration_us"])
+        self.assertEqual(partial["missing_pair_slots"], [38])
+        self.assertEqual(partial["delta_only"], dict(bounds_us=[-1000, 1000], missing=[]))
+
+        # Each failed check's own duration cancels from the difference.
+        # Retain the common prefix constraint even with no complete pair.
+        del rows[32]["evidence"]["archive"]["elapsedMs"]
+        archive["elapsedMs"] = 7
+        partial = replay()
+        self.assertEqual(partial["missing_pair_slots"], [37, 38])
+        self.assertEqual(partial["delta_only"], dict(bounds_us=[-7000, 0], missing=[]))
+        self.assertEqual(partial["v1_ms"], [-24, 0])
+        from reversal_lag import replay_grid_orders
+        state = dict(schema=1, generation=68, lastSlot=68, receipts=rows)
+        with self.assertRaisesRegex(ValueError, "elapsedMs"):
+            replay_grid_orders(state, failure_pairs=True)
+
+        # Removing the successful check matters. Guest startup cannot
+        # stand in for elapsed time. Joint failures require both terms.
+        del rows[32]["evidence"]["boot"]["elapsedMs"]
+        del archive["elapsedMs"]
+        needed = [dict(id="audit-37", field="bootElapsedMs"),
+                  dict(id="audit-38", field="archiveElapsedMs")]
+        self.assertEqual(replay()["delta_only"], dict(bounds_us=None, missing=needed))
+        rows[33]["evidence"]["archive"] = dict(ok=False, error="Archive verification failed")
+        needed.append(dict(id="audit-38", field="bootElapsedMs"))
+        self.assertEqual(replay()["delta_only"], dict(bounds_us=None, missing=needed))
 
     def test_delta_bounds_match_all_prefixes_as_hidden_history_expires(self):
         from reversal_lag import baseline_failure_orders, shared_history_delta
@@ -969,6 +995,17 @@ class ReversalTests(unittest.TestCase):
                 values.append(delta)
             for key, totals in zip(("v1_ms", "fixed_duration_us"), zip(*values)):
                 self.assertEqual(report[key], [min(totals), max(totals)])
+
+            # Drop only the failed check on each exclusive failure.
+            # All 256 prefix completions must still give the same extrema.
+            sparse = {(slots[i], check): durations[slots[i], check]
+                      for i in failures for check, other_ok in
+                      (("archive", outcomes[i][1]), ("boot", outcomes[i][0])) if not other_ok}
+            partial = shared_history_delta(slots, outcomes, 4, name, orders, candidate, sparse)
+            self.assertIsNone(partial["fixed_duration_us"])
+            self.assertEqual(partial["delta_only"], dict(
+                bounds_us=report["fixed_duration_us"], missing=[]))
+            self.assertEqual(partial["v1_ms"], report["v1_ms"])
 
     def test_unknown_comparator_prevents_naming_a_best_baseline(self):
         from reversal_lag import replay_grid_orders
