@@ -965,6 +965,27 @@ class ReversalTests(unittest.TestCase):
         needed.append(dict(id="audit-38", field="bootElapsedMs"))
         self.assertEqual(replay()["delta_only"], dict(bounds_us=None, missing=needed))
 
+    def test_partial_history_bounds_preserve_open_and_closed_endpoints(self):
+        from reversal_lag import _shared_history_best
+
+        # Candidate pays archive on both boot failures. Depending on
+        # the prefix, only the first or second archive affects the gap.
+        traces = [({"cold64": {2}}, {}), ({"cold64": {1}}, {})]
+        outcomes = {1: (True, False), 2: (True, False)}
+
+        def partial(known, clock):
+            best = _shared_history_best(traces, {1, 2}, outcomes, known, {}, clock)
+            self.assertIsNone(best["delta_only_us"])
+            return best["partial_bounds_ms"]
+
+        clock = [(1, 0, 5), (2, 5, 5)]
+        self.assertEqual(partial({}, clock), dict(
+            lower=dict(value="0", exclusive=False), upper=dict(value="5", exclusive=True)))
+        # One history actually reaches 5. The union includes it.
+        self.assertEqual(partial({(2, "archive"): 5}, [(1, 0, 5), (2, 0, None)])["upper"],
+                         dict(value="5", exclusive=False))
+        self.assertIsNone(partial({}, [(1, 0, 5)])["upper"])
+
     def test_fastest_baseline_requires_one_shared_prefix(self):
         import json
         from reversal_lag import replay_timing_files
@@ -1011,6 +1032,11 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(unresolved["missing"], [
             dict(id=f"audit-{slot}", field="archiveElapsedMs") for slot in (63, 65, 66)])
         self.assertEqual(unresolved["v1_ms"], [-19, 5])
+        # Missing durations cannot reverse the sign in any shared
+        # history, even though the exact delta is still unknown.
+        self.assertEqual(unresolved["partial_bounds_ms"], dict(
+            lower=dict(value="0", exclusive=False),
+            upper=dict(value="70001/10000", exclusive=False)))
 
         del rows[32]["evidence"]["boot"]["elapsedMs"]
         missing = replay()["shared_history_best"]
