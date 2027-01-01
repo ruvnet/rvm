@@ -1538,6 +1538,42 @@ class ReversalTests(unittest.TestCase):
                 self.assertEqual(report, expected)
             self.assertEqual(snapshot.read_bytes(), raw)
 
+    def test_overlap_compares_full_durations_by_exact_value(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        def snapshot(g, check="archive", token="1"):
+            rows = [probe_row(i) for i in range(g - 63, g + 1)]
+            probe = rows[34 - (g - 63)]["evidence"][check]
+            if token is None:
+                del probe["elapsedMs"]
+            else:
+                probe["elapsedMs"] = "duration"
+            raw = json.dumps(dict(schema=1, generation=g, lastSlot=g, receipts=rows))
+            return raw.replace('"duration"', token or "null").encode()
+
+        def replay(old, now):
+            report = replay_timing_files(now, [], earlier_checkpoints=[old], baseline_context_only=True)
+            source = report.pop("timing_source")
+            self.assertEqual(source["checkpointSha256"], hashlib.sha256(now).hexdigest())
+            self.assertEqual(source["earlierCheckpointSha256s"], [hashlib.sha256(old).hexdigest()])
+            return report
+
+        old, now = snapshot(64), snapshot(65)
+        reference = replay(old, now)
+        for check in ("archive", "boot"):
+            for token in ("1.0", "10e-1"):
+                with self.subTest(check=check, token=token):
+                    self.assertEqual(replay(snapshot(64, check, token), now), reference)
+                    self.assertEqual(replay(old, snapshot(65, check, token)), reference)
+            # These differ even if a conversion to binary64 or a loose
+            # boolean comparison would equate the two values.
+            for token in ("1.0000000000000000001", "true", None):
+                with self.subTest(check=check, token=token), self.assertRaisesRegex(
+                        ValueError, "receipt mismatch at generation 34"):
+                    replay(snapshot(64, check, token), now)
+
     def test_duration_conflict_names_both_sources_across_retention(self):
         import hashlib
         import json
