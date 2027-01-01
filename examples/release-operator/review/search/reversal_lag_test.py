@@ -1000,12 +1000,12 @@ class ReversalTests(unittest.TestCase):
 
     def test_required_prefix_matches_exhaustive_overlapping_windows(self):
         from itertools import combinations, product
-        from reversal_lag import _required_prefix
+        from reversal_lag import _prefix_requirements
 
         # A first observed archive failure lowers the threshold from 19
         # to 14 as the oldest hidden audit leaves the 64 row window.
         decisions = {6: [(19, "cold64", 58)], 5: [(14, "cold64", 59)]}
-        groups = {}
+        groups, longest = {}, {}
         for history in product(((0, 0), (1, 0), (0, 1), (1, 1)), repeat=6):
             rows = {}
             for n in decisions:
@@ -1014,6 +1014,8 @@ class ReversalTests(unittest.TestCase):
             trace = frozenset(slot for n, tests in decisions.items()
                               for threshold, _, slot in tests if rows[n][0] >= threshold)
             groups.setdefault(trace, []).append(rows)
+            passes = next((i for i, pair in enumerate(history) if any(pair)), 6)
+            longest[trace] = max(longest.get(trace, 0), passes)
 
         # Check every reachable decision pattern and unions of patterns.
         for size in range(1, len(groups) + 1):
@@ -1029,15 +1031,21 @@ class ReversalTests(unittest.TestCase):
                         min_archive_failures=min(archive), max_archive_failures=max(archive),
                         min_boot_failures=min(boot), max_boot_failures=max(boot)))
                 traces = [{"cold64": key} for key in subset]
-                self.assertEqual(_required_prefix(decisions, traces), expected, subset)
+                requirements = _prefix_requirements(decisions, traces)
+                self.assertEqual(requirements.get("required_prefix", []), expected, subset)
+                limit = max(longest[key] for key in subset)
+                self.assertEqual(requirements.get("passes_to_exclude"),
+                                 limit + 1 if limit < 6 else None, subset)
 
     def test_required_prefix_propagates_longer_window_back_to_shorter(self):
-        from reversal_lag import _required_prefix
+        from reversal_lag import _prefix_requirements
 
         # At least 3 archive failures and no boot failures in 4 rows,
         # but fewer than 3 archive failures in the newest 3.
         decisions = {3: [(14, "cold64", 10)], 4: [(14, "raw64", 9)]}
-        result = _required_prefix(decisions, [{"cold64": set(), "raw64": {9}}])
+        bounds = _prefix_requirements(decisions, [{"cold64": set(), "raw64": {9}}])
+        self.assertEqual(bounds["passes_to_exclude"], 2)
+        result = bounds["required_prefix"]
         self.assertEqual([(r["margin_min"], r["margin_max"]) for r in result],
                          [(10, 10), (15, 15)])
 
@@ -1153,9 +1161,17 @@ class ReversalTests(unittest.TestCase):
                 e["boot"] = dict(ok=False, error="Guest boot verification failed")
                 del e["archive"]["elapsedMs"]
 
-        def replay():
+        def replay(passes=0):
             raw = json.dumps(dict(schema=1, generation=71, lastSlot=71, receipts=rows)).encode()
-            report = replay_timing_files(raw, [], bounds_only=True)
+            earlier = []
+            if passes:
+                prefix = [probe_row(i) for i in range(8 - passes, 8)]
+                earlier.append(json.dumps(dict(
+                    schema=1, generation=71 - passes, lastSlot=71 - passes,
+                    receipts=prefix + rows[:-passes])).encode())
+            report = replay_timing_files(raw, [], bounds_only=True,
+                                         earlier_checkpoints=earlier,
+                                         baseline_context_only=bool(passes))
             group, = report["failure_order_groups"]
             return group["target_25pct_vs_best_baseline"]
 
@@ -1163,11 +1179,16 @@ class ReversalTests(unittest.TestCase):
         self.assertIsNone(target["ruled_out"])
         history = target["shared_history"]
         self.assertEqual((history["trace_count"], history["excluded_count"]), (4, 2))
+        self.assertEqual(history["passes_to_exclude"], 5)
         # With seven hidden rows, 5A - 24B >= 14 requires A >= 3 and B = 0.
         self.assertEqual(history["required_prefix"], [dict(
             newest_missing=7, margin_min=15, margin_max=35,
             min_archive_failures=3, max_archive_failures=7,
             min_boot_failures=0, max_boot_failures=0)])
+        partial = replay(4)
+        self.assertIsNone(partial["ruled_out"])
+        self.assertEqual(partial["shared_history"]["passes_to_exclude"], 1)
+        self.assertTrue(replay(5)["ruled_out"])
         # 28 successful pairs cost 56 ms. Both remaining histories
         # need the same avoided archive, even without a deadline.
         self.assertEqual(history["required_durations"], [dict(
