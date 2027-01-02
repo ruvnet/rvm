@@ -6606,6 +6606,42 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(case["if_check_passed"]["cost16p1"], 4)
         self.assertIsNone(case["as_recorded"]["cost2p1"])
 
+    def test_best_lag_at_each_substitution_count_matches_all_subsets(self):
+        from itertools import combinations
+        from reversal_lag import _persistent_lags, reversal_recovery_horizon
+
+        # Include a joint failure and a skipped slot. Only the selected
+        # diagnostic can change. Cover both directions and cold starts.
+        affected = set()
+        for history in (
+            [(True, True)] * 20 + [(True, False), (True, True), (True, False),
+                                   (True, True), (True, False), (True, False)] + [(True, True)] * 6,
+            [(False, True)] * 4 + [(False, False)] + [(False, True)] * 4 + [(True, True)] * 7,
+            [(False, True)] * 5 + [(True, True)] * 3,
+            [(False, True), (True, False), (False, False)],
+        ):
+            slots = [2 * i for i in range(len(history))]
+            original = history.copy()
+            for case in reversal_recovery_horizon(slots, history):
+                i = int(case["failed_check"] == "boot")
+                failed = [j for j, row in enumerate(history) if not row[i]]
+                curves = case["best_lag_by_substitution_count"]
+                self.assertEqual(set(curves), set(case["effects"]))
+                if curves:
+                    affected.add(case["failed_check"])
+                for k in range(len(failed) + 1):
+                    trials = []
+                    for subset in combinations(failed, k):
+                        altered = [list(row) for row in history]
+                        for j in subset:
+                            altered[j][i] = True
+                        trials.append(_persistent_lags(altered, (i == 0, i == 1)))
+                    for name, curve in curves.items():
+                        self.assertEqual(len(curve), len(failed) + 1)
+                        self.assertEqual(curve[k], min(trial[name] for trial in trials))
+            self.assertEqual(history, original)
+        self.assertEqual(affected, {"archive", "boot"})
+
     def test_reversal_recovery_counts_all_failures_and_skips_slot_gaps(self):
         from reversal_lag import replay_timing_files
         import json
