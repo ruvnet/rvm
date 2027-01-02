@@ -2380,6 +2380,62 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(second["rows"][0]["id"], "audit-126")
         self.assertNotIn("baseline_tie_conditions", bounds(zero, reply(second, 1)))
 
+    def test_joint_failure_with_common_cost_preserves_timing_request(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{2*i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=i not in (39, 73)),
+                                   boot=dict(ok=i not in (61, 63, 65, 66, 73)))) for i in range(1, 74)]
+
+        def snapshot(n):
+            return json.dumps(dict(schema=1, generation=n, lastSlot=2*n, receipts=rows[n-64:n])).encode()
+
+        def replay(*files):
+            return replay_timing_files(snapshot(73), files, earlier_checkpoints=[snapshot(64)],
+                                       baseline_context_only=True, bounds_only=True)
+
+        # The baselines disagree on the first check at joint failure 146.
+        joint = rows[-1]["evidence"]
+        self.assertNotIn("baseline_tie_conditions", replay())
+        joint["archive"]["elapsedMs"] = 3
+        self.assertNotIn("baseline_tie_conditions", replay())
+        joint["boot"]["elapsedMs"] = 4
+        self.assertNotIn("baseline_tie_conditions", replay())
+        joint["boot"]["elapsedMs"] = 3
+        report = replay()
+        self.assertIn(146, report["failed_slots"])
+        self.assertIn(146, report["legacy4"]["archive_first_failed_slots"])
+        self.assertIn(146, report["cold64"]["boot_first_failed_slots"])
+        request = report["baseline_tie_conditions"]["next_timing_request"]
+        row, = request["rows"]
+        self.assertEqual((row["id"], row["fields"]), ("audit-122", ["archiveElapsedMs"]))
+        reply = json.dumps(dict(request, rows=[dict(row, archiveElapsedMs=1)])).encode()
+        resolved = replay(reply)
+        self.assertEqual(resolved["bounded_best_baselines"]["fixed_duration"], ["cold64"])
+        self.assertNotIn("baseline_tie_conditions", resolved)
+
+    def test_joint_failure_cancels_only_with_proven_equal_delay(self):
+        from fractions import Fraction
+        from reversal_lag import baseline_tie_conditions
+
+        outcomes = {1: (False, False), 2: (True, False)}
+        orders = {name: dict(archive_first_failed_slots=slots, unresolved_failed_slots=[])
+                  for name, slots in (("cold64", [1]), ("raw64", [1, 2]), ("legacy4", [1, 2]))}
+
+        def explain(known):
+            return baseline_tie_conditions(orders, set(outcomes), outcomes, known, {})
+
+        # Unanimous archive first contributes the same unknown cost.
+        common = explain({})
+        self.assertEqual(common["single_positive_deciders"], [dict(slot=2, check="archive")])
+        orders["raw64"]["archive_first_failed_slots"] = [2]
+        self.assertIsNone(explain({}))
+        self.assertIsNone(explain({(1, "archive"): 1, (1, "boot"): 1 + Fraction(1, 10**20)}))
+        orders["raw64"]["unresolved_failed_slots"] = [1]
+        self.assertIsNone(explain({(1, "archive"): 0}))
+        self.assertEqual(explain({(1, "archive"): 0, (1, "boot"): 0}), common)
+
     def test_baseline_tie_conditions_match_enumerated_full_durations(self):
         from reversal_lag import baseline_tie_conditions
 
