@@ -2380,6 +2380,66 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(second["rows"][0]["id"], "audit-126")
         self.assertNotIn("baseline_tie_conditions", bounds(zero, reply(second, 1)))
 
+    def test_zero_passing_time_keeps_tie_request_with_partial_history(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{2*i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=i != 39),
+                                   boot=dict(ok=i not in (61, 63, 65, 66)))) for i in range(1, 75)]
+
+        def snapshot(n):
+            return json.dumps(dict(schema=1, generation=n, lastSlot=2*n, receipts=rows[n-64:n])).encode()
+
+        target = snapshot(74)
+        digest = hashlib.sha256(target).hexdigest()
+
+        def bounds(g, *files):
+            return replay_timing_files(target, files, earlier_checkpoints=[snapshot(g)],
+                                       baseline_context_only=True, bounds_only=True)
+
+        def reply(**timings):
+            return json.dumps(dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
+                                   rows=[dict(id="audit-122", **timings)])).encode()
+
+        # The missing predecessors leave both long windows undecided at 122.
+        for files in ([], [reply(bootElapsedMs=0)], [reply(archiveElapsedMs=0.001)]):
+            self.assertNotIn("baseline_tie_conditions", bounds(69, *files))
+        zero = reply(archiveElapsedMs=0)
+        partial = bounds(69, zero)
+        for name in ("cold64", "raw64"):
+            self.assertEqual(partial[name]["unresolved_failed_slots"], [122])
+        ties = partial["baseline_tie_conditions"]
+        self.assertEqual(ties, bounds(64, zero)["baseline_tie_conditions"])
+        self.assertEqual(ties["guaranteed"], ["cold64", "raw64"])
+        request = ties["next_timing_request"]
+        row, = request["rows"]
+        self.assertEqual((row["id"], row["fields"], row["receiptIndex"]),
+                         ("audit-126", ["archiveElapsedMs"], 52))
+        positive = json.dumps(dict(request, rows=[dict(row, archiveElapsedMs=1)])).encode()
+        resolved = bounds(69, zero, positive)
+        self.assertEqual(resolved["bounded_best_baselines"]["fixed_duration"], ["cold64", "raw64"])
+        self.assertNotIn("baseline_tie_conditions", resolved)
+
+    def test_unresolved_order_requires_exact_zero_on_the_passing_check(self):
+        from fractions import Fraction
+        from reversal_lag import baseline_tie_conditions
+
+        orders = {name: dict(archive_first_failed_slots=slots, unresolved_failed_slots=[1])
+                  for name, slots in (("cold64", []), ("raw64", [2]), ("legacy4", [2]))}
+        for passing, failed in (("boot", "archive"), ("archive", "boot")):
+            outcomes = {1: (passing == "archive", passing == "boot"), 2: (True, False)}
+
+            def explain(known):
+                return baseline_tie_conditions(orders, set(outcomes), outcomes, known, {})
+
+            self.assertIsNone(explain({}))
+            self.assertIsNone(explain({(1, failed): 0}))
+            self.assertIsNone(explain({(1, passing): Fraction(1, 10**20)}))
+            report = explain({(1, passing): 0})
+            self.assertEqual(report["single_positive_deciders"], [dict(slot=2, check="archive")])
+
     def test_joint_failure_with_common_cost_preserves_timing_request(self):
         import json
         from reversal_lag import replay_timing_files
