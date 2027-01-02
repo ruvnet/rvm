@@ -1462,8 +1462,11 @@ class ReversalTests(unittest.TestCase):
             command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
                        "--checkpoint", str(path), "--paired-costs", "--timings", str(other)]
             actual = json.loads(subprocess.check_output(command))
-            self.assertEqual(actual.pop("timing_source"), {"checkpointSha256": digest,
-                             "timingsSha256": hashlib.sha256(data).hexdigest()})
+            timing_hash = hashlib.sha256(data).hexdigest()
+            self.assertEqual(actual.pop("timing_source"), dict(
+                checkpointSha256=digest, timingsSha256=timing_hash, splitPairs=[
+                    dict(id="audit-1", archiveSourceSha256=digest, bootSourceSha256=timing_hash),
+                    dict(id="audit-2", archiveSourceSha256=timing_hash, bootSourceSha256=digest)]))
             self.assertEqual(actual, json.loads(json.dumps(expected)))
             self.assertEqual(path.read_bytes(), raw)
             self.assertEqual(other.read_bytes(), data)
@@ -1533,10 +1536,53 @@ class ReversalTests(unittest.TestCase):
                 result = run(*paths)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads(result.stdout)
-                self.assertEqual(report.pop("timing_source"), {"checkpointSha256": digest,
-                                                               "timingFileSha256s": hashes})
+                self.assertEqual(report.pop("timing_source"), dict(
+                    checkpointSha256=digest, timingFileSha256s=hashes, splitPairs=[
+                        dict(id=f"audit-{i}", archiveSourceSha256=hashlib.sha256(a.read_bytes()).hexdigest(),
+                             bootSourceSha256=hashlib.sha256(b.read_bytes()).hexdigest()) for i in (1, 2)]))
                 self.assertEqual(report, expected)
             self.assertEqual(snapshot.read_bytes(), raw)
+
+    def test_split_pairs_follow_receipt_across_snapshot_indices(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        def sha(raw):
+            return hashlib.sha256(raw).hexdigest()
+
+        def snapshot(generation):
+            rows = [probe_row(i) for i in range(generation - 63, generation + 1)]
+            for check in ("archive", "boot"):
+                del rows[34 - (generation - 63)]["evidence"][check]["elapsedMs"]
+            return json.dumps(dict(schema=1, generation=generation, lastSlot=generation, receipts=rows)).encode()
+
+        def file(snapshot, index, **fields):
+            row = dict(id="audit-34", receiptIndex=index, **fields)
+            return json.dumps(dict(model="full-check-elapsed-ms-v1", checkpointSha256=sha(snapshot),
+                                   rows=[row])).encode()
+
+        old, current = snapshot(64), snapshot(65)
+        archive = file(old, 33, archiveElapsedMs=0)
+        redundant = file(current, 32, archiveElapsedMs=0)
+        boot = file(current, 32, bootElapsedMs=2)
+        both = file(old, 33, archiveElapsedMs=0, bootElapsedMs=2)
+
+        def run(*parts):
+            return replay_timing_files(current, parts, earlier_checkpoints=[old])
+
+        direct = run(both)
+        self.assertNotIn("splitPairs", direct.pop("timing_source"))
+        for parts in ((boot, redundant, archive), (archive, boot, archive, redundant)):
+            joined = run(*parts)
+            self.assertEqual(joined.pop("timing_source")["splitPairs"], [
+                dict(id="audit-34", archiveSourceSha256=min(sha(archive), sha(redundant)),
+                     bootSourceSha256=sha(boot))])
+            self.assertEqual(joined, direct)
+            for files in ((*parts, both), (both, *parts)):
+                complete = run(*files)
+                self.assertNotIn("splitPairs", complete.pop("timing_source"))
+                self.assertEqual(complete, direct)
 
     def test_overlap_compares_full_durations_by_exact_value(self):
         import hashlib
