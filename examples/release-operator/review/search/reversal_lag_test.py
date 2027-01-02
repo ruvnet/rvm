@@ -1617,6 +1617,50 @@ class ReversalTests(unittest.TestCase):
             with self.subTest(latency=latency, cost=cost), self.assertRaises(ValueError):
                 replay(snapshot(64, latency, cost), current)
 
+    def test_deadline_conflict_distinguishes_contributors_from_single_explanations(self):
+        import hashlib
+        import json
+        from reversal_lag import TimingConflict, replay_timing_files
+
+        first, last = probe_row(1), probe_row(2)
+        del first["evidence"]["archive"]["elapsedMs"]
+        del last["evidence"]["boot"]["elapsedMs"]
+        last["verifiedAt"] = "1970-01-01T12:00:00.003Z"
+
+        def replay(archive_ms, boot_ms):
+            snapshot = json.dumps(dict(schema=1, generation=2, lastSlot=2, receipts=[first, last])).encode()
+            claims = [dict(id="audit-1", archiveElapsedMs=archive_ms),
+                      dict(id="audit-2", bootElapsedMs=boot_ms)]
+            reply = json.dumps(dict(model="full-check-elapsed-ms-v1", rows=claims,
+                                    checkpointSha256=hashlib.sha256(snapshot).hexdigest())).encode()
+            return replay_timing_files(snapshot, [reply])
+
+        def conflict(boot_ms):
+            with self.assertRaises(TimingConflict) as exc:
+                replay(21_600_000, boot_ms)
+            return str(exc.exception).split("Single measurements that could explain this deadline: ")[1]
+
+        # Only 1 ms carries past noon. Removing that much still lands on
+        # the excluded 4 ms endpoint. Boot has 2.5 ms above its floor.
+        self.assertEqual(conflict(3), "boot at audit-2")
+        with self.assertRaises(TimingConflict):
+            replay(0, 3)
+        replay(21_600_000, 0.5)
+        self.assertEqual(conflict(2.999), "archive at audit-1, boot at audit-2")
+        replay(0, 2.999)
+
+        # A fractional carry above a recorded finish limits the archive
+        # contribution further. Boot cannot fall below 2.5 ms here.
+        first["verifiedAt"] = "1970-01-01T12:00:00.001Z"
+        last["verifiedAt"] = "1970-01-01T12:00:00.004Z"
+        last["evidence"]["boot"]["bootMs"] = 3
+        with self.assertRaises(TimingConflict) as exc:
+            replay(21_600_000.75, 3.25)
+        self.assertIn("Single measurements that could explain this deadline: none", str(exc.exception))
+        with self.assertRaises(TimingConflict):
+            replay(21_600_000.75, 2.5)
+        replay(0, 2.5)
+
     def test_sequential_conflict_traces_only_unabsorbed_timing_sources(self):
         import hashlib
         import json
