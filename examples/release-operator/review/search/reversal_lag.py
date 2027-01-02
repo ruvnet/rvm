@@ -367,13 +367,16 @@ def replay_timing_file(checkpoint_bytes, timing_bytes):
 
 
 def same_receipt(left, right, path=()):
-    """Keep identity fields type strict. Compare full durations without rounding."""
+    """Keep identity fields type strict. Compare measurements without rounding."""
     if type(left) is not type(right):
-        # parse_replay_json reads 1 as int and 1.0 as Decimal. Compare
-        # these like timing replies, without admitting bool or float.
-        return (path in (("evidence", "archive", "elapsedMs"), ("evidence", "boot", "elapsedMs"))
-                and type(left) in (int, Decimal) and type(right) in (int, Decimal)
-                and left == right)
+        # JSON 1 and 1.0 parse as int and Decimal. Both snapshots already
+        # passed their own review checks. Match the exact numeric value
+        # only at measurement paths, never for a candidate ID or verdict.
+        duration = path in (("evidence", "archive", "elapsedMs"), ("evidence", "boot", "elapsedMs"))
+        review_number = (len(path) == 5 and path[:3] == ("evidence", "review", "steps")
+                         and type(path[3]) is int and path[4] in ("latencyMs", "costUsd"))
+        return ((duration or review_number) and type(left) in (int, Decimal)
+                and type(right) in (int, Decimal) and left == right)
     if isinstance(left, dict):
         return left.keys() == right.keys() and all(
             same_receipt(left[k], right[k], path + (k,)) for k in left)
