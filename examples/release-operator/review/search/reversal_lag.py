@@ -2658,6 +2658,53 @@ def shared_history_delta(slots, outcomes, evicted, name, orders, candidate, dura
     return result
 
 
+def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds):
+    """Explain unresolved ties when one trace minimizes work by inclusion.
+
+    On exclusive failures every trace pays for the failed check. Only
+    passing checks placed first add delay. Cancel common work and observed
+    zeros. If a trace has no extra work, a rival ties exactly when all
+    its remaining terms are zero. Never impute a missing measurement.
+    """
+    if not failed or any(not any(outcomes[s]) for s in failed):
+        return None
+    penalties = {}
+    for name, row in orders.items():
+        if failed.intersection(row["unresolved_failed_slots"]):
+            return None
+        first = set(row["archive_first_failed_slots"])
+        extra = set()
+        for slot in failed:
+            index = 0 if slot in first else 1
+            key = (slot, ("archive", "boot")[index])
+            if outcomes[slot][index] and durations.get(key) != 0:
+                extra.add(key)
+        penalties[name] = extra
+
+    common = set.intersection(*penalties.values())
+    guaranteed = [name for name, terms in penalties.items() if terms == common]
+    if not guaranteed:
+        return None
+    possible = {}
+    for name, terms in penalties.items():
+        remaining = terms - common
+        if remaining and not any((s, check) in durations or
+                                 (check == "boot" and startup_bounds.get(s))
+                                 for s, check in remaining):
+            possible[name] = remaining
+    if not possible:
+        return None
+
+    def fields(keys):
+        return [dict(slot=s, check=check) for s, check in sorted(keys)]
+
+    # One strictly positive reading in every rival's expression settles
+    # the winner set, which may already contain several guaranteed ties.
+    return dict(guaranteed=guaranteed,
+                also_fastest_if_all_zero={name: fields(keys) for name, keys in possible.items()},
+                single_positive_deciders=fields(set.intersection(*possible.values())))
+
+
 def bounded_best_baselines(orders, compared, outcomes, durations, startup_bounds, timeline,
                            *, shared_64=frozenset()):
     """Identify the complete set of winners only when pairwise bounds prove it.
@@ -3512,6 +3559,9 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                     joint_traces, set(group["archive_first_failed_slots"]), outcomes_by_slot,
                     durations, startup_bounds, timeline, scored=compared, decisions=decisions)
         report["bounded_best_baselines"] = winners_on(compared)
+        ties = baseline_tie_conditions(baseline_orders, failed, outcomes_by_slot, durations, startup_bounds)
+        if ties:
+            report["baseline_tie_conditions"] = ties
         report["baseline_run_omissions"] = [
             {"first_slot": run[0], "last_slot": run[-1], "remaining_cases": count,
              "remaining_failures": len(failed) - len(run),
