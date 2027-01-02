@@ -564,6 +564,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     the guaranteed fastest traces. maximum_ms is an exact rational string.
     An exclusive bound cannot be reached. A null entry means at least one
     term lacks a completion deadline. These bounds are not measurements.
+    baseline_tie_conditions.possible_fastest_sets lists complete groups
+    of winners consistent with the shared zero or positive timing terms.
+    Every group includes the guaranteed winners. These alternatives carry
+    no probabilities and supply no measurements.
     In bounds mode, baseline_tie_conditions.next_timing_request asks for
     one missing measurement from existing records. A positive value rules
     out the most remaining rivals, with earliest slot breaking ties.
@@ -3016,9 +3020,23 @@ def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds,
         upper, exclusive = _extra_duration_endpoint({s: 0 for s, _ in terms}, timeline)
         bounds[name] = None if upper is None else dict(maximum_ms=str(upper), exclusive=exclusive)
 
+    # With three baselines and at least one guaranteed winner there are
+    # at most four subsets of rivals to check, regardless of history length.
+    # A tie forces all its extra durations to zero. Any other rival whose
+    # terms are covered must then tie too. All remaining terms can be
+    # arbitrarily small and positive within the validated deadline slack.
+    fastest_sets = []
+    for size in range(len(possible) + 1):
+        for tied in combinations(possible, size):
+            zeros = set().union(*(possible[name] for name in tied))
+            if any(terms <= zeros for name, terms in possible.items() if name not in tied):
+                continue
+            fastest_sets.append([name for name in orders if name in guaranteed or name in tied])
+
     # One strictly positive reading in every rival's expression settles
     # the winner set, which may already contain several guaranteed ties.
     return dict(guaranteed=guaranteed,
+                possible_fastest_sets=fastest_sets,
                 also_fastest_if_all_zero={name: fields(keys) for name, keys in possible.items()},
                 excess_delay_bounds=bounds,
                 single_positive_deciders=fields(set.intersection(*possible.values())))
