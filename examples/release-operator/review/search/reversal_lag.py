@@ -494,6 +494,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     settings whose opposite reversal lag changes are listed. The first
     affected and permanently unaffected offsets count extra paired passes.
     No forecast supplies timing observations or changes the scored history.
+    In bounds mode, baseline_tie_conditions.next_timing_request asks for
+    one missing measurement from existing records. A positive value rules
+    out the most remaining rivals, with earliest slot breaking ties.
+    Supply prior replies together to advance after a zero. Resolving ties
+    does not establish complete pairs or an observed percentage gain.
     bounds_only uses partial evidence for fixed duration bounds, never
     for paired totals, even when all measurements become available.
     Its delay_direction compares each setting with recorded order before
@@ -667,6 +672,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
                                  comparison_scope=comparison_scope, request_deltas=request_deltas,
                                  request_best_baseline_deltas=request_best_baseline_deltas,
                                  request_baseline_deltas=request_baseline_deltas, include_direction=bounds_only)
+    if bounds_only and "baseline_tie_conditions" in report:
+        ties = report["baseline_tie_conditions"]
+        ties["next_timing_request"] = _next_tie_request(ties, receipts, digest)
     source = {"checkpointSha256": digest}
     if prefix:
         source["contextReceipts"] = len(prefix)
@@ -685,6 +693,30 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
         source["earlierCheckpointSha256s"] = sorted(windows)
     report["timing_source"] = source
     return report
+
+
+def _timing_request_row(receipt, index, digest, fields):
+    """Bind the requested measurements to the target, never a context index."""
+    row = dict(id=receipt["id"], receiptIndex=index, checkpointSha256=digest, fields=fields)
+    for field, source, key in timing_bindings(receipt):
+        if key in source:
+            row[field] = source[key]
+    return row
+
+
+def _next_tie_request(ties, receipts, digest):
+    """Prefer a positive observation that excludes the most possible ties."""
+    counts = {}
+    for terms in ties["also_fastest_if_all_zero"].values():
+        for term in terms:
+            key = (term["slot"], term["check"])
+            counts[key] = counts.get(key, 0) + 1
+    slot, check = min(counts, key=lambda key: (-counts[key], key))
+    for index, receipt in enumerate(receipts):
+        if receipt["id"] == f"audit-{slot}":
+            row = _timing_request_row(receipt, index, digest, [check + "ElapsedMs"])
+            return dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest, rows=[row])
+    raise ValueError("Baseline tie outside target window")
 
 
 def timing_bindings(receipt):
@@ -3248,13 +3280,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                           if not other_ok]
             fields = [c + "ElapsedMs" for c in checks if (slot, c) not in durations]
             if fields:
-                requests[slot] = {"id": rows[i]["id"], "receiptIndex": i - target_start,
-                                  "checkpointSha256": request_digest, "fields": fields}
-                # The target index shifts when earlier context is prepended.
-                # Read the attempt from the same row that supplied the ID.
-                for field, source, key in timing_bindings(rows[i]):
-                    if key in source:
-                        requests[slot][field] = source[key]
+                requests[slot] = _timing_request_row(rows[i], i - target_start, request_digest, fields)
         report = {"failed_slots": sorted(failed)}
         if request_best_baseline_deltas:
             report["dominated_by"] = dominated_by
