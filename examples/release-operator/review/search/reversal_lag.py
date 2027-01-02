@@ -699,7 +699,14 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
 
     # Every file mode requires explicit zero spend, including unscored bounds.
     full = not (failure_pairs or request_failures or bounds_only)
+    # Clock validation can prepend earlier rows. Bind the original file
+    # coordinates by receipt ID so warmup cannot shift the attribution.
+    boot_sources = {
+        receipts[i]["id"]: f"{source}, target index {i} in checkpoint {digest}"
+        for (i, check), source in first_sources.items() if check == "boot"
+    }
     report = _replay_grid_orders(checkpoint, paired_costs=full, require_amount=True,
+                                 boot_sources=boot_sources,
                                  prefix=prefix, clock_prefix=clock_prefix, failure_pairs=failure_pairs,
                                  baseline_context_only=baseline_context_only,
                                  request_digest=digest if requesting else None,
@@ -844,7 +851,8 @@ def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0,
             if "elapsedMs" not in result:
                 result["elapsedMs"] = value
                 if first_sources is not None:
-                    first_sources[coordinate] = f"timing row {row_number} of {file_hash}"
+                    first_sources[coordinate] = (f"timing row {row_number} of {file_hash}, "
+                                                 f"source index {index} in checkpoint {digest}")
             elif result["elapsedMs"] != value:
                 message = f"Conflicting {check} duration in timing row {row_number}"
                 if first_sources is not None:
@@ -867,11 +875,11 @@ def guest_startup_lower_ms(boot):
     if "elapsedMs" in boot:
         elapsed = boot["elapsedMs"]
         if type(elapsed) not in (int, float, Decimal) or not lower <= elapsed <= 86_400_000:
-            raise ValueError("Full boot duration conflicts with guest startup")
+            raise TimingConflict("Full boot duration conflicts with guest startup")
     return lower
 
 
-def validated_durations(rows, slots, *, require_pairs_from=None, timeline=None):
+def validated_durations(rows, slots, *, require_pairs_from=None, timeline=None, boot_sources=None):
     """Validate sequential work against the recorded UTC completion intervals.
 
     Scoring stops at the first failure, but the operator always runs both
@@ -902,7 +910,12 @@ def validated_durations(rows, slots, *, require_pairs_from=None, timeline=None):
                     raise ValueError(f"Invalid review latency at audit-{slot}")
                 earliest += Fraction(latency) if latency else 0
 
-        startup = guest_startup_lower_ms(evidence["boot"])
+        try:
+            startup = guest_startup_lower_ms(evidence["boot"])
+        except TimingConflict as exc:
+            source = boot_sources.get(row["id"]) if boot_sources else None
+            detail = f", {source}" if source else ""
+            raise TimingConflict(f"{exc} at audit-{slot}{detail}") from None
         for check in ("archive", "boot"):
             if (require_pairs_from is None or index < require_pairs_from) and "elapsedMs" not in evidence[check]:
                 if check == "boot" and startup:
@@ -3143,7 +3156,7 @@ def _redundant_baselines(traces, outcomes, durations, startup, timeline):
 
 
 def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), failure_pairs=False,
-                        baseline_context_only=False,
+                        baseline_context_only=False, boot_sources=None,
                         request_digest=None, comparison_scope=None, require_amount=False,
                         request_deltas=False, request_baseline_deltas=False,
                         request_best_baseline_deltas=False, include_direction=False):
@@ -3176,7 +3189,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
     require_from = offset + start if paired_costs and request_digest is None else None
     clock_slots = [int(row["id"][6:]) for row in clock_prefix] + slots
     durations = validated_durations([*clock_prefix, *rows], clock_slots,
-                                    require_pairs_from=require_from, timeline=timeline)
+                                    require_pairs_from=require_from, timeline=timeline,
+                                    boot_sources=boot_sources)
     if offset:
         del timeline[:offset]
         durations = {key: value for key, value in durations.items() if key[0] >= slots[0]}
