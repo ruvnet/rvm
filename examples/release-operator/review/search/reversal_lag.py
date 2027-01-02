@@ -542,6 +542,13 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     the recorded order, holding durations fixed. This conservative test
     omits the field if already settled or no shared witness is found.
     It establishes neither a percentage nor a gain against a baseline.
+    strict_saving_after_any_run_omission tests whether this direction
+    survives dropping any one consecutive failure run from scores only.
+    For settings with only avoided passing checks, it counts the smallest
+    sets of up to two missing readings that would suffice if positive,
+    and gives the earliest such set. Zero additional readings means the
+    existing evidence already suffices. Absence makes no claim. Adjacent
+    failures share one run, without assuming a common cause.
     In bounds mode, baseline_tie_conditions.excess_delay_bounds gives
     each possible rival's upper bound on total extra delay relative to
     the guaranteed fastest traces. maximum_ms is an exact rational string.
@@ -2831,6 +2838,55 @@ def shared_saving_witnesses(groups, recorded_first, durations):
             for slot in sorted(common or ()) if (slot, recorded_first[slot]) not in durations]
 
 
+def run_saving_witnesses(groups, runs, recorded_first, durations, startup_bounds):
+    """Find up to two positive readings sufficient across all run omissions."""
+    run_of = {slot: run[0] for run in runs for slot in run}
+    if len(set(run_of.values())) < 2:
+        return None
+
+    # With no opposing terms a setting needs a strictly positive saving
+    # in two distinct runs. Removing either leaves the other intact.
+    constraints = []
+    candidates = set()
+    for group in groups:
+        comparison = group["versus_recorded_failure_order"]
+        if (comparison["unknown_order_slots"] or comparison["passing_check_added_slots"]
+                or comparison["joint_failure_reordered_slots"]):
+            return None
+        positive = set()
+        missing = set()
+        for slot in comparison["passing_check_avoided_slots"]:
+            check = recorded_first[slot]
+            measured = durations.get((slot, check))
+            floor_ms = startup_bounds.get(slot) if check == "boot" else None
+            if (measured if measured is not None else floor_ms or 0) > 0:
+                positive.add(run_of[slot])
+            elif measured is None:
+                missing.add(slot)
+        if len(positive) < 2:
+            missing = {s for s in missing if run_of[s] not in positive}
+            if len(positive | {run_of[s] for s in missing}) < 2:
+                return None
+            constraints.append((positive, missing))
+            candidates.update(missing)
+
+    # At most 64 retained slots. Count alternatives without emitting
+    # the quadratic list. All settings must share the same evidence.
+    for size in range(3):
+        count = 0
+        for choice in combinations(sorted(candidates), size):
+            if all(len(known | {run_of[s] for s in choice if s in missing}) >= 2
+                   for known, missing in constraints):
+                if not count:
+                    example = [{"id": f"audit-{s}", "field": recorded_first[s] + "ElapsedMs"}
+                               for s in choice]
+                count += 1
+        if count:
+            return {"minimum_additional_positive_timings": size, "choices": count,
+                    "example": example}
+    return None
+
+
 def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds, timeline=()):
     """Explain unresolved ties when one trace minimizes work by inclusion.
 
@@ -3706,6 +3762,10 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         witnesses = shared_saving_witnesses(ranked_groups, recorded_first, durations)
         if witnesses:
             report["strict_saving_vs_recorded_if_positive"] = witnesses
+        robust = run_saving_witnesses(ranked_groups, (run for run, _, _ in omissions),
+                                      recorded_first, durations, startup_bounds)
+        if robust:
+            report["strict_saving_after_any_run_omission"] = robust
         report["cold64_split_bounds"] = cold64_split_bounds(outcomes)
         report["reversal_recovery_horizon"] = reversal_recovery_horizon(slots, outcomes)
         # Only list settings changed on scored rows. This is a sensitivity
