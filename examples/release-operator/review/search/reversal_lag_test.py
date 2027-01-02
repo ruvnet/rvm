@@ -1617,6 +1617,67 @@ class ReversalTests(unittest.TestCase):
             with self.subTest(latency=latency, cost=cost), self.assertRaises(ValueError):
                 replay(snapshot(64, latency, cost), current)
 
+    def test_sequential_conflict_traces_only_unabsorbed_timing_sources(self):
+        import hashlib
+        import json
+        from reversal_lag import TimingConflict, replay_timing_files
+
+        def sha(raw):
+            return hashlib.sha256(raw).hexdigest()
+
+        def reply(snapshot, slot, **fields):
+            return json.dumps(dict(model="full-check-elapsed-ms-v1", checkpointSha256=sha(snapshot),
+                                   rows=[dict(id=f"audit-{slot}", **fields)])).encode()
+
+        rows = [probe_row(i) for i in range(1, 66)]
+        for i, check in ((33, "archive"), (34, "archive"), (35, "boot")):
+            del rows[i - 1]["evidence"][check]["elapsedMs"]
+        rows[34]["verifiedAt"] = "1970-01-09T18:00:00.003Z"
+
+        # The long archive and 1 ms boot carry 1 ms into slot 35.
+        # A further 1 + 2 ms reaches its excluded completion endpoint.
+        for anchored in (False, True):
+            if anchored:
+                rows[33]["verifiedAt"] = "1970-01-09T18:00:00.001Z"
+            old = json.dumps(dict(schema=1, generation=64, lastSlot=64, receipts=rows[:-1])).encode()
+            now = json.dumps(dict(schema=1, generation=65, lastSlot=65, receipts=rows[1:])).encode()
+            idle = reply(old, 33, archiveElapsedMs=1)
+            carried = reply(old, 34, archiveElapsedMs=21_600_000)
+            agreement = reply(now, 34, archiveElapsedMs=21_600_000)
+            boot = reply(now, 35, bootElapsedMs=2)
+            sources = [idle, carried, agreement]
+            for options in ({}, dict(bounds_only=True), dict(request_pairs=True)):
+                with self.assertRaisesRegex(TimingConflict, "completion interval at audit-35") as exc:
+                    replay_timing_files(now, sources + [boot], earlier_checkpoints=[old], **options)
+                message = str(exc.exception)
+                self.assertIn(f"boot at audit-35, timing row 0 of {sha(boot)}", message)
+                self.assertNotIn(sha(idle), message)
+                self.assertNotIn(sha(agreement), message)
+                # An equally late recorded finish independently fixes the
+                # next start even if the earlier archive claim is removed.
+                if anchored:
+                    self.assertNotIn(sha(carried), message)
+                else:
+                    self.assertIn(f"archive at audit-34, timing row 0 of {sha(carried)}", message)
+                    self.assertIn(f"source index 33 in checkpoint {sha(old)}", message)
+                    self.assertIn(f"target index 32 in checkpoint {sha(now)}", message)
+            replay_timing_files(now, sources + [reply(now, 35, bootElapsedMs=1.999)],
+                                earlier_checkpoints=[old])
+
+        # A measured boot equal to its startup floor adds no delay.
+        # Only the separately supplied archive can explain this overrun.
+        row = probe_row(1)
+        row["verifiedAt"] = "1970-01-01T06:00:00.001Z"
+        for check in ("archive", "boot"):
+            del row["evidence"][check]["elapsedMs"]
+        snapshot = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        floor = reply(snapshot, 1, bootElapsedMs=0.5)
+        archive = reply(snapshot, 1, archiveElapsedMs=1.5)
+        with self.assertRaisesRegex(TimingConflict, "completion interval at audit-1") as exc:
+            replay_timing_files(snapshot, [floor, archive])
+        self.assertIn(sha(archive), str(exc.exception))
+        self.assertNotIn(sha(floor), str(exc.exception))
+
     def test_impossible_boot_identifies_first_timing_source_across_windows(self):
         import hashlib
         import json
