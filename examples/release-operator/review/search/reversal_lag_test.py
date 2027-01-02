@@ -2223,6 +2223,47 @@ class ReversalTests(unittest.TestCase):
         rows[2]["evidence"]["archive"]["elapsedMs"] = 14_400_005
         self.assertEqual(target(), dict(ruled_out=None, witnesses=[]))
 
+    def test_tie_request_tracks_only_remaining_terms_in_the_target_snapshot(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{2*i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=i != 39),
+                                   boot=dict(ok=i not in (61, 63, 65, 66)))) for i in range(1, 74)]
+
+        def snapshot(n):
+            return json.dumps(dict(schema=1, generation=n, lastSlot=2*n, receipts=rows[n-64:n])).encode()
+
+        target = snapshot(73)
+        digest = hashlib.sha256(target).hexdigest()
+
+        def bounds(*files):
+            return replay_timing_files(target, files, earlier_checkpoints=[snapshot(64)],
+                                       baseline_context_only=True, bounds_only=True)
+
+        def reply(request, value, **overrides):
+            row, = request["rows"]
+            return json.dumps(dict(request, rows=[dict(row, archiveElapsedMs=value, **overrides)])).encode()
+
+        request = bounds()["baseline_tie_conditions"]["next_timing_request"]
+        row, = request["rows"]
+        self.assertEqual(row, dict(id="audit-122", receiptIndex=51, checkpointSha256=digest,
+                                   fields=["archiveElapsedMs"], archiveOk=True, bootOk=False,
+                                   order=["archive", "boot"]))
+        for changed in (dict(receiptIndex=60), dict(bootOk=True), dict(order=["boot", "archive"])):
+            with self.assertRaisesRegex(ValueError, "Source mismatch"):
+                bounds(reply(request, 1, **changed))
+        resolved = bounds(reply(request, 1))
+        self.assertNotIn("baseline_tie_conditions", resolved)
+        self.assertEqual(resolved["bounded_best_baselines"]["fixed_duration"], ["cold64"])
+        zero = reply(request, 0)
+        ties = bounds(zero)["baseline_tie_conditions"]
+        self.assertEqual(ties["guaranteed"], ["cold64", "raw64"])
+        second = ties["next_timing_request"]
+        self.assertEqual(second["rows"][0]["id"], "audit-126")
+        self.assertNotIn("baseline_tie_conditions", bounds(zero, reply(second, 1)))
+
     def test_baseline_tie_conditions_match_enumerated_full_durations(self):
         from reversal_lag import baseline_tie_conditions
 
