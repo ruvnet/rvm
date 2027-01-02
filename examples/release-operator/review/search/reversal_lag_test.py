@@ -1423,9 +1423,9 @@ class ReversalTests(unittest.TestCase):
                        "--checkpoint", str(path), "--failure-pairs", "--timings", str(other)]
             other.write_text(json.dumps(timing))
             result = subprocess.run(command, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.returncode, 2)
             self.assertEqual(result.stdout, b"")
-            self.assertIn(b"archive elapsedMs at audit-2", result.stderr)
+            self.assertEqual(result.stderr, b"Missing archive elapsedMs at audit-2\n")
             timing["rows"][1]["archiveElapsedMs"] = 4
             other.write_text(json.dumps(timing))
             report = json.loads(subprocess.check_output(command))
@@ -4510,6 +4510,42 @@ class ReversalTests(unittest.TestCase):
             state = single(slot)
             self.assertEqual(companion(state)["paired_costs"]["cases"], 1)
             self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 1)
+
+    def test_unreadable_replay_inputs_keep_argument_positions_and_hide_paths(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            missing = root / "private-name\nforged-message"
+            checkpoint = root / "target"
+            snapshot = json.dumps(dict(schema=1, generation=1, lastSlot=1,
+                                       receipts=[probe_row(1)])).encode() + b"\n"
+            checkpoint.write_bytes(snapshot)
+            digest = hashlib.sha256(snapshot).hexdigest()
+            reply = root / "reply"
+            reply.write_text(json.dumps(dict(model="full-check-elapsed-ms-v1", checkpointSha256=digest,
+                                             rows=[dict(id="audit-1", archiveElapsedMs=1)])))
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")), "--checkpoint"]
+            joined = [checkpoint, "--paired-costs", "--timings", reply]
+            # A complete pair and a repeated reply must not hide an unreadable third input.
+            for args, reason in (
+                ([missing], "Cannot read checkpoint (ENOENT)"),
+                ([missing, "--timing-bounds"], "Cannot read checkpoint (ENOENT)"),
+                (joined + ["--earlier-checkpoint", root],
+                 f"Cannot read earlier checkpoint 1 (EISDIR) for checkpoint SHA256 {digest}"),
+                (joined + ["--timings", reply, "--timings", missing],
+                 f"Cannot read timing file 3 (ENOENT) for checkpoint SHA256 {digest}"),
+            ):
+                with self.subTest(reason=reason):
+                    result = subprocess.run(command + args, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr, reason + "\n")
 
     def test_replay_parse_errors_identify_exact_input_without_echoing_data(self):
         import hashlib
