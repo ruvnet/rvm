@@ -1617,6 +1617,43 @@ class ReversalTests(unittest.TestCase):
             with self.subTest(latency=latency, cost=cost), self.assertRaises(ValueError):
                 replay(snapshot(64, latency, cost), current)
 
+    def test_impossible_boot_identifies_first_timing_source_across_windows(self):
+        import hashlib
+        import json
+        from reversal_lag import TimingConflict, replay_timing_files
+
+        def sha(raw):
+            return hashlib.sha256(raw).hexdigest()
+
+        def reply(snapshot, index, elapsed):
+            claims = [dict(id="audit-2", archiveElapsedMs=1),
+                      dict(id="audit-34", receiptIndex=index, bootElapsedMs=elapsed)]
+            return json.dumps(dict(model="full-check-elapsed-ms-v1",
+                                   checkpointSha256=sha(snapshot), rows=claims)).encode()
+
+        rows = [probe_row(i) for i in range(1, 66)]
+        boot = rows[33]["evidence"]["boot"]
+        del boot["elapsedMs"]
+        boot["bootMs"] = 1200
+        old = json.dumps(dict(schema=1, generation=64, lastSlot=64, receipts=rows[:-1])).encode()
+        now = json.dumps(dict(schema=1, generation=65, lastSlot=65, receipts=rows[1:])).encode()
+        first = reply(old, 33, 1199.49)
+        same = reply(now, 32, 1199.49)
+        for options in ({}, dict(bounds_only=True), dict(baseline_context_only=True)):
+            with self.assertRaisesRegex(TimingConflict, "guest startup") as caught:
+                replay_timing_files(now, [first, same], earlier_checkpoints=[old], **options)
+            message = str(caught.exception)
+            self.assertIn("audit-34", message)
+            self.assertIn(f"timing row 1 of {sha(first)}", message)
+            self.assertIn(f"source index 33 in checkpoint {sha(old)}", message)
+            self.assertIn(f"target index 32 in checkpoint {sha(now)}", message)
+            self.assertNotIn(sha(same), message)
+
+        # Exactly the floor is possible because the guest clock rounds to ms.
+        replay_timing_files(now, [reply(old, 33, 1199.5)], earlier_checkpoints=[old])
+        with self.assertRaisesRegex(TimingConflict, "Conflicting boot duration"):
+            replay_timing_files(now, [first, reply(now, 32, 1199.5)], earlier_checkpoints=[old])
+
     def test_overlap_compares_full_durations_by_exact_value(self):
         import hashlib
         import json
