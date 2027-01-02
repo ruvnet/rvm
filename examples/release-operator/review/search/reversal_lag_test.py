@@ -2223,6 +2223,43 @@ class ReversalTests(unittest.TestCase):
         rows[2]["evidence"]["archive"]["elapsedMs"] = 14_400_005
         self.assertEqual(target(), dict(ruled_out=None, witnesses=[]))
 
+    def test_baseline_tie_conditions_match_enumerated_full_durations(self):
+        from reversal_lag import baseline_tie_conditions
+
+        # Both checks can supply the extra work. A common penalty at
+        # slot 9 cancels even if its duration is missing.
+        failures = {2: (True, False), 5: (False, True), 9: (True, False)}
+        orders = {name: dict(archive_first_failed_slots=slots, unresolved_failed_slots=[])
+                  for name, slots in (("cold64", [5, 9]), ("raw64", [2, 5, 9]), ("legacy4", [2, 9]))}
+
+        def explain(known=None, startup=0):
+            return baseline_tie_conditions(orders, set(failures), failures, known or {}, {5: startup})
+
+        a = dict(slot=2, check="archive")
+        b = dict(slot=5, check="boot")
+        report = explain()
+        self.assertEqual(report["guaranteed"], ["cold64"])
+        self.assertEqual(report["single_positive_deciders"], [a])
+        self.assertEqual(report["also_fastest_if_all_zero"], {"raw64": [a], "legacy4": [a, b]})
+        for x, y in product((0, 1, 50), repeat=2):
+            values = {(2, "archive"): x, (5, "boot"): y}
+            predicted = set(report["guaranteed"])
+            for name, fields in report["also_fastest_if_all_zero"].items():
+                if all(values[f["slot"], f["check"]] == 0 for f in fields):
+                    predicted.add(name)
+            costs = {"cold64": 7, "raw64": 7 + x, "legacy4": 7 + x + y}
+            self.assertEqual(predicted, {n for n, cost in costs.items() if cost == min(costs.values())})
+        partial = explain({(2, "archive"): 0})
+        self.assertEqual(partial["guaranteed"], ["cold64", "raw64"])
+        self.assertEqual(partial["single_positive_deciders"], [b])
+        self.assertEqual(explain(startup=0.5)["also_fastest_if_all_zero"], {"raw64": [a]})
+        self.assertIsNone(explain({(2, "archive"): 1}))
+        orders["raw64"]["unresolved_failed_slots"] = [2]
+        self.assertIsNone(explain())
+        orders["raw64"]["unresolved_failed_slots"] = []
+        failures[2] = (False, False)
+        self.assertIsNone(explain())
+
     def test_baseline_target_exclusion_needs_one_strict_witness(self):
         import json
         from reversal_lag import replay_timing_files
