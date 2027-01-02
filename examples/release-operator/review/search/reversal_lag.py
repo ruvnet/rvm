@@ -2768,7 +2768,11 @@ def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds)
     # A complete equal pair cancels even with unresolved order. Otherwise
     # all baselines must choose the same known first check for it to cancel.
     joint = {s for s in failed if not any(outcomes[s])}
-    exclusive = failed - joint
+    # When only one check fails, either order pays for that failure.
+    # An observed zero for the passing check makes the order immaterial
+    # even if older history is missing. Keep the actual decision unresolved.
+    exclusive = {s for s in failed - joint
+                 if durations.get((s, "archive" if outcomes[s][0] else "boot")) != 0}
     if not exclusive:
         return None
     order_sensitive = {s for s in joint if (s, "archive") not in durations
@@ -2787,7 +2791,7 @@ def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds)
         for slot in exclusive:
             index = 0 if slot in first else 1
             key = (slot, ("archive", "boot")[index])
-            if outcomes[slot][index] and durations.get(key) != 0:
+            if outcomes[slot][index]:
                 extra.add(key)
         penalties[name] = extra
 
