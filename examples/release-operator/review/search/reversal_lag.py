@@ -481,6 +481,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     original scored slots. Both modes retain all clock constraints.
     All newly scored receipts must have complete pairs and a recorded order.
     In failure_pairs mode, passing outcomes supply context only.
+    A rejected companion schema, binding or duration identifies the
+    original timing argument position and SHA256 of the supplied bytes.
+    Missing measurements are attributed to the audit, not to a partial file.
     Timing requests include archiveOk and bootOk and preserve verifiedAt,
     order, bootMs and the recorded delivery identity when present.
     Preserve archiveSha256 and debianVersion for successful probes only.
@@ -716,12 +719,13 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
             if isinstance(origin, str) and origin in windows:
                 rows, shift = windows[origin]
                 merge_timing_rows(rows, origin, timing, target=receipts, shift=shift,
-                                  first_sources=first_sources, target_hash=digest, file_hash=file_hash)
+                                  first_sources=first_sources, target_hash=digest, file_hash=file_hash,
+                                  file_index=index)
                 if timing["rows"]:
                     unused.discard(origin)
             else:
                 merge_timing_rows(receipts, digest, timing, first_sources=first_sources,
-                                  target_hash=digest, file_hash=file_hash)
+                                  target_hash=digest, file_hash=file_hash, file_index=index)
             # All claims now match their snapshot and target. A later
             # complete file can remove the need to join two partial ones.
             for row in timing["rows"]:
@@ -827,49 +831,63 @@ class TimingConflict(ValueError):
     """Measured work contradicts another claim or the recorded audit clock."""
 
 
+def valid_elapsed_ms(value):
+    """Apply the same range and underflow checks before merging or scoring."""
+    return (type(value) in (int, float, Decimal) and 0 <= value <= 86_400_000
+            and (value == 0 or float(value) != 0))
+
+
 def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0,
-                      first_sources=None, target_hash=None, file_hash=None):
+                      first_sources=None, target_hash=None, file_hash=None, file_index=None):
     """IDs must be unique within a file. Across files, shared values must agree."""
+    def invalid(reason):
+        # Use the argument position before deduplication and the digest
+        # computed from original bytes. Never echo a claimed hash or ID.
+        if file_index is not None:
+            return InvalidAuditRecord(f"{reason} in timing file {file_index} SHA256 {file_hash}")
+        return InvalidAuditRecord(reason)
+
     if not isinstance(timing, dict) or timing.get("model") != "full-check-elapsed-ms-v1":
-        raise ValueError("Unsupported timing model")
+        raise invalid("Unsupported timing model")
     if timing.get("checkpointSha256") != digest:
-        raise ValueError("Checkpoint digest mismatch")
+        raise invalid("Checkpoint digest mismatch")
     rows = timing.get("rows")
     if not isinstance(rows, list) or len(rows) > len(receipts):
-        raise ValueError("Invalid checkpoint or timing row count")
+        raise invalid("Invalid checkpoint or timing row count")
 
     by_id = {}
     for index, receipt in enumerate(receipts):
         receipt_id = receipt.get("id") if isinstance(receipt, dict) else None
         if not isinstance(receipt_id, str) or receipt_id in by_id:
-            raise ValueError("Invalid or duplicate receipt ID")
+            raise InvalidAuditRecord(f"Invalid or duplicate receipt ID in checkpoint SHA256 {digest}")
         by_id[receipt_id] = index
 
     fields = {"archiveElapsedMs": "archive", "bootElapsedMs": "boot"}
     for row_number, row in enumerate(rows):
         receipt_id = row.get("id") if isinstance(row, dict) else None
         if not isinstance(receipt_id, str) or receipt_id not in by_id:
-            raise ValueError(f"Unknown or duplicate receipt in timing row {row_number}")
+            raise invalid(f"Unknown or duplicate receipt in timing row {row_number}")
         index = by_id.pop(receipt_id)
         position = row.get("receiptIndex", index)
         if (type(position) is not int or position != index
                 or row.get("checkpointSha256", digest) != digest):
-            raise ValueError(f"Source mismatch in timing row {row_number}")
+            raise invalid(f"Source mismatch in timing row {row_number}")
         supplied = fields.keys() & row.keys()
         requested = row.get("fields", list(fields))
         if (not supplied or not isinstance(requested, list)
                 or not all(isinstance(key, str) and key in fields for key in requested)
                 or len(set(requested)) != len(requested) or not supplied.issubset(requested)):
-            raise ValueError(f"Invalid diagnostic fields in timing row {row_number}")
+            raise invalid(f"Invalid diagnostic fields in timing row {row_number}")
 
         if index < shift:
-            raise ValueError(f"Timing row {row_number} refers to an evicted receipt")
+            raise invalid(f"Timing row {row_number} refers to an evicted receipt")
         destination = receipts if target is None else target
         receipt = destination[index - shift]
         evidence = receipt.get("evidence")
         if not isinstance(evidence, dict) or not all(
                 isinstance(evidence.get(check), dict) for check in fields.values()):
-            raise ValueError(f"Missing diagnostic in timing row {row_number}")
+            raise InvalidAuditRecord(f"Missing diagnostic in timing row {row_number} "
+                                     f"for checkpoint SHA256 {target_hash or digest}")
 
         # Legacy rows omit these bindings. If supplied, match the recorded
         # attempt before attaching even a partial or redundant measurement.
@@ -882,15 +900,15 @@ def merge_timing_rows(receipts, digest, timing, *, target=None, shift=0,
                     or (field == "delivery" and not same_receipt(row[field], recorded[key]))
                     or (key == "ok" and type(row[field]) is not bool)
                     or (field == "bootMs" and type(row[field]) not in (int, Decimal))):
-                raise ValueError(f"Source mismatch in timing row {row_number}")
+                raise invalid(f"Source mismatch in timing row {row_number}")
         # Report simultaneous conflicts in a stable diagnostic order.
         for key, check in fields.items():
             if key not in supplied:
                 continue
             result = evidence[check]
             value = row[key]
-            if type(value) not in (int, Decimal):
-                raise ValueError(f"Invalid {check} duration in timing row {row_number}")
+            if type(value) not in (int, Decimal) or not valid_elapsed_ms(value):
+                raise invalid(f"Invalid {check} duration in timing row {row_number}")
             # The same receipt can move between indices in overlapping files.
             coordinate = (index - shift, check)
             if "elapsedMs" not in result:
@@ -987,9 +1005,8 @@ def validated_durations(rows, slots, *, require_pairs_from=None, timeline=None,
                     earliest += Fraction(startup)
                 continue
             elapsed = evidence[check].get("elapsedMs")
-            if (type(elapsed) not in (int, float, Decimal) or not 0 <= elapsed <= 86_400_000
-                    or (elapsed != 0 and float(elapsed) == 0)):
-                raise ValueError(f"Missing or invalid {check} elapsedMs at audit-{slot}")
+            if not valid_elapsed_ms(elapsed):
+                raise InvalidAuditRecord(f"Missing or invalid {check} elapsedMs at audit-{slot}")
             durations[slot, check] = Fraction(elapsed) if elapsed else Fraction(0)
             earliest += durations[slot, check]
             # A boot exactly at its startup floor adds no work beyond
