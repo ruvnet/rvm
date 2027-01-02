@@ -4556,6 +4556,80 @@ class ReversalTests(unittest.TestCase):
                     self.assertNotIn("private", run.stderr)
                     self.assertNotIn(directory, run.stderr)
 
+    def test_rejected_timing_reply_names_exact_file_after_duplicate(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        def sha(raw):
+            return hashlib.sha256(raw).hexdigest()
+
+        row = probe_row(1)
+        del row["evidence"]["archive"]["elapsedMs"]
+        raw = json.dumps(dict(schema=1, generation=1, lastSlot=1, receipts=[row])).encode()
+        header = dict(model="full-check-elapsed-ms-v1", checkpointSha256=sha(raw))
+
+        def reply(**fields):
+            claim = dict(id="audit-1", archiveElapsedMs=3)
+            claim.update(fields)
+            return json.dumps(dict(header, rows=[claim])).encode() + b"\n"
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint, first, bad = (root / name for name in ("snapshot", "one", "private"))
+            checkpoint.write_bytes(raw)
+            first.write_bytes(reply(bootElapsedMs=1))
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")),
+                       "--checkpoint", checkpoint, "--paired-costs", "--timings", first,
+                       "--timings", first, "--timings", bad]
+            for data, reason in (
+                    (reply(order=["private", "boot"]), "Source mismatch in timing row 0"),
+                    (reply(id="private"), "Unknown or duplicate receipt in timing row 0"),
+                    (reply(fields=["private"]), "Invalid diagnostic fields in timing row 0"),
+                    (reply().replace(sha(raw).encode(), b"private"), "Checkpoint digest mismatch"),
+                    (reply().replace(b"full-check-elapsed-ms-v1", b"private"), "Unsupported timing model"),
+                    (reply(archiveElapsedMs=True), "Invalid archive duration in timing row 0")):
+                with self.subTest(reason=reason):
+                    bad.write_bytes(data)
+                    result = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr, f"{reason} in timing file 3 SHA256 {sha(data)}\n")
+
+    def test_bad_duration_traces_old_reply_without_blame_for_incomplete_pairs(self):
+        import hashlib
+        import json
+        from reversal_lag import InvalidAuditRecord, replay_timing_files
+
+        def sha(raw):
+            return hashlib.sha256(raw).hexdigest()
+
+        rows = [probe_row(i) for i in range(1, 66)]
+        del rows[33]["evidence"]["archive"]["elapsedMs"]
+        old = json.dumps(dict(schema=1, generation=64, lastSlot=64, receipts=rows[:-1])).encode()
+        now = json.dumps(dict(schema=1, generation=65, lastSlot=65, receipts=rows[1:])).encode()
+        header = dict(model="full-check-elapsed-ms-v1", checkpointSha256=sha(old))
+        first = json.dumps(dict(header, rows=[dict(id="audit-2", bootElapsedMs=1)])).encode()
+        claim = dict(id="audit-34", receiptIndex=33, archiveElapsedMs="duration")
+        template = json.dumps(dict(header, rows=[claim])).encode()
+        for value in (b"-1", b"86400000.000000001", b"1e-400"):
+            reply = template.replace(b'"duration"', value)
+            for opts in ({}, dict(request_pairs=True), dict(bounds_only=True)):
+                with self.subTest(value=value, options=opts), self.assertRaises(InvalidAuditRecord) as error:
+                    replay_timing_files(now, [first, reply], earlier_checkpoints=[old], **opts)
+                self.assertEqual(str(error.exception),
+                                 f"Invalid archive duration in timing row 0 in timing file 2 SHA256 {sha(reply)}")
+
+        with self.assertRaises(InvalidAuditRecord) as error:
+            replay_timing_files(now, [first], earlier_checkpoints=[old])
+        self.assertEqual(str(error.exception), "Missing or invalid archive elapsedMs at audit-34")
+        valid = template.replace(b'"duration"', b"0")
+        result = replay_timing_files(now, [first, valid], earlier_checkpoints=[old])
+        self.assertEqual(result["paired_costs"]["cases"], 32)
+
     def test_embedded_replay_rejects_nonfinite_json_before_scoring(self):
         import json
         import subprocess
