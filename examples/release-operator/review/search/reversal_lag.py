@@ -2764,15 +2764,27 @@ def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds)
     zeros. If a trace has no extra work, a rival ties exactly when all
     its remaining terms are zero. Never impute a missing measurement.
     """
-    if not failed or any(not any(outcomes[s]) for s in failed):
+    # On a joint failure only the first check contributes to delay.
+    # A complete equal pair cancels even with unresolved order. Otherwise
+    # all baselines must choose the same known first check for it to cancel.
+    joint = {s for s in failed if not any(outcomes[s])}
+    exclusive = failed - joint
+    if not exclusive:
         return None
+    order_sensitive = {s for s in joint if (s, "archive") not in durations
+                       or durations[s, "archive"] != durations.get((s, "boot"))}
+    joint_first = None
     penalties = {}
     for name, row in orders.items():
-        if failed.intersection(row["unresolved_failed_slots"]):
+        if (exclusive | order_sensitive).intersection(row["unresolved_failed_slots"]):
             return None
         first = set(row["archive_first_failed_slots"])
+        chosen = first & order_sensitive
+        if joint_first is not None and chosen != joint_first:
+            return None
+        joint_first = chosen
         extra = set()
-        for slot in failed:
+        for slot in exclusive:
             index = 0 if slot in first else 1
             key = (slot, ("archive", "boot")[index])
             if outcomes[slot][index] and durations.get(key) != 0:
