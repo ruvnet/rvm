@@ -536,6 +536,12 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     settings whose opposite reversal lag changes are listed. The first
     affected and permanently unaffected offsets count extra paired passes.
     No forecast supplies timing observations or changes the scored history.
+    In bounds mode, strict_saving_vs_recorded_if_positive lists alternative
+    missing timings. Any one valid positive reading would prove that every
+    grid setting strictly reduces total delay to first failure compared with
+    the recorded order, holding durations fixed. This conservative test
+    omits the field if already settled or no shared witness is found.
+    It establishes neither a percentage nor a gain against a baseline.
     In bounds mode, baseline_tie_conditions.excess_delay_bounds gives
     each possible rival's upper bound on total extra delay relative to
     the guaranteed fastest traces. maximum_ms is an exact rational string.
@@ -2802,6 +2808,29 @@ def shared_history_delta(slots, outcomes, evicted, name, orders, candidate, dura
     return result
 
 
+def shared_saving_witnesses(groups, recorded_first, durations):
+    """Find single positive readings sufficient for all unresolved settings."""
+    common = None
+    for group in groups:
+        direction = group["delay_direction"]
+        if direction is None:
+            return []  # Missing recorded failure order.
+        if direction["fixed_duration"] == "faster":
+            continue  # Already strict under every feasible completion.
+        comparison = group["versus_recorded_failure_order"]
+        if (comparison["passing_check_added_slots"] or
+                comparison["joint_failure_reordered_slots"]):
+            return []  # A positive reading alone might not cover the loss.
+        # Only avoided passing checks remain. Each contributes a nonnegative
+        # saving, so one strictly positive term suffices for this group.
+        avoided = set(comparison["passing_check_avoided_slots"])
+        common = avoided if common is None else common & avoided
+        if not common:
+            return []
+    return [{"id": f"audit-{slot}", "field": recorded_first[slot] + "ElapsedMs"}
+            for slot in sorted(common or ()) if (slot, recorded_first[slot]) not in durations]
+
+
 def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds, timeline=()):
     """Explain unresolved ties when one trace minimizes work by inclusion.
 
@@ -3674,6 +3703,9 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
         "unknown_order_slots": sorted(compared - known), "groups": traces,
     }
     if include_direction:
+        witnesses = shared_saving_witnesses(ranked_groups, recorded_first, durations)
+        if witnesses:
+            report["strict_saving_vs_recorded_if_positive"] = witnesses
         report["cold64_split_bounds"] = cold64_split_bounds(outcomes)
         report["reversal_recovery_horizon"] = reversal_recovery_horizon(slots, outcomes)
         # Only list settings changed on scored rows. This is a sensitivity
