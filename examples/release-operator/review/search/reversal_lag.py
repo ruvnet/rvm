@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from functools import lru_cache
 from itertools import accumulate, combinations
@@ -345,20 +345,38 @@ def exclusive_failure_runs(archive_only, boot_only, correct_slots, outcomes_by_s
     return sorted(runs, key=lambda run: run["start_slot"])
 
 
+class InvalidAuditRecord(ValueError):
+    """Structural error with source coordinates safe to show in the CLI."""
+
+
 def unique_checkpoint_members(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise ValueError("Duplicate checkpoint member")
+        raise InvalidAuditRecord("Duplicate checkpoint member")
     return result
 
 
-def parse_replay_json(raw):
-    """Use the same strict JSON and decimal precision for every replay input."""
+def parse_replay_json(raw, *, source="checkpoint"):
+    """Identify a rejected input by its original bytes, never by a local path."""
     def reject_constant(_):
-        raise ValueError("Nonfinite JSON number")
+        raise InvalidAuditRecord("Nonfinite JSON number")
 
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_checkpoint_members,
-                      parse_float=Decimal, parse_constant=reject_constant)
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_checkpoint_members,
+                          parse_float=Decimal, parse_constant=reject_constant)
+    except InvalidAuditRecord as exc:
+        # Only the fixed messages from the two hooks are safe to display.
+        reason = str(exc)
+    except UnicodeDecodeError as exc:
+        reason = f"Invalid UTF-8 at byte {exc.start}"
+    except json.JSONDecodeError as exc:
+        reason = f"Invalid JSON at line {exc.lineno}, column {exc.colno}"
+    except (InvalidOperation, ValueError):
+        # Decimal exponent overflow or Python's integer digit limit.
+        reason = "Unrepresentable JSON number"
+    except RecursionError:
+        reason = "JSON nesting too deep"
+    raise InvalidAuditRecord(f"{reason} in {source} SHA256 {hashlib.sha256(raw).hexdigest()}")
 
 
 def replay_timing_file(checkpoint_bytes, timing_bytes):
@@ -643,8 +661,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
         raise ValueError("Invalid checkpoint receipt count")
 
     def snapshots():
-        for raw in earlier_checkpoints:
-            yield hashlib.sha256(raw).hexdigest(), parse_replay_json(raw)
+        for index, raw in enumerate(earlier_checkpoints, 1):
+            state = parse_replay_json(raw, source=f"earlier checkpoint {index}")
+            yield hashlib.sha256(raw).hexdigest(), state
 
     windows, history = timing_windows(checkpoint, snapshots())
     if recover_warmup and baseline_context_only:
@@ -663,10 +682,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     # A later agreement must not overwrite its provenance.
     first_sources = {}
     witnesses = {}
-    for raw in sources:
+    for index, raw in enumerate(sources, 1):
         file_hash = hashlib.sha256(raw).hexdigest()
         if file_hash not in hashes:
-            timing = parse_replay_json(raw)
+            timing = parse_replay_json(raw, source=f"timing file {index}")
             origin = timing.get("checkpointSha256") if isinstance(timing, dict) else None
             if isinstance(origin, str) and origin in windows:
                 rows, shift = windows[origin]
@@ -2096,10 +2115,6 @@ def persistence_scenarios(slots, outcomes, start):
         scenarios.append({"start_slot": slots[i], "failed_check": "archive" if archive_failed else "boot",
                           "first_match_lag_if_persistent": lags})
     return scenarios
-
-
-class InvalidAuditRecord(ValueError):
-    """Structural error with source coordinates safe to show in the CLI."""
 
 
 def validate_grid_history(checkpoint, *, paired_costs=False):
