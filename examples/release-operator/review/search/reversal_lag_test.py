@@ -1584,6 +1584,39 @@ class ReversalTests(unittest.TestCase):
                 self.assertNotIn("splitPairs", complete.pop("timing_source"))
                 self.assertEqual(complete, direct)
 
+    def test_overlap_preserves_exact_review_numbers_and_hashes(self):
+        import hashlib
+        import json
+        from reversal_lag import replay_timing_files
+
+        def snapshot(n, latency="1", cost="0"):
+            rows = [probe_row(i) for i in range(n - 63, n + 1)]
+            row = rows[34 - (n - 63)]
+            field_order(row, "boot", "canary", candidate=0)
+            steps = row["evidence"]["review"]["steps"]
+            steps[-1]["latencyMs"] = 1
+            link_steps(steps)
+            steps[-1].update(latencyMs="latency", costUsd="cost")
+            raw = json.dumps(dict(schema=1, generation=n, lastSlot=n, receipts=rows))
+            return raw.replace('"latency"', latency).replace('"cost"', cost).encode()
+
+        def replay(old, current):
+            report = replay_timing_files(current, [], earlier_checkpoints=[old], baseline_context_only=True)
+            source = report.pop("timing_source")
+            self.assertEqual(source["checkpointSha256"], hashlib.sha256(current).hexdigest())
+            self.assertEqual(source["earlierCheckpointSha256s"], [hashlib.sha256(old).hexdigest()])
+            return report
+
+        old, current = snapshot(64), snapshot(65)
+        reference = replay(old, current)
+        for latency, cost in (("1.0", "0"), ("1", "0.0"), ("10e-1", "0e2")):
+            self.assertEqual(replay(snapshot(64, latency, cost), current), reference)
+            self.assertEqual(replay(old, snapshot(65, latency, cost)), reference)
+        for latency, cost in (("true", "0"), ("1", "false"), ("1", "1e-400"),
+                              ("1.00000000000000001", "0"), ("2", "0")):
+            with self.subTest(latency=latency, cost=cost), self.assertRaises(ValueError):
+                replay(snapshot(64, latency, cost), current)
+
     def test_overlap_compares_full_durations_by_exact_value(self):
         import hashlib
         import json
