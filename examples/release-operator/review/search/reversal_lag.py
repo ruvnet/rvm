@@ -536,6 +536,11 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     settings whose opposite reversal lag changes are listed. The first
     affected and permanently unaffected offsets count extra paired passes.
     No forecast supplies timing observations or changes the scored history.
+    In bounds mode, baseline_tie_conditions.excess_delay_bounds gives
+    each possible rival's upper bound on total extra delay relative to
+    the guaranteed fastest traces. maximum_ms is an exact rational string.
+    An exclusive bound cannot be reached. A null entry means at least one
+    term lacks a completion deadline. These bounds are not measurements.
     In bounds mode, baseline_tie_conditions.next_timing_request asks for
     one missing measurement from existing records. A positive value rules
     out the most remaining rivals, with earliest slot breaking ties.
@@ -2756,7 +2761,7 @@ def shared_history_delta(slots, outcomes, evicted, name, orders, candidate, dura
     return result
 
 
-def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds):
+def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds, timeline=()):
     """Explain unresolved ties when one trace minimizes work by inclusion.
 
     On exclusive failures every trace pays for the failed check. Only
@@ -2812,10 +2817,19 @@ def baseline_tie_conditions(orders, failed, outcomes, durations, startup_bounds)
     def fields(keys):
         return [dict(slot=s, check=check) for s, check in sorted(keys)]
 
+    # Remaining terms are unmeasured passing checks with zero floor,
+    # at most one per slot. Bound their sum on the same timeline so two
+    # checks cannot each claim the full slack before a shared deadline.
+    bounds = {}
+    for name, terms in possible.items():
+        upper, exclusive = _extra_duration_endpoint({s: 0 for s, _ in terms}, timeline)
+        bounds[name] = None if upper is None else dict(maximum_ms=str(upper), exclusive=exclusive)
+
     # One strictly positive reading in every rival's expression settles
     # the winner set, which may already contain several guaranteed ties.
     return dict(guaranteed=guaranteed,
                 also_fastest_if_all_zero={name: fields(keys) for name, keys in possible.items()},
+                excess_delay_bounds=bounds,
                 single_positive_deciders=fields(set.intersection(*possible.values())))
 
 
@@ -3668,7 +3682,8 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
                     joint_traces, set(group["archive_first_failed_slots"]), outcomes_by_slot,
                     durations, startup_bounds, timeline, scored=compared, decisions=decisions)
         report["bounded_best_baselines"] = winners_on(compared)
-        ties = baseline_tie_conditions(baseline_orders, failed, outcomes_by_slot, durations, startup_bounds)
+        ties = baseline_tie_conditions(baseline_orders, failed, outcomes_by_slot, durations,
+                                       startup_bounds, timeline)
         if ties:
             report["baseline_tie_conditions"] = ties
         report["baseline_run_omissions"] = [
