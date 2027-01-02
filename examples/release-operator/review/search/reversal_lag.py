@@ -607,6 +607,14 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     Otherwise preserved_startup_25pct bounds the peak saving required on
     changed passes alone, assuming logged durations apply to the baseline.
     This sensitivity calculation does not change fixed duration scores.
+    In complete paired replay, minimum_target_omissions_vs_best reports
+    the fewest consecutive failure runs whose removal from scoring loses
+    the 25% saving against the fastest frozen baseline. The fastest rule
+    can change after removal. History and all passing cases stay fixed.
+    Elapsed and v1 each use their own ranking and exact target test.
+    Missing baseline orders leave this comparison null. A zero denominator
+    leaves the corresponding percentage verdict null. Failure pairs alone
+    cannot establish a percentage. This is a sensitivity test only.
     In target_25pct_vs_best_baseline, witnesses lists individual rules
     excluding the target. If none does, joint_witness can still exclude
     it using a subset mean under shared deadlines. Its gap_ms bounds
@@ -1529,6 +1537,33 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
                                     if not all(by_slot[s]["evidence"][c]["ok"] for c in v1))
     logged_runs = [(run, terms(recorded_archive, run)) for run in failure_runs]
 
+    baseline_runs = {}
+    if best is not None and not failure_pairs:
+        for name, orders in baseline_orders.items():
+            first = set(orders["archive_first_failed_slots"])
+            baseline_runs[name] = {run[0]: terms(first, run) for run in failure_runs}
+
+    def target_vs_best(run_costs, cost, metric):
+        # Beating the minimum by 25% requires beating every comparator.
+        # A shortest counterexample for any one is therefore sufficient.
+        # Search each fixed trace, then rank again on the same omitted set.
+        parts = {start: pair[metric] for start, _, pair in run_costs}
+        choices = []
+        for name, runs in baseline_runs.items():
+            witness = minimum_target_omissions(
+                totals[name][metric], cost,
+                ((s, pair[metric], parts[s]) for s, pair in runs.items()))
+            choices.append(witness["omitted_starts"])
+        omitted = min(choices, key=lambda starts: (len(starts), sorted(starts)))
+        remaining = {name: totals[name][metric] - sum(runs[s][metric] for s in omitted)
+                     for name, runs in baseline_runs.items()}
+        fastest = min(remaining.values())
+        reduced = cost - sum(parts[s] for s in omitted)
+        return {"meets_25pct": meets_target(cost, best[metric]),
+                "omitted_starts": sorted(omitted),
+                "remaining_best_baselines": [n for n, t in remaining.items() if t == fastest],
+                "remaining_meets_25pct": meets_target(reduced, fastest)}
+
     def minimum_run_omissions(run_costs):
         """Fewest whole runs whose score removal erases the strict preference.
 
@@ -1638,6 +1673,10 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
                 "v1": minimum_target_omissions(
                     logged_v1, modeled, ((slot, b, c) for slot, (_, b), (_, c) in run_costs)),
             }
+            comparison["minimum_target_omissions_vs_best"] = {
+                "elapsed": target_vs_best(run_costs, measured, 0),
+                "v1": target_vs_best(run_costs, modeled, 1),
+            } if best is not None else None
             comparison["joint_burst_sensitivity"] = {
                 "elapsed_meets_25pct": meets_target(measured, logged),
                 "v1_meets_25pct": meets_target(modeled, logged_v1),
