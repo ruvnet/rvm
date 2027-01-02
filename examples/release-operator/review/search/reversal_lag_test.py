@@ -2629,7 +2629,12 @@ class ReversalTests(unittest.TestCase):
             row, = request["rows"]
             return json.dumps(dict(request, rows=[dict(row, archiveElapsedMs=value, **overrides)])).encode()
 
-        request = bounds()["baseline_tie_conditions"]["next_timing_request"]
+        initial = bounds()["baseline_tie_conditions"]
+        # legacy4 needs every raw64 penalty to vanish, plus three more.
+        # It cannot join cold64 alone, even though either rival can tie.
+        self.assertEqual(initial["possible_fastest_sets"], [
+            ["cold64"], ["cold64", "raw64"], ["cold64", "raw64", "legacy4"]])
+        request = initial["next_timing_request"]
         row, = request["rows"]
         self.assertEqual(row, dict(id="audit-122", receiptIndex=51, checkpointSha256=digest,
                                    fields=["archiveElapsedMs"], archiveOk=True, bootOk=False,
@@ -2643,6 +2648,8 @@ class ReversalTests(unittest.TestCase):
         zero = reply(request, 0)
         ties = bounds(zero)["baseline_tie_conditions"]
         self.assertEqual(ties["guaranteed"], ["cold64", "raw64"])
+        self.assertEqual(ties["possible_fastest_sets"], [
+            ["cold64", "raw64"], ["cold64", "raw64", "legacy4"]])
         second = ties["next_timing_request"]
         self.assertEqual(second["rows"][0]["id"], "audit-126")
         self.assertNotIn("baseline_tie_conditions", bounds(zero, reply(second, 1)))
@@ -2762,6 +2769,32 @@ class ReversalTests(unittest.TestCase):
         orders["raw64"]["unresolved_failed_slots"] = [1]
         self.assertIsNone(explain({(1, "archive"): 0}))
         self.assertEqual(explain({(1, "archive"): 0, (1, "boot"): 0}), common)
+
+    def test_possible_fastest_sets_match_shared_duration_assignments(self):
+        from reversal_lag import baseline_tie_conditions
+
+        # Archive passes, boot fails. The archive duration is shared by
+        # every baseline that runs it first. Include identical, nested,
+        # overlapping and disjoint sets of extra checks.
+        slots = range(3)
+        outcomes = {s: (True, False) for s in slots}
+        choices = [set(group) for size in range(4) for group in combinations(slots, size)]
+        for raw, legacy in product(choices, repeat=2):
+            penalties = {"cold64": set(), "raw64": raw, "legacy4": legacy}
+            orders = {name: dict(archive_first_failed_slots=list(first), unresolved_failed_slots=[])
+                      for name, first in penalties.items()}
+            ties = baseline_tie_conditions(orders, set(slots), outcomes, {}, {})
+            if not raw and not legacy:
+                self.assertIsNone(ties)
+                continue
+            expected = set()
+            for archive in product((0, 1), repeat=3):
+                costs = {name: 3 + sum(archive[s] for s in first)
+                         for name, first in penalties.items()}
+                best = min(costs.values())
+                expected.add(tuple(name for name, cost in costs.items() if cost == best))
+            actual = ties["possible_fastest_sets"]
+            self.assertCountEqual(map(tuple, actual), expected, (raw, legacy))
 
     def test_baseline_tie_conditions_match_enumerated_full_durations(self):
         from reversal_lag import baseline_tie_conditions
