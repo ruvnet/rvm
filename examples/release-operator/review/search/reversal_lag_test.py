@@ -2444,6 +2444,73 @@ class ReversalTests(unittest.TestCase):
         rows[2]["evidence"]["archive"]["elapsedMs"] = 14_400_005
         self.assertEqual(target(), dict(ruled_out=None, witnesses=[]))
 
+    def test_adjacent_positive_savings_can_vanish_together(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        failures = (47, 51, 58, 59)
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=True),
+                                   boot=dict(ok=i not in failures))) for i in range(2, 66)]
+
+        def replay():
+            snapshot = dict(schema=1, generation=65, lastSlot=65, receipts=rows)
+            return replay_timing_files(json.dumps(snapshot).encode(), [], bounds_only=True)
+
+        key = "strict_saving_after_any_run_omission"
+        report = replay()
+        self.assertEqual(report[key], {
+            "minimum_additional_positive_timings": 2, "choices": 5,
+            "example": [{"id": f"audit-{i}", "field": "archiveElapsedMs"} for i in (47, 51)]})
+        # Verify all six pairs against the existing omission bounds. Only
+        # the adjacent pair loses both savings under a single omission.
+        for pair in combinations(failures, 2):
+            for i in failures:
+                rows[i-2]["evidence"]["archive"]["elapsedMs"] = int(i in pair)
+            result = replay()
+            robust = all(omission["failure_delta_bounds"]["upper_us"] < 0
+                         for group in result["failure_order_groups"]
+                         for omission in group["failure_run_omissions"])
+            self.assertEqual(robust, pair != (58, 59))
+            self.assertEqual(key in result, robust)
+            if robust:
+                self.assertEqual(result[key]["minimum_additional_positive_timings"], 0)
+                self.assertEqual(result[key]["example"], [])
+        # Both positives are in the same run. Only 47 is missing, 51 is zero.
+        del rows[45]["evidence"]["archive"]["elapsedMs"]
+        self.assertEqual(replay()[key], {"minimum_additional_positive_timings": 1,
+                                        "choices": 1, "example": [
+                                            {"id": "audit-47", "field": "archiveElapsedMs"}]})
+        rows[49]["evidence"]["archive"]["ok"] = False
+        self.assertNotIn(key, replay())  # Reordered joint failure.
+
+    def test_run_witnesses_must_cover_every_setting(self):
+        from reversal_lag import run_saving_witnesses
+
+        def group(*slots):
+            return {"versus_recorded_failure_order": dict(
+                passing_check_avoided_slots=slots, passing_check_added_slots=[],
+                joint_failure_reordered_slots=[], unknown_order_slots=[])}
+
+        runs = [[1], [3], [5, 6]]
+        first = {1: "boot", 3: "archive", 5: "archive", 6: "archive"}
+        groups = [group(1, 3), group(3, 5, 6)]
+        # Each setting alone needs two positive readings, together three.
+        self.assertIsNone(run_saving_witnesses(groups, runs, first, {}, {}))
+        # Nested startup proves the boot was positive. Either 5 or 6 now
+        # suffices alongside 3, even though those slots share a run.
+        proof = run_saving_witnesses(groups, runs, first, {}, {1: 0.5})
+        self.assertEqual(proof["choices"], 2)
+        self.assertEqual(proof["example"], [{"id": f"audit-{i}", "field": "archiveElapsedMs"}
+                                            for i in (3, 5)])
+        self.assertIsNone(run_saving_witnesses(groups, runs, first, {}, {1: 0}))
+        self.assertIsNone(run_saving_witnesses([group(5, 6)], [[5, 6]], first, {}, {}))
+        for field in ("unknown_order_slots", "passing_check_added_slots",
+                      "joint_failure_reordered_slots"):
+            g = group(1, 3)
+            g["versus_recorded_failure_order"][field] = [5]
+            self.assertIsNone(run_saving_witnesses([g], runs, first, {}, {}))
+
     def test_positive_saving_requires_one_witness_for_every_unresolved_setting(self):
         import json
         from reversal_lag import replay_timing_files
