@@ -1958,8 +1958,24 @@ def reversal_recovery_horizon(slots, outcomes):
                     effects[name] = dict(lag_now=initial[name], control_lag_now=initial_control[name],
                                          first_affected_after_passes=passes)
                 effects[name]["unaffected_after_passes"] = passes + 1
+        # Index k is the earliest lag attainable now by changing exactly
+        # k failures of this check to passes. The first index matching
+        # control_lag_now is the minimum count. The newest k source slots
+        # witness that bound: every future window retains a suffix, so
+        # these substitutions remove at least as many opposing failures
+        # at every decision as any other k. Cold padding is unchanged.
+        curves = {name: [initial[name]] for name in effects}
+        partial = list(history)
+        for j in reversed(range(len(history))):
+            if history[j][i]:
+                continue
+            partial[j] = control[j]
+            lags = _persistent_lags(partial, future)
+            for name, curve in curves.items():
+                curve.append(lags[name])
         cases.append(dict(failed_check=check, source_slots=sources,
-                          persistent_failure="boot" if i == 0 else "archive", effects=effects))
+                          persistent_failure="boot" if i == 0 else "archive", effects=effects,
+                          best_lag_by_substitution_count=curves))
     return cases
 
 
