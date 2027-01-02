@@ -7,6 +7,7 @@ None means unreachable even after replacing the whole window. These synthetic
 step responses do not estimate field latency or change a policy score.
 """
 import argparse
+import errno
 import hashlib
 import json
 import re
@@ -1424,12 +1425,12 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
         for slot in slots:
             for check in v1:
                 if (slot, check) not in durations:
-                    raise ValueError(f"Missing {check} elapsedMs at audit-{slot}")
+                    raise InvalidAuditRecord(f"Missing {check} elapsedMs at audit-{slot}")
     recorded_archive = set()
     for slot, row in zip(slots, rows, strict=True):
         evidence = row["evidence"]
         if "order" not in evidence:
-            raise ValueError(f"Missing recorded order at audit-{slot}")
+            raise InvalidAuditRecord(f"Missing recorded order at audit-{slot}")
         if evidence["order"][0] == "archive":
             recorded_archive.add(slot)
 
@@ -3552,7 +3553,7 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
             if not paired_costs and slot not in failed:
                 continue
             if not request_baseline_deltas and slot not in recorded_first:
-                raise ValueError(f"Missing recorded order at audit-{slot}")
+                raise InvalidAuditRecord(f"Missing recorded order at audit-{slot}")
             checks = ("archive", "boot")
             if request_deltas or request_baseline_deltas:
                 if request_baseline_deltas:
@@ -4001,6 +4002,16 @@ def _replay_grid_orders(checkpoint, *, paired_costs, prefix, clock_prefix=(), fa
     return report
 
 
+def read_replay_input(path, role, *, target=None):
+    """Report only the argument role and the identity of a readable target."""
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        code = errno.errorcode.get(exc.errno, "UNKNOWN")
+        detail = "" if target is None else f" for checkpoint SHA256 {hashlib.sha256(target).hexdigest()}"
+        raise InvalidAuditRecord(f"Cannot read {role} ({code}){detail}") from None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", help="compare hypothetical orders on retained audit outcomes")
@@ -4062,10 +4073,15 @@ def main():
         parser.error("--timings requires a replay or request mode")
     if replay and not args.checkpoint:
         parser.error("Replay and timing requests require --checkpoint")
+    if args.checkpoint:
+        target = read_replay_input(Path(args.checkpoint), "checkpoint")
     if args.timings or use_context or requesting or args.timing_bounds:
-        report = replay_timing_files(Path(args.checkpoint).read_bytes(),
-                                     (path.read_bytes() for path in args.timings or ()),
-                                     earlier_checkpoints=(p.read_bytes() for p in args.earlier_checkpoint),
+        def inputs(paths, role):
+            for index, path in enumerate(paths, 1):
+                yield read_replay_input(path, f"{role} {index}", target=target)
+
+        report = replay_timing_files(target, inputs(args.timings or (), "timing file"),
+                                     earlier_checkpoints=inputs(args.earlier_checkpoint, "earlier checkpoint"),
                                      recover_warmup=args.recover_warmup, failure_pairs=args.failure_pairs,
                                      baseline_context_only=args.baseline_context_only,
                                      request_failures=args.failure_timing_request,
@@ -4076,7 +4092,7 @@ def main():
                                      comparison_scope=args.comparison_timing_request,
                                      bounds_only=args.timing_bounds)
     elif args.checkpoint:
-        checkpoint = parse_replay_json(Path(args.checkpoint).read_bytes())
+        checkpoint = parse_replay_json(target)
         report = replay_grid_orders(checkpoint, paired_costs=args.paired_costs, failure_pairs=args.failure_pairs)
     else:
         report = [limits(w, p) for p in PRIORS for w in WIDTHS]
