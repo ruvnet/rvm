@@ -1354,6 +1354,8 @@ class ReversalTests(unittest.TestCase):
         self.assertIsNotNone(result["baseline_totals"]["legacy4"])
         self.assertIsNone(result["best_baselines"])
         self.assertTrue(all(g["versus_best_baselines"] is None for g in result["groups"]))
+        self.assertTrue(all(g["minimum_target_omissions_vs_best"] is None
+                            for g in result["groups"]))
 
     def test_failure_pairs_keep_pass_history_and_match_full_deltas(self):
         from reversal_lag import replay_grid_orders
@@ -6701,6 +6703,66 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(replay(4)["minimum_target_omissions"]["elapsed"]["omitted_starts"], [0, 2])
         near = replay(Decimal("3.9999999999999999999"))
         self.assertEqual(near["minimum_target_omissions"]["elapsed"]["omitted_starts"], [2])
+
+    def test_target_vs_best_distinguishes_no_denominator_from_a_miss(self):
+        from reversal_lag import replay_grid_orders
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=True, elapsedMs=0),
+                                   boot=dict(ok=True, elapsedMs=0))) for i in range(2)]
+
+        def result():
+            state = dict(schema=1, generation=2, lastSlot=1, receipts=rows)
+            groups = replay_grid_orders(state, paired_costs=True)["paired_costs"]["groups"]
+            return next(g["minimum_target_omissions_vs_best"]
+                        for g in groups if "cost4p1" in g["settings"])
+
+        # No elapsed time. Both passes still contribute their full v1 cost.
+        self.assertIsNone(result()["elapsed"]["meets_25pct"])
+        self.assertFalse(result()["v1"]["meets_25pct"])
+        # One consecutive run accounts for all measured time. Once omitted,
+        # every baseline ties and the remaining percentage is undefined.
+        rows[0]["evidence"].update(archive=dict(ok=False, elapsedMs=0),
+                                  boot=dict(ok=False, elapsedMs=4))
+        rows[1]["evidence"].update(archive=dict(ok=True, elapsedMs=4),
+                                  boot=dict(ok=False, elapsedMs=0))
+        elapsed = result()["elapsed"]
+        self.assertTrue(elapsed["meets_25pct"])
+        self.assertEqual(elapsed["omitted_starts"], [0])
+        self.assertCountEqual(elapsed["remaining_best_baselines"], ["cold64", "raw64", "legacy4"])
+        self.assertIsNone(elapsed["remaining_meets_25pct"])
+
+    def test_target_omission_switches_fastest_baseline_before_rounding(self):
+        from decimal import Decimal
+        from reversal_lag import replay_grid_orders
+
+        def replay(last, mode="paired_costs"):
+            rows = []
+            for i, (a, b, archive, boot) in enumerate((
+                    (False, True, 1, 3), (False, False, 1, 4),
+                    (True, False, 7, 1), (True, False, Decimal(last), 1))):
+                rows.append(dict(id=f"audit-{2*i}", mode="audit", actualMoneyMovedCents=0,
+                                 evidence=dict(order=["boot", "archive"],
+                                               archive=dict(ok=a, elapsedMs=archive),
+                                               boot=dict(ok=b, elapsedMs=boot))))
+            state = dict(schema=1, generation=4, lastSlot=6, receipts=rows)
+            result = replay_grid_orders(state, **{mode: True})[mode]
+            self.assertEqual(result["best_baselines"]["elapsed"], ["cold64", "raw64"])
+            return next(g for g in result["groups"] if "cost4p1" in g["settings"])
+
+        # 4 vs 10 overall. Dropping slot 4 leaves 3 vs 9 for both
+        # winners, but legacy4 now costs just below 4. Display rounds
+        # the latter to 4, which would incorrectly preserve the target.
+        key = "minimum_target_omissions_vs_best"
+        group = replay("0.9999999999999999999")
+        self.assertEqual(group["minimum_target_omissions"]["elapsed"]["omitted_starts"], [0, 2])
+        self.assertEqual(group[key]["elapsed"], {
+            "meets_25pct": True, "omitted_starts": [4],
+            "remaining_best_baselines": ["legacy4"], "remaining_meets_25pct": False})
+        self.assertFalse(group[key]["v1"]["meets_25pct"])
+        self.assertEqual(group[key]["v1"]["omitted_starts"], [])
+        self.assertEqual(len(replay("1")[key]["elapsed"]["omitted_starts"]), 2)
+        self.assertNotIn(key, replay("1", "failure_pairs"))
 
     def test_minimum_target_witness_matches_exhaustive_run_removal(self):
         from reversal_lag import minimum_target_omissions
