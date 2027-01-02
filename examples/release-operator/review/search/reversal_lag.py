@@ -481,6 +481,12 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     original scored slots. Both modes retain all clock constraints.
     All newly scored receipts must have complete pairs and a recorded order.
     In failure_pairs mode, passing outcomes supply context only.
+    joint_after_both_passed separates delay during a joint failure run
+    from the following exclusive failures when both checks passed in
+    the slot immediately before the burst. This is neither a reversal
+    nor a return to a preceding exclusive failure. Require a scored joint
+    failure and a scored recovery. Never bridge missing slots. The combined
+    delta is part of the existing total and must not be added to it.
     A rejected companion schema, binding or duration identifies the
     original timing argument position and SHA256 of the supplied bytes.
     Missing measurements are attributed to the audit, not to a partial file.
@@ -1679,6 +1685,8 @@ def _compare_paired_costs(rows, slots, groups, traces, durations, start, *, fail
             "after_both_passed_delay": exclusive_delay(group["after_both_passed"], archive_first),
             "joint_recovery": joint_transition_costs(group, archive_first, "same_failure"),
             "joint_reversal": joint_transition_costs(group, archive_first, "reversal"),
+            "joint_after_both_passed": joint_transition_costs(
+                group, archive_first, "both_passed_before_joint"),
         }
         omissions = joint_burst_omissions(archive_first, measured, modeled)
         if failure_pairs:
