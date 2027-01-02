@@ -6989,6 +6989,71 @@ class ReversalTests(unittest.TestCase):
         self.assertEqual(recovery["recovery_slot"], 8)
         self.assertEqual(recovery["combined"], {"elapsed_delta_ms": 6, "v1_delta_ms": -14})
 
+    def test_joint_after_pass_separates_burst_saving_from_recovery_loss(self):
+        from reversal_lag import replay_grid_orders
+
+        # Both pass, both fail, then only archive fails for four slots.
+        # Boot first saves 115 ms during the burst but loses 8 ms after it.
+        # The v1 model gives the opposite overall preference.
+        sequence = [(True, True, 1, 1), (False, False, 120, 5)] + [(False, True, 1, 2)] * 4
+        rows = []
+        for i, (a, b, archive, boot) in enumerate(sequence):
+            rows.append(dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                             evidence=dict(order=["archive", "boot"],
+                                           archive=dict(ok=a, elapsedMs=archive),
+                                           boot=dict(ok=b, elapsedMs=boot))))
+
+        def replay(mode):
+            state = dict(schema=1, generation=len(rows), lastSlot=len(rows)-1, receipts=rows)
+            groups = replay_grid_orders(state, **{mode: True})[mode]["groups"]
+            group = next(g for g in groups if "cost2p8" in g["settings"])
+            for name in ("joint_recovery", "joint_reversal", "reversal_delay", "after_both_passed_delay"):
+                self.assertEqual(group[name], [])
+            return group["joint_after_both_passed"]
+
+        burst, = replay("paired_costs")
+        self.assertEqual(burst["joint"], dict(elapsed_delta_ms=-115, v1_delta_ms=-19))
+        self.assertEqual(burst["recovery"], dict(elapsed_delta_ms=8, v1_delta_ms=20))
+        self.assertEqual(burst["combined"], dict(elapsed_delta_ms=-107, v1_delta_ms=1))
+        self.assertEqual((burst["start_slot"], burst["recovery_slot"], burst["observations"]),
+                         (1, 2, 4))
+        for check in ("archive", "boot"):
+            del rows[0]["evidence"][check]["elapsedMs"]
+        self.assertEqual(replay("failure_pairs"), [burst])
+        del rows[3]["evidence"]["boot"]["elapsedMs"]
+        with self.assertRaisesRegex(ValueError, "boot elapsedMs"):
+            replay("failure_pairs")
+
+    def test_joint_after_pass_requires_continuity_and_scored_burst(self):
+        from reversal_lag import replay_grid_orders
+
+        def replay(end, gap=None):
+            rows = []
+            for i in range(64):
+                slot = i + 1 + int(gap is not None and i >= gap)
+                a, b = i < 30 or i >= end, i < 30 or i >= end + 3
+                evidence = dict(order=["archive", "boot"], archive=dict(ok=a), boot=dict(ok=b))
+                if i >= 32 and not b:
+                    evidence["archive"]["elapsedMs"] = 2 if not a else 7
+                    evidence["boot"]["elapsedMs"] = 30
+                rows.append(dict(id=f"audit-{slot}", mode="audit", actualMoneyMovedCents=0,
+                                 evidence=evidence))
+            state = dict(schema=1, generation=65, lastSlot=slot, receipts=rows)
+            groups = replay_grid_orders(state, failure_pairs=True)["failure_pairs"]["groups"]
+            return next(g["joint_after_both_passed"] for g in groups if "cost2p8" in g["settings"])
+
+        # Warmup establishes the previous pass and first two joint failures.
+        # Only the two scored joint failures and three boot failures count.
+        burst, = replay(34)
+        self.assertEqual((burst["joint_observations"], burst["scored_joint_observations"]), (4, 2))
+        self.assertEqual(burst["combined"], dict(elapsed_delta_ms=35, v1_delta_ms=-110))
+        self.assertEqual(replay(32), [])
+        for gap in (30, 32, 34):
+            self.assertEqual(replay(34, gap), [])
+        clipped, = replay(34, 36)
+        self.assertEqual((clipped["end_reason"], clipped["observations"]), ("missing_slot", 2))
+        self.assertEqual(clipped["combined"], dict(elapsed_delta_ms=42, v1_delta_ms=-86))
+
     def test_joint_cost_can_outweigh_an_immediate_reversal_match(self):
         from reversal_lag import replay_grid_orders
 
