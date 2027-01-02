@@ -2339,6 +2339,41 @@ class ReversalTests(unittest.TestCase):
         rows[2]["evidence"]["archive"]["elapsedMs"] = 14_400_005
         self.assertEqual(target(), dict(ruled_out=None, witnesses=[]))
 
+    def test_possible_ties_share_one_completion_budget_across_missing_timings(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=i != 39),
+                                   boot=dict(ok=i not in (61, 63, 65, 66)))) for i in range(1, 74)]
+
+        def snapshot(n):
+            return json.dumps(dict(schema=1, generation=n, lastSlot=n, receipts=rows[n-64:n])).encode()
+
+        def bounds():
+            report = replay_timing_files(snapshot(73), [], earlier_checkpoints=[snapshot(64)],
+                                         baseline_context_only=True, bounds_only=True)
+            return report["baseline_tie_conditions"]["excess_delay_bounds"]
+
+        # raw64 pays for one extra archive, legacy4 for all four.
+        self.assertEqual(bounds(), {"raw64": None, "legacy4": None})
+        rows[60]["verifiedAt"] = "1970-01-16T06:00:00.002Z"
+        self.assertEqual(bounds(), {"raw64": dict(maximum_ms="3", exclusive=True), "legacy4": None})
+        del rows[60]["verifiedAt"]
+
+        # From slot 61 to 66 there are 30 hours plus strictly less than
+        # 11 ms. The measured boot consumes 1.25 ms of this shared budget.
+        rows[65]["verifiedAt"] = "1970-01-17T12:00:00.010Z"
+        rows[65]["evidence"]["boot"]["elapsedMs"] = 1.25
+        self.assertEqual(bounds(), {
+            "raw64": dict(maximum_ms="86400000", exclusive=False),
+            "legacy4": dict(maximum_ms="432000039/4", exclusive=True),
+        })
+        # A measured zero removes the first term and advances the start
+        # of the remaining budget to slot 63. raw64 now ties unconditionally.
+        rows[60]["evidence"]["archive"]["elapsedMs"] = 0
+        self.assertEqual(bounds(), {"legacy4": dict(maximum_ms="259200039/4", exclusive=True)})
+
     def test_tie_request_tracks_only_remaining_terms_in_the_target_snapshot(self):
         import hashlib
         import json
