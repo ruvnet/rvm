@@ -423,6 +423,24 @@ def timing_windows(checkpoint, earlier):
     return windows, history
 
 
+def _split_pairs(receipts, digest, first_sources, witnesses):
+    """List complete target pairs with no single input containing both durations."""
+    pairs = []
+    for i, row in enumerate(receipts):
+        evidence = row["evidence"]
+        checks = ("archive", "boot")
+        if any("elapsedMs" not in evidence[c] for c in checks):
+            continue
+        files = witnesses.get(row["id"], {})
+        if "both" in files or not any((i, c) in first_sources for c in checks):
+            continue
+        # Prefer embedded values. For identical companion claims use one
+        # stable witness per field, independent of the order of file input.
+        sources = [files[c] if (i, c) in first_sources else digest for c in checks]
+        pairs.append(dict(id=row["id"], archiveSourceSha256=sources[0], bootSourceSha256=sources[1]))
+    return pairs
+
+
 def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), recover_warmup=False,
                         baseline_context_only=False,
                         failure_pairs=False, request_failures=False, request_pairs=False,
@@ -434,6 +452,9 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     Every source receipt must record zero actualMoneyMovedCents, including
     untimed history used only to reconstruct an earlier decision.
     Only receipts retained by the target can contribute timing claims.
+    timing_source.splitPairs lists retained pairs assembled only across
+    files, including warmup. The hashes identify one source per duration,
+    not independent observations or proof of measurement authenticity.
     Use recover_warmup to expand scoring, or baseline_context_only
     to restore longer baseline histories while keeping the target's
     original scored slots. Both modes retain all clock constraints.
@@ -638,6 +659,7 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
     # Remember only the first file that supplied each missing measurement.
     # A later agreement must not overwrite its provenance.
     first_sources = {}
+    witnesses = {}
     for raw in sources:
         file_hash = hashlib.sha256(raw).hexdigest()
         if file_hash not in hashes:
@@ -652,6 +674,15 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
             else:
                 merge_timing_rows(receipts, digest, timing, first_sources=first_sources,
                                   target_hash=digest, file_hash=file_hash)
+            # All claims now match their snapshot and target. A later
+            # complete file can remove the need to join two partial ones.
+            for row in timing["rows"]:
+                files = witnesses.setdefault(row["id"], {})
+                if "archiveElapsedMs" in row and "bootElapsedMs" in row:
+                    files["both"] = True
+                for check in ("archive", "boot"):
+                    if check + "ElapsedMs" in row:
+                        files[check] = min(file_hash, files.get(check, file_hash))
             hashes.add(file_hash)
     if not (hashes or use_context or requesting or bounds_only):
         raise ValueError("Missing timing file")
@@ -676,6 +707,10 @@ def replay_timing_files(checkpoint_bytes, sources, *, earlier_checkpoints=(), re
         ties = report["baseline_tie_conditions"]
         ties["next_timing_request"] = _next_tie_request(ties, receipts, digest)
     source = {"checkpointSha256": digest}
+    if first_sources:
+        pairs = _split_pairs(receipts, digest, first_sources, witnesses)
+        if pairs:
+            source["splitPairs"] = pairs
     if prefix:
         source["contextReceipts"] = len(prefix)
         if baseline_context_only:
