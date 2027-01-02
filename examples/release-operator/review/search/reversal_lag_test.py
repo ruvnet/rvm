@@ -2444,6 +2444,64 @@ class ReversalTests(unittest.TestCase):
         rows[2]["evidence"]["archive"]["elapsedMs"] = 14_400_005
         self.assertEqual(target(), dict(ruled_out=None, witnesses=[]))
 
+    def test_positive_saving_requires_one_witness_for_every_unresolved_setting(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"], archive=dict(ok=True),
+                                   boot=dict(ok=i not in (61, 63)))) for i in range(2, 66)]
+
+        def bounds():
+            snapshot = dict(schema=1, generation=65, lastSlot=65, receipts=rows)
+            return replay_timing_files(json.dumps(snapshot).encode(), [], bounds_only=True)
+
+        key = "strict_saving_vs_recorded_if_positive"
+        choices = [{"id": f"audit-{i}", "field": "archiveElapsedMs"} for i in (61, 63)]
+        self.assertEqual(bounds()[key], choices)
+        for index in (59, 61):
+            archive = rows[index]["evidence"]["archive"]
+            archive["elapsedMs"] = 0.001
+            result = bounds()
+            self.assertNotIn(key, result)
+            self.assertTrue(all(g["delay_direction"]["fixed_duration"] == "faster"
+                                for g in result["failure_order_groups"]))
+            del archive["elapsedMs"]
+
+        first = rows[59]["evidence"]
+        first["archive"]["elapsedMs"] = 0
+        self.assertEqual(bounds()[key], choices[1:])
+        first["archive"]["ok"] = False  # Joint failure can offset any saving.
+        self.assertNotIn(key, bounds())
+        first["archive"]["ok"] = True
+        del first["order"]
+        self.assertNotIn(key, bounds())
+
+    def test_partial_grid_win_does_not_establish_strict_saving(self):
+        import json
+        from reversal_lag import replay_timing_files
+
+        rows = [dict(id=f"audit-{i}", mode="audit", actualMoneyMovedCents=0,
+                     evidence=dict(order=["archive", "boot"] if i == 40 else ["boot", "archive"],
+                                   archive=dict(ok=i < 61), boot=dict(ok=i != 40))) for i in range(2, 66)]
+
+        def bounds():
+            snapshot = dict(schema=1, generation=65, lastSlot=65, receipts=rows)
+            return replay_timing_files(json.dumps(snapshot).encode(), [], bounds_only=True)
+
+        key = "strict_saving_vs_recorded_if_positive"
+        result = bounds()
+        self.assertEqual(sorted(len(g["settings"]) for g in result["failure_order_groups"]), [3, 17])
+        # Only three settings avoid boot on 65. All avoid archive on 40.
+        self.assertEqual(result[key], [{"id": "audit-40", "field": "archiveElapsedMs"}])
+        rows[-1]["evidence"]["boot"]["bootMs"] = 1
+        self.assertEqual(bounds()[key], result[key])
+        rows[38]["evidence"]["archive"]["elapsedMs"] = 0
+        self.assertNotIn(key, bounds())  # Seventeen settings now tie.
+        rows[38]["evidence"]["archive"].pop("elapsedMs")
+        rows[-1]["evidence"]["order"].reverse()
+        self.assertNotIn(key, bounds())  # Seventeen now add boot on 65.
+
     def test_possible_ties_share_one_completion_budget_across_missing_timings(self):
         import json
         from reversal_lag import replay_timing_files
