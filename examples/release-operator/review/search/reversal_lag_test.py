@@ -4128,6 +4128,51 @@ class ReversalTests(unittest.TestCase):
             self.assertEqual(companion(state)["paired_costs"]["cases"], 1)
             self.assertEqual(replay_grid_orders(state, paired_costs=True)["paired_costs"]["cases"], 1)
 
+    def test_replay_parse_errors_identify_exact_input_without_echoing_data(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        def sha(raw):
+            return hashlib.sha256(raw).hexdigest()
+
+        snapshot = json.dumps(dict(schema=1, generation=1, lastSlot=1,
+                                   receipts=[probe_row(1)])).encode()
+        first = json.dumps(dict(model="full-check-elapsed-ms-v1", checkpointSha256=sha(snapshot),
+                                rows=[dict(id="audit-1", archiveElapsedMs=1)])).encode()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            good = root / "checkpoint.json"
+            good.write_bytes(snapshot)
+            reply = root / "first.json"
+            reply.write_bytes(first)
+            bad = root / "private-input.json"
+            command = [sys.executable, str(Path(__file__).with_name("reversal_lag.py")), "--checkpoint"]
+            joined = [good, "--paired-costs", "--timings", reply]
+            cases = [
+                ([bad, "--paired-costs"], "checkpoint", b'{"private":\xff}', "Invalid UTF-8"),
+                (joined + ["--earlier-checkpoint", bad], "earlier checkpoint 1",
+                 b'{"private":\n', "Invalid JSON"),
+            ]
+            for raw, error in ((b'{"private":1,"private":2}', "Duplicate checkpoint member"),
+                               (b'{"private":NaN}', "Nonfinite JSON number"),
+                               (b'{"private":1e999999999999999999999}', "Unrepresentable JSON number")):
+                cases.append((joined + ["--timings", bad], "timing file 2", raw, error))
+            for args, role, raw, error in cases:
+                with self.subTest(role=role, error=error):
+                    bad.write_bytes(raw)
+                    run = subprocess.run(command + args, capture_output=True, text=True)
+                    self.assertEqual(run.returncode, 2)
+                    self.assertEqual(run.stdout, "")
+                    self.assertEqual(len(run.stderr.splitlines()), 1)
+                    self.assertIn(error, run.stderr)
+                    self.assertIn(f"{role} SHA256 {sha(raw)}", run.stderr)
+                    self.assertNotIn("private", run.stderr)
+                    self.assertNotIn(directory, run.stderr)
+
     def test_embedded_replay_rejects_nonfinite_json_before_scoring(self):
         import json
         import subprocess
