@@ -920,13 +920,25 @@ def validated_durations(rows, slots, *, require_pairs_from=None, timeline=None,
     # Trace only external claims that still contribute to the earliest
     # finish. A slot boundary or recorded finish can absorb earlier work.
     contributors = []
+    # Each boundary caps how much earlier the preceding work could
+    # finish. Keep the prefix length so only earlier claims are capped.
+    limits = []
+
+    def constrain_prefix(boundary):
+        if not contributors:
+            return
+        if earliest <= boundary:
+            contributors.clear()
+            limits.clear()
+        else:
+            limits.append((len(contributors), earliest - boundary))
+
     earliest = previous_finish = 0
     durations = {}
     for index, (slot, row) in enumerate(zip(slots, rows, strict=True)):
         evidence = row["evidence"]
-        if earliest <= slot * 21_600_000:
-            contributors.clear()
-            earliest = slot * 21_600_000
+        constrain_prefix(slot * 21_600_000)
+        earliest = max(earliest, slot * 21_600_000)
         idle = earliest - previous_finish
         review = evidence.get("review")
         if isinstance(review, dict) and review.get("version") == 1:
@@ -965,7 +977,8 @@ def validated_durations(rows, slots, *, require_pairs_from=None, timeline=None,
             if timing_sources and durations[slot, check] > floor:
                 source = timing_sources.get((row["id"], check))
                 if source:
-                    contributors.append(f"{check} at audit-{slot}, {source}")
+                    contributors.append((f"{check} at audit-{slot}", source,
+                                         durations[slot, check] - Fraction(floor)))
 
         # Save the finish before waiting for the recorded timestamp.
         # Extra work can occupy that wait before it delays the next audit.
@@ -981,10 +994,18 @@ def validated_durations(rows, slots, *, require_pairs_from=None, timeline=None,
             if earliest >= completed + 1:
                 message = f"Sequential work exceeds completion interval at audit-{slot}"
                 if contributors:
-                    message += ". Contributing measurements include " + " | ".join(contributors)
+                    message += ". Contributing measurements include " + " | ".join(
+                        f"{label}, {source}" for label, source, _ in contributors)
+                    # A single external duration could explain this conflict
+                    # only if reducing it to its floor would move the finish
+                    # strictly before the deadline, even after later waits.
+                    excess = earliest - (completed + 1)
+                    blocked = max((n for n, room in limits if room <= excess), default=0)
+                    singles = [label for label, _, room in contributors[blocked:] if room > excess]
+                    message += ". Single measurements that could explain this deadline: "
+                    message += ", ".join(singles) or "none"
                 raise TimingConflict(message)
-            if earliest <= completed:
-                contributors.clear()
+            constrain_prefix(completed)
             slack = completed + 1 - earliest
             earliest = max(earliest, completed)
         if timeline is not None:
